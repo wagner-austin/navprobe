@@ -6,7 +6,6 @@ import argparse
 import ctypes
 import hashlib
 import importlib.metadata
-import json
 import os
 import pathlib
 import platform
@@ -20,7 +19,7 @@ from pydantic import ValidationError
 from warp._src import context as wp_ctx
 
 from navprobe_stage3b.build_overlay import inspect_built_overlay_symbols, sha256_file
-from navprobe_stage3b.phase0_compare import evaluate_stage_resource_guard
+from navprobe_stage3b.phase0_compare import evaluate_stage_resource_guard, verify_scene_closure_manifest
 from navprobe_stage3b.phase0_gpu_runners import (
     run_cupti_probe_live,
     run_scene_probe_live,
@@ -164,19 +163,6 @@ def _arch_int_to_sm(arch_int: int) -> ArchSm | None:
     return None
 
 
-def _verify_scene_closure(root_dir: pathlib.Path, manifest_path: pathlib.Path) -> tuple[str, int]:
-    manifest_sha = sha256_file(manifest_path)
-    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-    files_obj = raw.get("files") if isinstance(raw, dict) else None
-    if not isinstance(files_obj, dict):
-        return manifest_sha, 0
-    for rel, expected_sha in files_obj.items():
-        fp = root_dir / str(rel)
-        if not fp.is_file() or sha256_file(fp) != str(expected_sha):
-            return "file_mismatch", len(files_obj)
-    return manifest_sha, len(files_obj)
-
-
 def _read_installed_packages(cohort: CohortId) -> tuple[dict[str, str], dict[str, str]]:
     versions: dict[str, str] = {}
     record_digests: dict[str, str] = {}
@@ -262,7 +248,7 @@ def run_phase0_probe(
 
     closure_sha, closure_count = "", 0
     try:
-        closure_sha, closure_count = _verify_scene_closure(root_dir, scene_manifest)
+        closure_sha, closure_count = verify_scene_closure_manifest(root_dir, scene_manifest)
     except Exception as exc:
         adapter_errors.append(f"scene_closure_adapter_failed:{type(exc).__name__}:{exc}")
 

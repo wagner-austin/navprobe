@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import pathlib
 import re
@@ -139,6 +141,30 @@ def compare_native_trajectories(
         passed=ok,
         error="" if ok else f"Detected {unequal_words} unequal float32 words out of {total_words}",
     )
+
+
+def verify_scene_closure_manifest(root_dir: pathlib.Path, manifest_path: pathlib.Path) -> tuple[str, int]:
+    """Verify canonical Stage 3A scene_closure_manifest.json (`files_sha256` under `root_dir/scenes/`)."""
+    h_man = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("scene_closure_manifest must be a JSON object")
+    files_obj = raw.get("files_sha256")
+    if not isinstance(files_obj, dict) or len(files_obj) == 0:
+        raise ValueError("scene_closure_manifest missing non-empty 'files_sha256' mapping")
+    verified = 0
+    for rel, expected_sha in files_obj.items():
+        fp = root_dir / "scenes" / str(rel)
+        if not fp.is_file():
+            raise FileNotFoundError(f"Missing scene closure file: {fp}")
+        actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
+        if actual_sha != str(expected_sha):
+            raise ValueError(f"Scene closure SHA-256 mismatch for {rel}: expected {expected_sha}, got {actual_sha}")
+        verified += 1
+    declared_count = int(raw.get("file_count", -1))
+    if declared_count != verified:
+        raise ValueError(f"Scene closure declared file_count={declared_count} != verified={verified}")
+    return h_man, verified
 
 
 def compare_scene_trajectories(
