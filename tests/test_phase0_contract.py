@@ -898,6 +898,15 @@ def test_verify_scene_closure_manifest_canonical_files_sha256_layout(tmp_path: p
         verify_scene_closure_manifest(tmp_path, bad_man)
 
 
+def test_det_overlay_cu_uses_cuda128_versioned_graph_wrappers() -> None:
+    """Prevent bare CUDA 13 graph capture API calls outside the CUDART_VERSION>=13000 wrappers."""
+    src = (REPO_ROOT / "src" / "navprobe_stage3b" / "overlay_src" / "det_overlay.cu").read_text(encoding="utf-8")
+    lines = src.splitlines()
+    for api in ("cudaStreamGetCaptureInfo(", "cudaGraphAddNode(", "cudaStreamUpdateCaptureDependencies("):
+        bare_hits = [i + 1 for i, ln in enumerate(lines) if api in ln]
+        assert len(bare_hits) == 1, f"Expected exactly 1 wrapper-guarded {api} occurrence, got lines {bare_hits}"
+
+
 def test_build_nvcc_commands_and_driver_major() -> None:
     for sm, val in ARCH_TO_INT.items():
         dep_cmd, comp_cmd = build_nvcc_commands(
