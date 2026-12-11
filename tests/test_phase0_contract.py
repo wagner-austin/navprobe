@@ -19,7 +19,14 @@ from navprobe_stage3b.phase0_compare import (
     compare_scene_trajectories,
     evaluate_stage_resource_guard,
 )
-from navprobe_stage3b.phase0_pipeline import ProbeLaunchHooks, execute_probe_pipeline
+from navprobe_stage3b.phase0_pipeline import (
+    PhysicalWitnessReading,
+    ProbeLaunchHooks,
+    SceneVariantLabel,
+    SceneVariantOutput,
+    execute_probe_pipeline,
+    execute_scene_probe_sequence,
+)
 from navprobe_stage3b.phase0_schema import (
     ARCH_TO_INT,
     COHORT_PACKAGE_PINS,
@@ -27,6 +34,7 @@ from navprobe_stage3b.phase0_schema import (
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
     CapabilityProbeRecord,
     CuptiProbeResult,
+    ImageRecord,
     OverlayBuildReceipt,
     ProbeStageId,
     SceneProbeParityResult,
@@ -197,7 +205,17 @@ def _make_cupti_probe_ok() -> CuptiProbeResult:
     )
 
 
-def _make_slurm_ctx(*, restart_count: int = 0, env_git_commit: str = "02cb936f") -> SlurmNodeContext:
+COMMIT_40 = "1" * 40
+
+
+def _make_slurm_ctx(
+    *,
+    restart_count: int = 0,
+    env_git_commit: str = COMMIT_40,
+    image_record_image_path: str = "/pub/wagnera3/images/navprobe-cu128-v2-a1/navprobe-cu128.sif",
+    image_record_image_sha256: str = HEX_A,
+    image_record_build_job_id: str = "60488190",
+) -> SlurmNodeContext:
     return SlurmNodeContext(
         hostname="hpc3-gpu-16-00",
         slurm_job_id="99999",
@@ -211,9 +229,13 @@ def _make_slurm_ctx(*, restart_count: int = 0, env_git_commit: str = "02cb936f")
         warp_cache_dir="/tmp/99999/warp_cache",
         image_record_path="/pub/wagnera3/navprobe-stage3b/pinned_refs/image_record.json",
         image_record_sha256=HEX_B,
-        image_record_git_commit="02cb936f",
+        image_record_image_path=image_record_image_path,
+        image_record_image_sha256=image_record_image_sha256,
+        image_record_git_commit=COMMIT_40,
+        image_record_build_job_id=image_record_build_job_id,
         container_env_git_commit=env_git_commit,
         apptainer_container_env="/pub/wagnera3/images/navprobe-cu128-v2-a1/navprobe-cu128.sif",
+        apptainer_container_source="APPTAINER_CONTAINER",
         container_image_path="/pub/wagnera3/images/navprobe-cu128-v2-a1/navprobe-cu128.sif",
         container_image_sha256=HEX_A,
         container_image_sha256_verified=True,
@@ -416,7 +438,7 @@ def test_complete_positive_record_and_rejection_boundaries() -> None:
         with pytest.raises(ValidationError):
             CapabilityProbeRecord.model_validate({**good.model_dump(), **bad_patch})
 
-    # Zero witness cursor, bad t0 restore, and V2-2 numeric floor/COM (-99m) rejected inside SceneProbeParityResult
+    # Zero witness cursor, bad t0 restore, and V3-1 canonical COM>=0.0 / geom>=-0.025 boundaries
     with pytest.raises(ValidationError):
         _make_scene_probe("sharpa_wave", passed=True, step_cursor=0)
     with pytest.raises(ValidationError):
@@ -426,6 +448,37 @@ def test_complete_positive_record_and_rejection_boundaries() -> None:
     bad_geom["min_body_com_z_m"] = -99.0
     with pytest.raises(ValidationError):
         SceneProbeParityResult.model_validate(bad_geom)
+    # V3-1 counterexample: COM=-0.010 m MUST be rejected (canonical witnesses.py:178 requires COM>=0.0)
+    bad_com = good.scene_probes[0].model_dump()
+    bad_com["min_body_com_z_m"] = -0.010
+    with pytest.raises(ValidationError):
+        SceneProbeParityResult.model_validate(bad_com)
+    # Exact boundary geom=-0.025 m, COM=0.0 m MUST pass
+    exact_boundary = good.scene_probes[0].model_dump()
+    exact_boundary["min_moving_coll_geom_z_m"] = -0.025
+    exact_boundary["min_body_com_z_m"] = 0.0
+    assert SceneProbeParityResult.model_validate(exact_boundary).passed is True
+    # V3-2 strict ImageRecord fixture + malformed/missing-path/missing-hash/git-commit-only rejections
+    good_img_rec = ImageRecord(
+        project="navprobe-stage3b",
+        image_name="navprobe-cu128.sif",
+        image_path="/pub/wagnera3/images/navprobe-cu128-v2-a1/navprobe-cu128.sif",
+        image_sha256=HEX_A,
+        git_commit=COMMIT_40,
+        build_job_id="60488190",
+        build_partition="free",
+        build_qos="low",
+    )
+    assert ImageRecord.model_validate_json(good_img_rec.model_dump_json()).build_job_id == "60488190"
+    for bad_rec_json in (
+        json.dumps({"git_commit": COMMIT_40}),
+        json.dumps({**good_img_rec.model_dump(), "image_path": ""}),
+        json.dumps({**good_img_rec.model_dump(), "image_sha256": ""}),
+        json.dumps({**good_img_rec.model_dump(), "git_commit": "short"}),
+        json.dumps({**good_img_rec.model_dump(), "build_job_id": ""}),
+    ):
+        with pytest.raises(ValidationError):
+            ImageRecord.model_validate_json(bad_rec_json)
     # V2-2 CUPTI residual: all_drop_queries_ok=False, kernel_record_count=0, health_errors nonempty rejected even if health_ok=True
     bad_cupti = good.cupti_probe.model_dump()
     bad_cupti["report"]["all_drop_queries_ok"] = False
@@ -655,6 +708,164 @@ def test_fail_closed_stage_stops_next_stage_and_catches_scene_exception(tmp_path
     assert rec_exc.failed_stage == "sharpa_wave"
     assert scene_calls == ["sharpa_wave"]
     assert (tmp_path / "out_exc" / "phase0_probe_cu128_V100.json").is_file()
+
+    # V3-3: raising resource sampler must NOT escape, must write structured JSON, and stop subsequent stages
+    post_sampler_calls: list[str] = []
+
+    def _boom_sampler(_st: ProbeStageId) -> StageResourceCheck:
+        raise RuntimeError("injected telemetry adapter failure")
+
+    def _rec_wit() -> WitnessInjectionResult:
+        post_sampler_calls.append("witness")
+        return WitnessInjectionResult(
+            attempted=True, passed=False, step0_mj_or=0, step0_wp_err=0, step1_mj_or=0, step1_wp_err=0, cursor=0, error=""
+        )
+
+    rec_samp = execute_probe_pipeline(
+        cohort="cu128",
+        gpu_model="V100",
+        detected_arch="sm_70",
+        detected_sm_count=80,
+        detected_gpu_name="Tesla V100-PCIE-16GB",
+        detected_gpu_uuid="GPU-111",
+        warp_runtime=_make_warp_rt(),
+        python_version="3.12.3",
+        installed_packages=dict(COHORT_PACKAGE_PINS["cu128"]),
+        installed_package_record_sha256={k: HEX_A for k in COHORT_PACKAGE_PINS["cu128"]},
+        slurm_ctx=_make_slurm_ctx(),
+        require_slurm=True,
+        vram_pre=vram,
+        pre_guard=_make_guard("prelaunch", vram),
+        overlay_so_path=tmp_path / "x.so",
+        overlay_so_sha256=HEX_D,
+        overlay_receipt_path=tmp_path / "r.json",
+        overlay_receipt_sha256=HEX_B,
+        overlay_receipt=_make_receipt(),
+        overlay_abi_version=2,
+        overlay_compiled_arch=70,
+        overlay_cudart_version=12080,
+        scene_closure_sha256=PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+        scene_closure_file_count=PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+        out_dir=tmp_path / "out_samp",
+        hooks=ProbeLaunchHooks(
+            run_synthetic=lambda _p, _d: (True, HEX_C),
+            run_witness=_rec_wit,
+            run_scene=_never_sc,
+            run_cupti=_never_cu,
+            sample_stage_guard=_boom_sampler,
+        ),
+    )
+    assert rec_samp.overall_passed is False
+    assert rec_samp.failed_stage == "synthetic"
+    assert post_sampler_calls == []
+    assert any("injected telemetry adapter failure" in e for e in rec_samp.errors)
+    assert rec_samp.stage_resource_guards[-1].vram.telemetry_ok is False
+    assert rec_samp.stage_resource_guards[-1].wp_pool_metric_source == "unavailable"
+    assert (tmp_path / "out_samp" / "phase0_probe_cu128_V100.json").is_file()
+
+    # V3-3 + V3-2: prelaunch adapter failure & missing image_record path/hash stop at prelaunch with structured JSON
+    rec_adapt = execute_probe_pipeline(
+        cohort="cu128",
+        gpu_model="V100",
+        detected_arch="sm_70",
+        detected_sm_count=80,
+        detected_gpu_name="Tesla V100-PCIE-16GB",
+        detected_gpu_uuid="GPU-111",
+        warp_runtime=_make_warp_rt(),
+        python_version="3.12.3",
+        installed_packages=dict(COHORT_PACKAGE_PINS["cu128"]),
+        installed_package_record_sha256={k: HEX_A for k in COHORT_PACKAGE_PINS["cu128"]},
+        slurm_ctx=_make_slurm_ctx(image_record_image_path="", image_record_image_sha256=""),
+        require_slurm=True,
+        vram_pre=vram,
+        pre_guard=_make_guard("prelaunch", vram),
+        overlay_so_path=tmp_path / "x.so",
+        overlay_so_sha256=HEX_D,
+        overlay_receipt_path=tmp_path / "r.json",
+        overlay_receipt_sha256=HEX_B,
+        overlay_receipt=_make_receipt(),
+        overlay_abi_version=2,
+        overlay_compiled_arch=70,
+        overlay_cudart_version=12080,
+        scene_closure_sha256=PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+        scene_closure_file_count=PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+        out_dir=tmp_path / "out_adapt",
+        hooks=ProbeLaunchHooks(
+            run_synthetic=lambda _p, _d: (_ for _ in ()).throw(AssertionError("must not call synthetic")),
+            run_witness=_never_wit,
+            run_scene=_never_sc,
+            run_cupti=_never_cu,
+            sample_stage_guard=lambda st: _make_guard(st, vram),
+        ),
+        prelaunch_adapter_errors=["overlay_inspect_adapter_failed:OSError:bad.so"],
+    )
+    assert rec_adapt.overall_passed is False
+    assert rec_adapt.failed_stage == "prelaunch"
+    assert any("overlay_inspect_adapter_failed" in e for e in rec_adapt.errors)
+    assert (tmp_path / "out_adapt" / "phase0_probe_cu128_V100.json").is_file()
+
+
+def test_scene_variant_sequence_stops_at_first_physical_failure() -> None:
+    """V3-1 delivered-sequence CPU test: finite below-floor/negative-COM W_eager stops BEFORE W_graph/U/PR."""
+    shapes = expected_trace_shapes("sharpa_wave", 1, 10)
+    trace: dict[str, npt.NDArray[np.generic]] = {k: np.zeros(sh, dtype=np.float32) for k, sh in shapes.items()}
+    final: dict[str, npt.NDArray[np.generic]] = {k: arr[-1] for k, arr in trace.items()}
+
+    def _make_out(vl: SceneVariantLabel) -> SceneVariantOutput:
+        return SceneVariantOutput(
+            trace_fields=trace,
+            final_fields=final,
+            final_seven_field_sha256=HEX_C,
+            t0_pre_capture_sha256=HEX_B,
+            t0_post_restore_sha256=HEX_B,
+            mj_overflow_hist=np.zeros((10,), dtype=np.int32),
+            warp_error_hist=np.zeros((10,), dtype=np.int32),
+            step_cursor=10,
+            trace_npz_rel=f"probe_trace_sharpa_wave_{vl}.npz",
+            trace_npz_sha256=HEX_A,
+        )
+
+    called_fail: list[SceneVariantLabel] = []
+
+    def _run_fail(vl: SceneVariantLabel) -> SceneVariantOutput:
+        called_fail.append(vl)
+        return _make_out(vl)
+
+    res_fail = execute_scene_probe_sequence(
+        scene="sharpa_wave",
+        steps=10,
+        run_variant=_run_fail,
+        eval_physical_witness=lambda _q: PhysicalWitnessReading(
+            all_envs_passed=False, min_moving_coll_geom_z_m=-0.010, min_body_com_z_m=-0.010
+        ),
+    )
+    assert res_fail.passed is False
+    assert called_fail == ["W_eager"]
+    assert res_fail.min_body_com_z_m == -0.010
+    assert list(res_fail.trace_npz_sha256_by_variant.keys()) == ["W_eager"]
+
+    # Positive full 4-variant sequence reuses validated W_eager physical witness once exact qpos parity holds
+    called_ok: list[SceneVariantLabel] = []
+    phys_calls = 0
+
+    def _run_ok(vl: SceneVariantLabel) -> SceneVariantOutput:
+        called_ok.append(vl)
+        return _make_out(vl)
+
+    def _ok_phys(_q: npt.NDArray[np.float32]) -> PhysicalWitnessReading:
+        nonlocal phys_calls
+        phys_calls += 1
+        return PhysicalWitnessReading(all_envs_passed=True, min_moving_coll_geom_z_m=-0.010, min_body_com_z_m=0.050)
+
+    res_ok = execute_scene_probe_sequence(
+        scene="sharpa_wave",
+        steps=10,
+        run_variant=_run_ok,
+        eval_physical_witness=_ok_phys,
+    )
+    assert res_ok.passed is True
+    assert called_ok == ["W_eager", "W_graph", "U_graph", "PR_graph"]
+    assert phys_calls == 1
 
 
 def test_build_nvcc_commands_and_driver_major() -> None:
