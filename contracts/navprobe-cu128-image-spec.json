@@ -1,0 +1,87 @@
+{
+  "base_image": "nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43",
+  "env_prefix": "/opt/env",
+  "git_commit": "0000000000000000000000000000000000000000",
+  "system_packages": [
+    "python-is-python3=3.11.4-1",
+    "python3.12-venv=3.12.3-1ubuntu0.18"
+  ],
+  "extra_index_urls": [],
+  "requirements": [
+    "absl-py==2.5.1",
+    "annotated-types==0.8.0",
+    "cuda-bindings==12.8.0",
+    "cupti-python==12.8.0",
+    "etils==1.15.0",
+    "fsspec==2026.9.0",
+    "glfw==2.11.1",
+    "importlib-resources==7.1.0",
+    "mujoco-core==4.1.0",
+    "mujoco-studio-wasm==4.1.0",
+    "mujoco-studio==4.1.0",
+    "mujoco==4.1.0",
+    "numpy==2.5.5",
+    "nvidia-cuda-cupti-cu12==12.8.90",
+    "pydantic-core==2.50.5",
+    "pydantic==2.14.4",
+    "pyopengl==3.1.10",
+    "scipy==1.18.1",
+    "typing-extensions==4.16.0",
+    "typing-inspection==0.4.5",
+    "websockets==17.4",
+    "zipp==4.1.2"
+  ],
+  "wheels": [
+    "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl",
+    "mujoco_warp-4.1.0-py3-none-any.whl",
+    "navprobe_stage3b-0.1.0-py3-none-any.whl"
+  ],
+  "expected_versions": {
+    "warp-lang": "1.20.0+cu12",
+    "mujoco-warp": "4.1.0",
+    "mujoco": "4.1.0",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "pydantic": "2.14.4",
+    "cupti-python": "12.8.0",
+    "navprobe-stage3b": "0.1.0"
+  },
+  "required_symbols": [
+    {
+      "module": "navprobe_stage3b.build_overlay",
+      "attribute": "build_arch_overlay"
+    },
+    {
+      "module": "navprobe_stage3b.phase0_probe",
+      "attribute": "run_phase0_probe"
+    },
+    {
+      "module": "navprobe_stage3b.phase0_schema",
+      "attribute": "CapabilityProbeRecord"
+    },
+    {
+      "module": "stage2_pkg.overlay_loader",
+      "attribute": "OverlaySession"
+    },
+    {
+      "module": "stage2_pkg.cupti_profiler",
+      "attribute": "LiveCuptiSession"
+    },
+    {
+      "module": "stage3_pkg.scenes",
+      "attribute": "PureWheelDetObserver"
+    }
+  ],
+  "smoke_commands": [
+    "/opt/env/bin/python -c \"import importlib.metadata as m; assert m.version('warp-lang') == '1.20.0+cu12'; assert m.version('mujoco-warp') == '4.1.0'; assert m.version('mujoco') == '4.1.0'; assert m.version('cupti-python') == '12.8.0'\"",
+    "/opt/env/bin/python -c \"import subprocess; out = subprocess.check_output(['/usr/local/cuda/bin/nvcc', '--version'], text=True); assert 'release 12.8' in out, out\"",
+    "/opt/env/bin/python -c \"import pathlib, navprobe_stage3b; p = pathlib.Path(navprobe_stage3b.__file__).parent / 'overlay_src' / 'det_overlay.cu'; assert p.is_file(), p\""
+  ],
+  "labels": {
+    "org.corvis.env-source": "/opt/env",
+    "org.corvis.cohort": "cu128",
+    "org.corvis.warp-commit": "40c0224dcff24eddfdccfc0dd74eaa04ef69c8e9",
+    "org.corvis.cccl-commit": "5fb1013e3c6f72877a2ebd30f54fe5158d64eec4"
+  },
+  "project": "navprobe-stage3b"
+}

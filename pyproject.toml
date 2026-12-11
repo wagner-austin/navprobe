@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools==78.1.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "navprobe-stage3b"
+version = "0.1.0"
+description = "Stage 3B UCI HPC3 cross-architecture determinism and active-prefix scaling harness"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["navprobe_stage3b*", "stage2_pkg*", "stage3_pkg*"]
+
+[tool.setuptools.package-data]
+navprobe_stage3b = ["overlay_src/*.cu", "overlay_src/*.cuh"]
