@@ -1,88 +1,47 @@
 {
-  "schema_version": 1,
-  "stage": "Stage 3B Phase 0 — HPC3 Image Build, Per-Arch Overlay Compilation, and Allocated-Node Capability Probes",
+  "schema_version": 2,
+  "stage": "Stage 3B Phase 0 (v2 — closing Codex R1-R6) — Sub-Gate 0A CPU Builds and Sub-Gate 0B GPU Capability Probes",
   "board_task_executor": "e339171c-45e0-4c6d-ae09-329e1533b8fb",
   "board_task_gate": "0d46e5b0-5585-4f7e-bf32-038de18747db",
   "codex_preliminary_requirements_sha256": "21c805ab9d51936bb12143a7dcd6ab0d903988540b943ec1d65218cc9658b146",
-  "scope_boundary": {
-    "authorized_by_phase0_go": [
-      "Build digest-pinned Apptainer container navprobe-cu128.sif on HPC3 free CPU partition via tools/hpc3 (hpc3-image -> hpc3-stage -> hpc3-image-build -> hpc3-register).",
-      "Compile 5 distinct architecture-targeted native overlay libraries (sm_70, sm_80, sm_86, sm_89, sm_120) on HPC3 free CPU partition via hpc3-submit using the built container's nvcc 12.8.1 + pinned NVIDIA/warp@40c0224d & NVIDIA/cccl@5fb1013e v3.4.3 headers, each emitting complete -M header closure + symbol-verified OverlayBuildReceipt.",
-      "Execute 5 bounded 1-GPU allocated-node capability probe jobs (1 each on V100 sm_70, A30 sm_80, A100 sm_80, L40S sm_89, RTX6000 sm_120) via hpc3-submit/hpc3-sweep to measure actual node drivers, VRAM, W/U/PR conditional-graph support, synthetic counterexamples, witness injection, and CUPTI 12.8.0 health."
+  "codex_phase0_review_v1_sha256": "d51e4120130917ca52ca0cb34ca9851b1b037ec0f3519cbc21ff83290d40dfb0",
+  "supersedes_commit": "23aac7ba5585d09ea1fa6b8c47ff270dc5262012",
+  "sub_gates": {
+    "sub_gate_phase0a_cpu_only": [
+      "Build digest-pinned Apptainer container navprobe-cu128.sif on HPC3 free CPU partition via tools/hpc3 into versioned attempt dir /pub/wagnera3/images/navprobe-cu128-v1-a<k> (max 3 attempts; fresh attempt suffix prevents apptainer build --force from overwriting preserved attempts), verify native sacct QOS/exit, and register navprobe-stage3b via hpc3-register + docs/RESEARCH.md.",
+      "Submit contracts/hpc3_jobs/phase0a_overlay_build_run.json via hpc3-submit on free CPU partition (8 CPUs, 16 GiB, 30 min) compiling 5 distinct arch-targeted .so overlays (sm_70, sm_80, sm_86, sm_89, sm_120) with strict nvcc -M closure (fail on any missing dep), raw dep log, complete header closure tar.gz, cuobjdump --list-elf target verification, and exported ABI/arch/CUDART symbols."
+    ],
+    "sub_gate_phase0b_gpu_probes": [
+      "Bound strictly to verified Phase 0A .sif SHA-256 and per-arch OverlayBuildReceipt JSONs.",
+      "Submit the 5 concrete model-specific RunSpec documents in contracts/hpc3_jobs/phase0b_probe_<MODEL>_run.json via hpc3-submit (V100, A30, A100 on free-gpu; L40S, RTX6000 on free-gpu32; 15 min, 4 CPUs, 16 GiB, WARP_CACHE_DIR=$TMPDIR/warp_cache, exclusive ${SLURM_JOB_ID} attempt dir, max 3 attempts per model).",
+      "Each probe executes fail-closed stage-by-stage (prelaunch -> synthetic -> witness_injection -> sharpa_wave -> unitree_g1_with_hands -> cupti), evaluating sampled numeric VRAM + Warp pool guards after each stage, retaining full 11-state native float32 .probe_trace.npz + inputs + masks + cursor + Stage 3A CPU XML geometry witnesses (-0.025 m unchanged), verifying real Warp/CUDA/NVRTC runtime provenance, and retaining full CuptiProfileReport with measured perf_counter wall_ms."
     ],
     "strictly_excluded_until_phase1_go": [
       "No Stage 3B Track 3.2 cross-arch portability sweep.",
       "No Stage 3B Track 3.3 10-block randomized timing/CUPTI/observe campaign.",
-      "No CUDA 13.4 HPC3 bridge build until Phase 0B reports live compute-node driver versions."
+      "No CUDA 13.4 bridge cohort paths or builds (unused cu134 code removed from Phase 0; separate bridge contract will follow Phase 0B live driver measurements)."
     ]
   },
-  "hpc3_tooling_and_submission_contract": {
-    "only_supported_path": "~/PROJECTS/API/tools/hpc3 (hpc3-image, hpc3-stage, hpc3-image-build, hpc3-register, hpc3-preflight, hpc3-submit, hpc3-sweep, hpc3-watch); ZERO handwritten sbatch scripts.",
-    "project_name": "navprobe-stage3b",
-    "image_dir_remote": "/pub/wagnera3/images/navprobe-cu128-v1",
-    "staging_dir_remote": "/pub/wagnera3/navprobe-stage3b",
-    "disposable_scratch": "Unexpanded $TMPDIR on allocated compute node (never BeeGFS small-file boot).",
-    "partitions_and_qos": {
-      "image_and_overlay_builds": {
-        "partition": "free",
-        "qos": "low (AllowQos=low,guest; UsageFactor=0.0)",
-        "preempt_mode": "CANCEL (GraceTime=0)",
-        "cpus": 8,
-        "mem_gb": 32,
-        "max_minutes": 120
-      },
-      "gpu_capability_probes_free_gpu": {
-        "partition": "free-gpu",
-        "gpu_models": ["V100", "A30", "A100"],
-        "qos": "low (UsageFactor=0.0)",
-        "preempt_mode": "CANCEL (GraceTime=0)",
-        "gpus_per_job": 1,
-        "cpus": 4,
-        "mem_gb": 16,
-        "max_minutes": 15
-      },
-      "gpu_capability_probes_free_gpu32": {
-        "partition": "free-gpu32",
-        "gpu_models": ["L40S", "RTX6000"],
-        "qos": "low (UsageFactor=0.0)",
-        "preempt_mode": "CANCEL (GraceTime=0)",
-        "gpus_per_job": 1,
-        "cpus": 4,
-        "mem_gb": 16,
-        "max_minutes": 15
-      }
-    },
-    "preemption_and_attempt_accounting": "Every job writes to an exclusive attempt directory keyed by Slurm job ID; preempted/cancelled attempts are preserved verbatim and logged in tools/hpc3/runs/ledger.jsonl + native sacct, never overwritten or counted as independent successful completions."
+  "compatibility_and_scope_qualifications": {
+    "chosen_overlay_compiler": "CUDA 12.8.1 (nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43) is chosen as our common x86_64 CUDA 12 overlay compiler supporting sm_70 through sm_120 plus CUDA Graph conditional IF nodes (>=12.4), without asserting uniqueness among CUDA 12 releases.",
+    "warp_docs_version_family_note": "NVIDIA's /v1.20 documentation currently identifies itself as 1.20.1rc1 and is treated as version-family guidance only; executable provenance rests on the exact warp_lang 1.20.0+cu12 wheel SHA-256 (85bca209...) and live allocated-node probe receipts.",
+    "rtx6000_allocation_verification": "The actual RTX6000 device model name and compute capability are verified on allocated compute nodes rather than assumed solely from the Slurm GRES label.",
+    "a30_vs_a100_separation": "A30 and A100 both report sm_80 and are strictly validated and reported as distinct device models within sm_80.",
+    "vram_guards_nature": "All per-stage numeric free-VRAM and Warp pool highwater checks are sampled measured guards, NOT a hard allocator cap.",
+    "scene_probe_scope": "Phase 0B s0..10 n=1 scene probes verify bounded capability, finite 11-state parity, restore fingerprints, per-step masks, and unchanged -0.025 m floor/COM witnesses; they do NOT establish t350..400 grasp timing or a fresh +0.040 m lift / 200-taxel witness.",
+    "driver_r580_flag": "driver_major_ge_580_necessary_not_sufficient records whether the measured node driver satisfies R580+ as a necessary condition for any future CUDA 13.4 bridge, not as proof of CUDA 13.4 feature support."
   },
-  "software_and_binary_provenance": {
-    "primary_common_cohort": "cu128",
-    "why_cu128_common_cohort": "CUDA 12.8.1 is the unique CUDA 12 release supporting BOTH Volta V100 (sm_70) and Blackwell RTX PRO 6000 (sm_120) plus CUDA Graph conditional IF nodes (>=12.4), enabling a single pinned build across all five HPC3 cards (V100, A30, A100, L40S, RTX6000) plus local RTX A2000 (sm_86).",
-    "bridge_cohort_plan": "Because cu128 is a distinct software cohort from Stage 3A cu134, Phase 1/2 will include an explicit dual-cohort bridge on a GPU supported by both cohorts (HPC3 A100/L40S if Phase 0B measures live compute-node driver >= R580, and/or local diphtheria RTX A2000 sm_86 driver 615.78.08) to separate toolkit/driver effects from GPU architecture.",
-    "device_model_vs_arch_separation": "A30 (24 GB sm_80) and A100 (80 GB sm_80) share sm_80 and are always reported as distinct device models within sm_80, never conflated with cross-architecture differences.",
-    "per_arch_overlay_rule": "Zero cross-arch .so reuse. Every target arch compiles its own libwarp_det_overlay_cu128_smXX.so with -arch=sm_XX -DWP_OVERLAY_COMPILED_ARCH=XX; runtime refuses to load any .so whose wp_overlay_compiled_arch() disagrees with wp.get_device().arch or whose wp_overlay_cudart_version() disagrees with the cohort.",
-    "upstream_wheels_sha256": {
-      "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl": "85bca209cfc45db06ecbcc0cdb84cd5bf15da3db4a837de5fb78fdbc5be464fa",
-      "mujoco_warp-4.1.0-py3-none-any.whl": "246c9268f3fb35a2ab470ea7c7ed42a38260bb92a00ac23abdd07b3db5bec2b4"
-    },
-    "preserved_stage3a_invariants": {
-      "scene_closure_sha256": "b2ccd181573732f23ed9677216593e82d9ff09383717d29995f5a9a9accbe4a4",
-      "scene_closure_files": 194,
-      "t350_checkpoint_sha256": "ac59348e4e7d7441f95a4eb9ee76798529780d550892472842f61e32e131c6b6",
-      "t350_audit_sha256": "62e0f30c2beda90ac986b29bb44e6ac328b5a5b2f035508c01149941ce26e3e3",
-      "floor_witness_threshold_m": -0.025,
-      "sharpa_canonical_lift_threshold_m": 0.04,
-      "sharpa_taxel_threshold": 200,
-      "vram_guards_nature": "Discrete pre/post measured UUID-matched nvidia-smi guards, never described as a hard allocator cap."
-    }
-  },
-  "planned_phase1_phase2_preview_pending_phase0_evidence": {
-    "note": "Exact Phase 1/2 cells will be frozen in a follow-up contract revision ONLY AFTER Codex reviews Phase 0B probe results (actual drivers, V100/RTX6000 capability verdicts, and bridge host selection).",
-    "planned_comparison_families": [
-      "Within-architecture fresh-process repeatability (ALL vs NONE repeats) and W/U/PR + batch/permutation invariance.",
-      "Same-build cu128 cross-architecture comparisons across verified HPC3 architectures (V100 sm_70, A30/A100 sm_80, L40S sm_89, RTX6000 sm_120); cross-arch mismatch recorded as measured result retaining first-divergence state/forces/contacts.",
-      "Explicit cu128 vs Stage 3A cu134 software-cohort bridge on a shared dual-cohort GPU.",
-      "Clean 10-block randomized Track 3.3 timing (geom-mean paired log-ratio t-CI primary + 10k bootstrap median exploratory, pointwise) separate from CUPTI/observe and bound to audited 51-state full-trajectory preflights per (arch, scene, nworld)."
-    ],
-    "archival_and_cleanup": "Transfer raw artifacts to durable ziggurat archive /home/corvis/archives/navprobe-stage3b-20261211/ with SHA256SUMS.txt, verify native sacct terminal accounting, then remove ONLY /pub/wagnera3/navprobe-stage3b/ staging/scratch and record cleanup separately from scientific validity."
+  "executable_hpc3_documents": {
+    "image_spec": "contracts/navprobe-cu128-image-spec.json",
+    "workspace_template": "contracts/hpc3_jobs/workspace_template_navprobe_stage3b.json",
+    "staging_manifest": "contracts/hpc3_jobs/phase0_staging_manifest.json",
+    "phase0a_overlay_build": "contracts/hpc3_jobs/phase0a_overlay_build_run.json",
+    "phase0b_probes": [
+      "contracts/hpc3_jobs/phase0b_probe_V100_run.json",
+      "contracts/hpc3_jobs/phase0b_probe_A30_run.json",
+      "contracts/hpc3_jobs/phase0b_probe_A100_run.json",
+      "contracts/hpc3_jobs/phase0b_probe_L40S_run.json",
+      "contracts/hpc3_jobs/phase0b_probe_RTX6000_run.json"
+    ]
   }
 }

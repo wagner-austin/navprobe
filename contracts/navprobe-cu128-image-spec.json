@@ -1,7 +1,7 @@
 {
   "base_image": "nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43",
   "env_prefix": "/opt/env",
-  "git_commit": "be97a8add038e537fa6beed8f815e27ae26af1ee",
+  "git_commit": "02cb936f54ddd0160511d6817e0b71f6f2fef441",
   "system_packages": [
     "python-is-python3=3.11.4-1",
     "python3.12-venv=3.12.3-1ubuntu0.18"
@@ -50,6 +50,14 @@
     {
       "module": "navprobe_stage3b.build_overlay",
       "attribute": "build_arch_overlay"
+    },
+    {
+      "module": "navprobe_stage3b.phase0_compare",
+      "attribute": "compare_native_trajectories"
+    },
+    {
+      "module": "navprobe_stage3b.phase0_pipeline",
+      "attribute": "execute_probe_pipeline"
     },
     {
       "module": "navprobe_stage3b.phase0_probe",
