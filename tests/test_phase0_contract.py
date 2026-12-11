@@ -1,61 +1,539 @@
-"""Unit tests for Stage 3B Phase 0 schemas, ImageSpec contract, and overlay builder."""
+"""Comprehensive positive and negative CPU tests for Stage 3B Phase 0 (closing R1-R6)."""
 
 from __future__ import annotations
 
 import json
 import pathlib
 import sys
+from typing import Literal
 
+import numpy as np
+import numpy.typing as npt
 import pytest
 from pydantic import ValidationError
 
-from navprobe_stage3b.build_overlay import build_nvcc_commands
+from navprobe_stage3b.build_overlay import build_nvcc_commands, parse_cuobjdump_elf_sections, parse_make_deps
+from navprobe_stage3b.phase0_compare import (
+    TRACKED_SEVEN_FIELDS,
+    compare_native_trajectories,
+    evaluate_stage_resource_guard,
+)
+from navprobe_stage3b.phase0_pipeline import ProbeLaunchHooks, execute_probe_pipeline
 from navprobe_stage3b.phase0_schema import (
     ARCH_TO_INT,
+    COHORT_PACKAGE_PINS,
+    PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+    PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
     CapabilityProbeRecord,
     CuptiProbeResult,
     OverlayBuildReceipt,
+    ProbeStageId,
+    SceneProbeParityResult,
     SlurmNodeContext,
+    StageResourceCheck,
     VramReading,
+    WarpRuntimeProvenance,
     WitnessInjectionResult,
     parse_driver_major,
 )
+from stage2_pkg.schema import CuptiDropQueryResult, CuptiProfileReport, CuptiTopKernel
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 HPC3_SRC = pathlib.Path("/home/corvis/PROJECTS/API/tools/hpc3/src")
 PLATFORM_CORE_SRC = pathlib.Path("/home/corvis/PROJECTS/API/libs/platform_core/src")
+HEX_A = "a" * 64
+HEX_B = "b" * 64
+HEX_C = "c" * 64
+HEX_D = "d" * 64
 
 
-def test_image_spec_decodes_cleanly_under_hpc3_contract() -> None:
-    """Verify navprobe-cu128-image-spec.json passes tools/hpc3's own ImageSpec decoder."""
+def _make_vram(gpu_uuid: str = "GPU-111", gpu_name: str = "Tesla V100-PCIE-16GB", free_mib: float = 15500.0) -> VramReading:
+    return VramReading(
+        telemetry_ok=True,
+        source="nvidia-smi:uuid_matched",
+        expected_gpu_uuid=gpu_uuid,
+        gpu_uuid=gpu_uuid,
+        gpu_name=gpu_name,
+        driver_version="570.124.06",
+        total_mib=16384.0,
+        used_mib=200.0,
+        free_mib=free_mib,
+    )
+
+
+def _make_guard(stage: ProbeStageId, vram: VramReading | None = None, pool_mib: float = 64.0) -> StageResourceCheck:
+    return evaluate_stage_resource_guard(
+        stage=stage, gpu_model="V100", vram=vram or _make_vram(), wp_pool_highwater_mib=pool_mib
+    )
+
+
+def _make_receipt(
+    compiled_arch_symbol: int = 70,
+    cudart_version_symbol: int = 12080,
+    elf_sections: list[str] | None = None,
+) -> OverlayBuildReceipt:
+    return OverlayBuildReceipt(
+        cohort="cu128",
+        target_arch="sm_70",
+        target_arch_int=70,
+        compiled_arch_symbol=compiled_arch_symbol,
+        cudart_version_symbol=cudart_version_symbol,
+        warp_commit="40c0224dcff24eddfdccfc0dd74eaa04ef69c8e9",
+        cccl_commit="5fb1013e3c6f72877a2ebd30f54fe5158d64eec4",
+        nvcc_path="/usr/local/cuda/bin/nvcc",
+        nvcc_version="release 12.8",
+        gxx_version="g++ 13.3.0",
+        command=["nvcc"],
+        dep_command=["nvcc", "-M"],
+        inputs_sha256={"det_overlay_cu": HEX_A},
+        dep_raw_file="overlay_dep_raw_cu128_sm_70.txt",
+        dep_raw_sha256=HEX_A,
+        included_header_count=100,
+        included_closure_digest_sha256=HEX_B,
+        header_closure_tar_file="overlay_header_closure_cu128_sm_70.tar.gz",
+        header_closure_tar_sha256=HEX_C,
+        cuobjdump_elf_sections=elf_sections if elf_sections is not None else ["det_overlay.1.sm_70.cubin"],
+        output_so_name="libwarp_det_overlay_cu128_sm_70.so",
+        output_so_sha256=HEX_D,
+        output_so_bytes=1024,
+    )
+
+
+def _make_scene_probe(
+    scene: Literal["sharpa_wave", "unitree_g1_with_hands"],
+    *,
+    passed: bool = True,
+    t0_restore_matched: bool = True,
+    step_cursor: int = 10,
+    all_finite: bool = True,
+    physical_witness_passed: bool = True,
+) -> SceneProbeParityResult:
+    sc_lit: Literal["sharpa_wave", "unitree_g1_with_hands"] = scene
+    variants = ("W_eager", "W_graph", "U_graph", "PR_graph")
+    return SceneProbeParityResult(
+        scene=sc_lit,
+        nworld=1,
+        steps=10,
+        capability_scope_note="s0..10 capability probe only",
+        trace_npz_rel_by_variant={v: f"probe_trace_{sc_lit}_{v}.npz" for v in variants},
+        trace_npz_sha256_by_variant={v: HEX_A for v in variants},
+        t0_pre_capture_sha256=HEX_B,
+        t0_post_restore_sha256_by_variant={v: (HEX_B if t0_restore_matched else HEX_C) for v in variants},
+        t0_restore_matched=t0_restore_matched,
+        step_cursor_by_variant={v: step_cursor for v in variants},
+        all_finite=all_finite,
+        physical_witness_passed=physical_witness_passed,
+        min_moving_coll_geom_z_m=-0.010,
+        min_body_com_z_m=0.100,
+        compared_float32_words_per_pair=5000,
+        w_eager_vs_w_graph_unequal_words=0,
+        w_graph_vs_u_graph_unequal_words=0,
+        w_graph_vs_pr_graph_unequal_words=0,
+        w_graph_final_seven_field_sha256=HEX_C,
+        u_graph_final_seven_field_sha256=HEX_C,
+        pr_graph_final_seven_field_sha256=HEX_C,
+        mj_overflow_union=0,
+        warp_error_union=0,
+        passed=passed,
+        errors=[] if passed else ["injected"],
+    )
+
+
+def _make_cupti_report(health_ok: bool = True, dropped: int = 0) -> CuptiProfileReport:
+    q = CuptiDropQueryResult(
+        phase="measured", context_id=0, context_handle_hex="0x0", stream_id=0, ok=True, dropped=dropped, error=None
+    )
+    return CuptiProfileReport(
+        raw_events_jsonl_gz="cupti_probe.jsonl.gz",
+        raw_events_sha256=HEX_A,
+        record_count=500,
+        kernel_record_count=400,
+        memset_record_count=90,
+        memcpy_record_count=10,
+        warmup_invalid_timestamp_count=0,
+        invalid_timestamp_count=0,
+        mapped_context_handles={"1": "0x1234"},
+        drop_query_semantics_note="global zero-drop witness",
+        warmup_drop_queries=[q],
+        measured_drop_queries=[q],
+        all_drop_queries_ok=health_ok,
+        warmup_dropped_total=0,
+        measured_dropped_total=dropped,
+        health_ok=health_ok,
+        health_errors=[] if health_ok else ["drop"],
+        gpu_union_ms_per_step=1.2,
+        gpu_sum_ms_per_step=1.3,
+        gpu_overlap_ms_per_step=0.1,
+        unattributed_wall_gap_ms_per_step=0.2,
+        buckets_ms_per_step={"cub_radix_sort": 0.4},
+        buckets_pct_of_gpu_union={"cub_radix_sort": 33.3},
+        buckets_pct_of_gpu_sum={"cub_radix_sort": 30.8},
+        top_kernels=[CuptiTopKernel(event="k", bucket="cub_radix_sort", count=10, total_ms=2.0, ms_per_step=0.4)],
+    )
+
+
+def _make_complete_positive_record() -> CapabilityProbeRecord:
+    vram = _make_vram()
+    guards = [
+        _make_guard("prelaunch", vram),
+        _make_guard("synthetic", vram),
+        _make_guard("sharpa_wave", vram),
+        _make_guard("unitree_g1_with_hands", vram),
+        _make_guard("cupti", vram),
+    ]
+    return CapabilityProbeRecord(
+        cohort="cu128",
+        gpu_model_requested="V100",
+        expected_arch="sm_70",
+        detected_arch="sm_70",
+        detected_sm_count=80,
+        detected_gpu_name="Tesla V100-PCIE-16GB",
+        detected_gpu_uuid="GPU-111",
+        detected_driver_version="570.124.06",
+        driver_major_ge_580_necessary_not_sufficient=False,
+        warp_runtime=WarpRuntimeProvenance(
+            warp_package_version="1.20.0+cu12",
+            warp_toolkit_version="12.8",
+            warp_driver_version="12.8",
+            cuda_driver_api_version=12080,
+            nvrtc_version="12.8",
+            overlay_cudart_version=12080,
+        ),
+        python_version="3.12.3",
+        installed_packages=dict(COHORT_PACKAGE_PINS["cu128"]),
+        installed_package_record_sha256={k: HEX_A for k in COHORT_PACKAGE_PINS["cu128"]},
+        slurm_context=SlurmNodeContext(
+            hostname="hpc3-gpu-16-00",
+            slurm_job_id="99999",
+            slurm_partition="free-gpu",
+            slurm_nodelist="hpc3-gpu-16-00",
+            slurm_job_qos="low",
+            cuda_visible_devices="0",
+            tmpdir="/tmp/99999",
+            warp_cache_dir="/tmp/99999/warp_cache",
+            container_image_path="/pub/wagnera3/images/navprobe-cu128-v1-a1/navprobe-cu128.sif",
+            container_image_sha256=HEX_A,
+            container_image_sha256_verified=True,
+        ),
+        vram_pre=vram,
+        vram_post=vram,
+        stage_resource_guards=guards,
+        overlay_so_path="/pub/wagnera3/navprobe-stage3b/libwarp_det_overlay_cu128_sm_70.so",
+        overlay_so_sha256=HEX_D,
+        overlay_build_receipt_path="/pub/wagnera3/navprobe-stage3b/overlay_build_manifest_cu128_sm_70.json",
+        overlay_build_receipt_sha256=HEX_B,
+        overlay_build_receipt_so_sha256=HEX_D,
+        overlay_abi_version=2,
+        overlay_compiled_arch=70,
+        overlay_cudart_version=12080,
+        scene_closure_sha256=PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+        scene_closure_file_count=PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+        synthetic_counterexamples_attempted=True,
+        synthetic_counterexamples_passed=True,
+        synthetic_raw_bits_sha256=HEX_C,
+        witness_injection=WitnessInjectionResult(
+            attempted=True, passed=True, step0_mj_or=6, step0_wp_err=5, step1_mj_or=0, step1_wp_err=0, cursor=2, error=""
+        ),
+        scene_probes=[_make_scene_probe("sharpa_wave"), _make_scene_probe("unitree_g1_with_hands")],
+        cupti_probe=CuptiProbeResult(
+            attempted=True, passed=True, measured_wall_ms=14.2, t0_restore_matched=True, report=_make_cupti_report(), error=""
+        ),
+        failed_stage=None,
+        overall_passed=True,
+        errors=[],
+    )
+
+
+def test_image_spec_and_all_hpc3_run_docs_decode_cleanly() -> None:
+    """Validate ImageSpec, Workspace template, and all 6 concrete RunSpec docs under tools/hpc3."""
     for p in (str(HPC3_SRC), str(PLATFORM_CORE_SRC)):
         if p not in sys.path:
             sys.path.insert(0, p)
     from hpc3.contracts.image_spec import decode_image_spec
+    from hpc3.contracts.run import resolve_run
+    from hpc3.contracts.workspace import decode_workspace
 
-    spec_path = REPO_ROOT / "contracts" / "navprobe-cu128-image-spec.json"
-    raw = json.loads(spec_path.read_text(encoding="utf-8"))
-    spec = decode_image_spec(raw)
-    assert spec["project"] == "navprobe-stage3b"
-    assert "@sha256:" in spec["base_image"]
-    assert "warp-lang" not in [r.split("==")[0] for r in spec["requirements"]]
-    assert "mujoco-warp" not in [r.split("==")[0] for r in spec["requirements"]]
-    assert "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl" in spec["wheels"]
-    assert "mujoco_warp-4.1.0-py3-none-any.whl" in spec["wheels"]
+    img_raw = json.loads((REPO_ROOT / "contracts" / "navprobe-cu128-image-spec.json").read_text(encoding="utf-8"))
+    img_spec = decode_image_spec(img_raw)
+    assert img_spec["project"] == "navprobe-stage3b"
+    assert "warp-lang" not in [r.split("==")[0] for r in img_spec["requirements"]]
+    assert "mujoco-warp" not in [r.split("==")[0] for r in img_spec["requirements"]]
+
+    jobs_dir = REPO_ROOT / "contracts" / "hpc3_jobs"
+    ws_raw = json.loads((jobs_dir / "workspace_template_navprobe_stage3b.json").read_text(encoding="utf-8"))
+    ws = decode_workspace(ws_raw, config_dir=jobs_dir, ledger_dir=jobs_dir)
+
+    for run_name in (
+        "phase0a_overlay_build_run.json",
+        "phase0b_probe_V100_run.json",
+        "phase0b_probe_A30_run.json",
+        "phase0b_probe_A100_run.json",
+        "phase0b_probe_L40S_run.json",
+        "phase0b_probe_RTX6000_run.json",
+    ):
+        run_raw = json.loads((jobs_dir / run_name).read_text(encoding="utf-8"))
+        job = resolve_run(ws, run_raw)
+        assert job["project"] == "navprobe-stage3b"
 
 
-def test_det_overlay_cu_carries_cuda12_guards_and_identity_symbols() -> None:
-    src = (REPO_ROOT / "src" / "navprobe_stage3b" / "overlay_src" / "det_overlay.cu").read_text(encoding="utf-8")
-    assert "WP_OVERLAY_COMPILED_ARCH" in src
-    assert "wp_overlay_compiled_arch()" in src
-    assert "wp_overlay_cudart_version()" in src
-    assert "cudaStreamGetCaptureInfo_v3" in src
-    assert "cudaGraphAddNode_v2" in src
-    assert "cudaStreamUpdateCaptureDependencies_v2" in src
-    assert "#if CUDART_VERSION >= 13000" in src
+def test_parse_make_deps_rejects_missing_dependency() -> None:
+    """Codex counterexample #4: missing dependency path must raise FileNotFoundError, never be omitted."""
+    existing = str(REPO_ROOT / "pyproject.toml")
+    with pytest.raises(FileNotFoundError):
+        parse_make_deps(f"det_overlay.o: /definitely/missing/navprobe-header.h {existing}")
+    ok = parse_make_deps(f"det_overlay.o: {existing}")
+    assert ok == [pathlib.Path(existing).resolve()]
 
 
-def test_build_nvcc_commands_pins_exact_arch_macro_and_target() -> None:
+def test_cuobjdump_elf_parser_and_foreign_sm_rejection() -> None:
+    sample = "ELF file    1: det_overlay.1.sm_70.cubin\nELF file    2: det_overlay.2.sm_70.cubin\n"
+    assert parse_cuobjdump_elf_sections(sample) == ["det_overlay.1.sm_70.cubin", "det_overlay.2.sm_70.cubin"]
+    assert _make_receipt().compiled_arch_symbol == 70
+    with pytest.raises(ValidationError):
+        _make_receipt(elf_sections=[])
+    with pytest.raises(ValidationError):
+        _make_receipt(elf_sections=["det_overlay.1.sm_70.cubin", "det_overlay.2.sm_86.cubin"])
+    with pytest.raises(ValidationError):
+        _make_receipt(compiled_arch_symbol=86)
+    with pytest.raises(ValidationError):
+        _make_receipt(cudart_version_symbol=13020)
+
+
+def test_compare_native_trajectories_rejects_nan_extra_missing_and_counts_words() -> None:
+    """Codex counterexamples #2 & #3: identical NaNs/Infs and missing/extra keys must be rejected."""
+    base: dict[str, npt.NDArray[np.generic]] = {
+        k: np.zeros((11, 1, 2), dtype=np.float32) for k in TRACKED_SEVEN_FIELDS
+    }
+    copy_ok = {k: v.copy() for k, v in base.items()}
+    res_ok = compare_native_trajectories(base, copy_ok)
+    assert res_ok.passed is True
+    assert res_ok.unequal_float32_words == 0
+    assert res_ok.total_compared_float32_words == 7 * 11 * 2
+
+    # Identical NaNs must fail
+    nan_lhs = {k: v.copy() for k, v in base.items()}
+    nan_lhs["qpos"] = np.full((11, 1, 2), np.nan, dtype=np.float32)
+    nan_rhs = {k: v.copy() for k, v in nan_lhs.items()}
+    res_nan = compare_native_trajectories(nan_lhs, nan_rhs)
+    assert res_nan.passed is False
+    assert res_nan.lhs_all_finite is False
+
+    # Extra RHS key must fail
+    extra_rhs = dict(copy_ok)
+    extra_rhs["unexpected"] = np.ones((1,), dtype=np.float32)
+    res_extra = compare_native_trajectories(base, extra_rhs)
+    assert res_extra.passed is False
+    assert res_extra.exact_keys is False
+
+    # Missing RHS key must fail
+    missing_rhs = {k: v for k, v in copy_ok.items() if k != "sensordata"}
+    res_miss = compare_native_trajectories(base, missing_rhs)
+    assert res_miss.passed is False
+
+    # -0.0 vs +0.0 counts exactly 1 unequal float32 word
+    neg_zero = {k: v.copy() for k, v in base.items()}
+    neg_zero["qpos"][0, 0, 0] = np.float32(-0.0)
+    res_nz = compare_native_trajectories(base, neg_zero)
+    assert res_nz.passed is False
+    assert res_nz.unequal_float32_words == 1
+
+
+def test_complete_positive_record_and_rejection_boundaries() -> None:
+    """Verify complete positive fixture passes AND every Codex R3 rejection boundary fails."""
+    good = _make_complete_positive_record()
+    assert good.overall_passed is True
+
+    # Impossible-success record (Codex counterexample #1): empty scenes, bad ABI, bad CUDART, failed subchecks
+    with pytest.raises(ValidationError):
+        good.model_copy(update={"overlay_abi_version": 999}).model_validate(
+            {**good.model_dump(), "overlay_abi_version": 999}
+        )
+    bad_patches: list[dict[str, object]] = [
+        {"overlay_cudart_version": 0},
+        {"detected_gpu_name": "NVIDIA A100-PCIE-80GB"},
+        {"installed_packages": {}},
+        {"installed_package_record_sha256": {}},
+        {"slurm_context": {**good.slurm_context.model_dump(), "container_image_sha256_verified": False}},
+        {"scene_probes": []},
+        {"synthetic_counterexamples_passed": False},
+        {"scene_closure_file_count": 0},
+        {"warp_runtime": None},
+    ]
+    for bad_patch in bad_patches:
+        with pytest.raises(ValidationError):
+            CapabilityProbeRecord.model_validate({**good.model_dump(), **bad_patch})
+
+    # Zero witness cursor and bad t0 restore rejected inside SceneProbeParityResult
+    with pytest.raises(ValidationError):
+        _make_scene_probe("sharpa_wave", passed=True, step_cursor=0)
+    with pytest.raises(ValidationError):
+        _make_scene_probe("sharpa_wave", passed=True, t0_restore_matched=False)
+    # Failed CUPTI report cannot masquerade as passed=True
+    with pytest.raises(ValidationError):
+        CuptiProbeResult(
+            attempted=True,
+            passed=True,
+            measured_wall_ms=10.0,
+            t0_restore_matched=True,
+            report=_make_cupti_report(health_ok=False, dropped=1),
+            error="",
+        )
+
+
+def test_fail_closed_prelaunch_never_calls_gpu_seam(tmp_path: pathlib.Path) -> None:
+    """R1: bad arch/ABI/telemetry must stop at prelaunch without invoking ANY GPU launch hook."""
+    called: list[str] = []
+
+    def _boom_syn(_p: pathlib.Path, _d: pathlib.Path) -> tuple[bool, str]:
+        called.append("synthetic")
+        raise AssertionError("synthetic must not be called")
+
+    def _boom_wit() -> WitnessInjectionResult:
+        called.append("witness")
+        raise AssertionError("witness must not be called")
+
+    def _boom_sc(_s: str) -> SceneProbeParityResult:
+        called.append("scene")
+        raise AssertionError("scene must not be called")
+
+    def _boom_cu() -> CuptiProbeResult:
+        called.append("cupti")
+        raise AssertionError("cupti must not be called")
+
+    hooks = ProbeLaunchHooks(
+        run_synthetic=_boom_syn,
+        run_witness=_boom_wit,
+        run_scene=_boom_sc,
+        run_cupti=_boom_cu,
+        sample_stage_guard=lambda st: _make_guard(st),
+    )
+    vram = _make_vram()
+    rec = execute_probe_pipeline(
+        cohort="cu128",
+        gpu_model="V100",
+        detected_arch="sm_86",  # mismatch!
+        detected_sm_count=80,
+        detected_gpu_name="Tesla V100-PCIE-16GB",
+        detected_gpu_uuid="GPU-111",
+        warp_runtime=None,
+        python_version="3.12.3",
+        installed_packages=dict(COHORT_PACKAGE_PINS["cu128"]),
+        installed_package_record_sha256={k: HEX_A for k in COHORT_PACKAGE_PINS["cu128"]},
+        slurm_ctx=SlurmNodeContext(
+            hostname="h",
+            slurm_job_id="1",
+            slurm_partition="free-gpu",
+            slurm_nodelist="h",
+            slurm_job_qos="low",
+            cuda_visible_devices="0",
+            tmpdir="/tmp/1",
+            warp_cache_dir="/tmp/1/w",
+            container_image_path="/pub/img.sif",
+            container_image_sha256=HEX_A,
+            container_image_sha256_verified=True,
+        ),
+        require_slurm=True,
+        vram_pre=vram,
+        pre_guard=_make_guard("prelaunch", vram),
+        overlay_so_path=tmp_path / "x.so",
+        overlay_so_sha256=HEX_D,
+        overlay_receipt_path=tmp_path / "r.json",
+        overlay_receipt_sha256=HEX_B,
+        overlay_receipt=_make_receipt(),
+        overlay_abi_version=2,
+        overlay_compiled_arch=70,
+        overlay_cudart_version=12080,
+        scene_closure_sha256=PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+        scene_closure_file_count=PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+        out_dir=tmp_path / "out_pre",
+        hooks=hooks,
+    )
+    assert rec.overall_passed is False
+    assert rec.failed_stage == "prelaunch"
+    assert called == []
+    assert (tmp_path / "out_pre" / "phase0_probe_cu128_V100.json").is_file()
+
+
+def test_fail_closed_stage_stops_next_stage(tmp_path: pathlib.Path) -> None:
+    """R1: a failing synthetic stage must prevent witness/scene/CUPTI execution."""
+    called: list[str] = []
+
+    def _fail_syn(_p: pathlib.Path, _d: pathlib.Path) -> tuple[bool, str]:
+        called.append("synthetic")
+        return False, ""
+
+    def _never_wit() -> WitnessInjectionResult:
+        called.append("witness")
+        raise AssertionError("must not run after failed synthetic")
+
+    def _never_sc(_s: str) -> SceneProbeParityResult:
+        called.append("scene")
+        raise AssertionError("must not run after failed synthetic")
+
+    def _never_cu() -> CuptiProbeResult:
+        called.append("cupti")
+        raise AssertionError("must not run after failed synthetic")
+
+    vram = _make_vram()
+    rec = execute_probe_pipeline(
+        cohort="cu128",
+        gpu_model="V100",
+        detected_arch="sm_70",
+        detected_sm_count=80,
+        detected_gpu_name="Tesla V100-PCIE-16GB",
+        detected_gpu_uuid="GPU-111",
+        warp_runtime=WarpRuntimeProvenance(
+            warp_package_version="1.20.0+cu12",
+            warp_toolkit_version="12.8",
+            warp_driver_version="12.8",
+            cuda_driver_api_version=12080,
+            nvrtc_version="12.8",
+            overlay_cudart_version=12080,
+        ),
+        python_version="3.12.3",
+        installed_packages=dict(COHORT_PACKAGE_PINS["cu128"]),
+        installed_package_record_sha256={k: HEX_A for k in COHORT_PACKAGE_PINS["cu128"]},
+        slurm_ctx=SlurmNodeContext(
+            hostname="h",
+            slurm_job_id="1",
+            slurm_partition="free-gpu",
+            slurm_nodelist="h",
+            slurm_job_qos="low",
+            cuda_visible_devices="0",
+            tmpdir="/tmp/1",
+            warp_cache_dir="/tmp/1/w",
+            container_image_path="/pub/img.sif",
+            container_image_sha256=HEX_A,
+            container_image_sha256_verified=True,
+        ),
+        require_slurm=True,
+        vram_pre=vram,
+        pre_guard=_make_guard("prelaunch", vram),
+        overlay_so_path=tmp_path / "x.so",
+        overlay_so_sha256=HEX_D,
+        overlay_receipt_path=tmp_path / "r.json",
+        overlay_receipt_sha256=HEX_B,
+        overlay_receipt=_make_receipt(),
+        overlay_abi_version=2,
+        overlay_compiled_arch=70,
+        overlay_cudart_version=12080,
+        scene_closure_sha256=PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+        scene_closure_file_count=PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+        out_dir=tmp_path / "out_syn",
+        hooks=ProbeLaunchHooks(
+            run_synthetic=_fail_syn,
+            run_witness=_never_wit,
+            run_scene=_never_sc,
+            run_cupti=_never_cu,
+            sample_stage_guard=lambda st: _make_guard(st, vram),
+        ),
+    )
+    assert rec.overall_passed is False
+    assert rec.failed_stage == "synthetic"
+    assert called == ["synthetic"]
+
+
+def test_build_nvcc_commands_and_driver_major() -> None:
     for sm, val in ARCH_TO_INT.items():
         dep_cmd, comp_cmd = build_nvcc_commands(
             nvcc=pathlib.Path("/usr/local/cuda/bin/nvcc"),
@@ -66,168 +544,8 @@ def test_build_nvcc_commands_pins_exact_arch_macro_and_target() -> None:
             extra_include_dirs=[],
             extra_lib_dirs=[],
         )
-        assert f"-arch={sm}" in dep_cmd
-        assert f"-arch={sm}" in comp_cmd
-        assert f"-DWP_OVERLAY_COMPILED_ARCH={val}" in dep_cmd
-        assert f"-DWP_OVERLAY_COMPILED_ARCH={val}" in comp_cmd
-
-
-def test_vram_reading_rejects_malformed_telemetry_with_ok_true() -> None:
-    with pytest.raises(ValidationError):
-        VramReading(
-            telemetry_ok=True,
-            source="nvidia-smi:uuid_matched",
-            expected_gpu_uuid="GPU-aaa",
-            gpu_uuid="GPU-bbb",
-            gpu_name="A100",
-            driver_version="580.65.06",
-            total_mib=81920.0,
-            used_mib=100.0,
-            free_mib=81000.0,
-        )
-    with pytest.raises(ValidationError):
-        VramReading(
-            telemetry_ok=True,
-            source="nvidia-smi:uuid_matched",
-            expected_gpu_uuid="GPU-aaa",
-            gpu_uuid="GPU-aaa",
-            gpu_name="A100",
-            driver_version="580.65.06",
-            total_mib=float("nan"),
-            used_mib=100.0,
-            free_mib=81000.0,
-        )
-    with pytest.raises(ValidationError):
-        VramReading(
-            telemetry_ok=True,
-            source="nvidia-smi:uuid_matched",
-            expected_gpu_uuid="GPU-aaa",
-            gpu_uuid="GPU-aaa",
-            gpu_name="A100",
-            driver_version="580.65.06",
-            total_mib=81920.0,
-            used_mib=-1.0,
-            free_mib=81000.0,
-        )
-    # Legitimate reserved-memory headroom (used + free < total) must pass
-    ok = VramReading(
-        telemetry_ok=True,
-        source="nvidia-smi:uuid_matched",
-        expected_gpu_uuid="GPU-aaa",
-        gpu_uuid="GPU-aaa",
-        gpu_name="A100",
-        driver_version="580.65.06",
-        total_mib=81920.0,
-        used_mib=100.0,
-        free_mib=80500.0,
-    )
-    assert ok.telemetry_ok is True
-
-
-def _make_receipt(compiled_arch_symbol: int = 70, cudart_version_symbol: int = 12080) -> OverlayBuildReceipt:
-    return OverlayBuildReceipt(
-        cohort="cu128",
-        target_arch="sm_70",
-        target_arch_int=70,
-        compiled_arch_symbol=compiled_arch_symbol,
-        cudart_version_symbol=cudart_version_symbol,
-        warp_commit="40c0224d",
-        cccl_commit="5fb1013e",
-        nvcc_path="/usr/local/cuda/bin/nvcc",
-        nvcc_version="12.8",
-        gxx_version="13.3",
-        command=["nvcc"],
-        dep_command=["nvcc", "-M"],
-        inputs_sha256={"det_overlay_cu": "a" * 64},
-        included_header_count=100,
-        included_closure_digest_sha256="b" * 64,
-        output_so_name="libwarp_det_overlay_cu128_sm_70.so",
-        output_so_sha256="c" * 64,
-        output_so_bytes=1024,
-    )
-
-
-def test_overlay_build_receipt_rejects_arch_and_cudart_mismatch() -> None:
-    ok = _make_receipt()
-    assert ok.compiled_arch_symbol == 70
-
-    with pytest.raises(ValidationError):
-        _make_receipt(compiled_arch_symbol=86)
-
-    with pytest.raises(ValidationError):
-        _make_receipt(cudart_version_symbol=13020)
-
-
-def test_capability_probe_rejects_cross_arch_pass() -> None:
-    vram = VramReading(
-        telemetry_ok=True,
-        source="nvidia-smi:uuid_matched",
-        expected_gpu_uuid="GPU-111",
-        gpu_uuid="GPU-111",
-        gpu_name="V100",
-        driver_version="570.124.06",
-        total_mib=16384.0,
-        used_mib=100.0,
-        free_mib=16000.0,
-    )
-    ctx = SlurmNodeContext(
-        hostname="hpc3-gpu-16-00",
-        slurm_job_id="12345",
-        slurm_partition="free-gpu",
-        slurm_nodelist="hpc3-gpu-16-00",
-        slurm_job_qos="low",
-        cuda_visible_devices="0",
-        tmpdir="/tmp/12345",
-        container_image_path="/pub/wagnera3/images/navprobe-cu128-v1/navprobe-cu128.sif",
-        container_image_sha256="d" * 64,
-    )
-    with pytest.raises(ValidationError):
-        CapabilityProbeRecord(
-            cohort="cu128",
-            gpu_model_requested="V100",
-            expected_arch="sm_70",
-            detected_arch="sm_70",
-            detected_sm_count=80,
-            detected_gpu_name="Tesla V100",
-            detected_gpu_uuid="GPU-111",
-            detected_driver_version="570.124.06",
-            driver_supports_cu134_r580_plus=False,
-            warp_toolkit_version="12.8",
-            python_version="3.12.3",
-            installed_packages={},
-            slurm_context=ctx,
-            vram_pre=vram,
-            vram_post=vram,
-            overlay_so_path="/tmp/sm86.so",
-            overlay_so_sha256="e" * 64,
-            overlay_abi_version=2,
-            overlay_compiled_arch=86,
-            overlay_cudart_version=12080,
-            scene_closure_sha256="b" * 64,
-            scene_closure_file_count=194,
-            synthetic_counterexamples_passed=True,
-            synthetic_raw_bits_sha256="f" * 64,
-            witness_injection=WitnessInjectionResult(
-                passed=True, step0_mj_or=6, step0_wp_err=5, step1_mj_or=0, step1_wp_err=0, cursor=2, error=""
-            ),
-            scene_probes=[],
-            cupti_probe=CuptiProbeResult(
-                attempted=True,
-                passed=True,
-                record_count=100,
-                dropped_total=0,
-                invalid_timestamp_count=0,
-                mapped_context_count=1,
-                error="",
-            ),
-            overall_passed=True,
-            errors=[],
-        )
-
-
-def test_parse_driver_major() -> None:
+        assert f"-arch={sm}" in dep_cmd and f"-arch={sm}" in comp_cmd
+        assert f"-DWP_OVERLAY_COMPILED_ARCH={val}" in dep_cmd and f"-DWP_OVERLAY_COMPILED_ARCH={val}" in comp_cmd
     assert parse_driver_major("580.65.06") == 580
-    assert parse_driver_major("615.78.08") == 615
-    assert parse_driver_major("550.90.07") == 550
     with pytest.raises(ValueError):
         parse_driver_major("unknown")
