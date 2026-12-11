@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "stage": "Stage 3B Phase 0 Staging, Retention, Accounting, and Cleanup Manifest",
+  "remote_root": "/pub/wagnera3/navprobe-stage3b",
+  "image_attempt_directory_policy": {
+    "pattern": "/pub/wagnera3/images/navprobe-cu128-v1-a<attempt>",
+    "max_attempts": 3,
+    "rule": "Because tools/hpc3 image_build uses apptainer build --force inside one image-dir, every retry MUST use a fresh attempt suffix (-a1, -a2, -a3) so no preempted/cancelled build directory or log is ever overwritten."
+  },
+  "staged_inputs": {
+    "wheels": [
+      {
+        "filename": "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl",
+        "sha256": "85bca209cfc45db06ecbcc0cdb84cd5bf15da3db4a837de5fb78fdbc5be464fa",
+        "source": "https://github.com/NVIDIA/warp/releases/download/v1.20.0/warp_lang-1.20.0%2Bcu12-py3-none-manylinux_2_28_x86_64.whl"
+      },
+      {
+        "filename": "mujoco_warp-4.1.0-py3-none-any.whl",
+        "sha256": "246c9268f3fb35a2ab470ea7c7ed42a38260bb92a00ac23abdd07b3db5bec2b4",
+        "source": "PyPI mujoco-warp 4.1.0"
+      },
+      {
+        "filename": "navprobe_stage3b-0.1.0-py3-none-any.whl",
+        "sha256": "computed_and_pinned_from_frozen_commit_via_hpc3_stage",
+        "source": "/home/corvis/PROJECTS/navprobe-stage3b"
+      }
+    ],
+    "pinned_headers": {
+      "remote_dir": "/pub/wagnera3/navprobe-stage3b/pinned_headers",
+      "source_archive": "/home/corvis/archives/navprobe-phase2-stage2-headers-20261211/pinned_headers",
+      "required_file_sha256": {
+        "warp_native/deterministic.cu": "e092c78963d32491dbb11c54e2730867c6e7bc33223a24076822960174719aa4",
+        "warp_native/deterministic.h": "ba1cb2d3b01217b5ce281688ee3f1619a1f42ad5ced9a141e4471b4c5c30245c",
+        "warp_native/warp.h": "0a0a671f671ad10f3ffb397e72a8ad67114ca52d15c4ac105a4a24e37ca1c1cc",
+        "warp_native/cuda_util.h": "d282ad70bd4433002a727fb1dcbb079c55756321e08875eadd04c4e20d839b65",
+        "cccl/cub/cub/version.cuh": "1b1f67ed96c35da0eaa5e548f323c6c0ebe51cdd425dee68deffed1dc96f68fb"
+      }
+    },
+    "stage3a_scenes": {
+      "remote_dir": "/pub/wagnera3/navprobe-stage3b/stage3a_scenes",
+      "source_archive": "/home/corvis/archives/navprobe-stage3a-20261211/sources/scenes",
+      "closure_manifest_sha256": "b2ccd181573732f23ed9677216593e82d9ff09383717d29995f5a9a9accbe4a4",
+      "file_count": 194
+    }
+  },
+  "concurrency_and_retry_bounds": {
+    "phase0a_image_build": {"partition": "free", "max_concurrent": 1, "max_attempts": 3, "walltime_minutes": 120},
+    "phase0a_overlay_build": {"partition": "free", "max_concurrent": 1, "max_attempts": 3, "walltime_minutes": 30},
+    "phase0b_free_gpu_probes": {"partition": "free-gpu", "models": ["V100", "A30", "A100"], "max_concurrent": 3, "max_attempts_per_model": 3, "walltime_minutes": 15},
+    "phase0b_free_gpu32_probes": {"partition": "free-gpu32", "models": ["L40S", "RTX6000"], "max_concurrent": 2, "max_attempts_per_model": 3, "walltime_minutes": 15},
+    "node_local_paths": {
+      "apptainer_cache": "$TMPDIR/apptainer-cache",
+      "apptainer_tmp": "$TMPDIR/apptainer-tmp",
+      "warp_cache": "$TMPDIR/warp_cache"
+    }
+  },
+  "qos_and_accounting_verification": {
+    "rule": "Because tools/hpc3 emits -p free / free-gpu / free-gpu32 without explicit --qos, every completed or preempted job is audited via native `sacct -j <JOBID> --format=JobID,Partition,QOS,State,ExitCode,Elapsed,AllocTRES` plus runtime SLURM_JOB_QOS to verify effective QOS is low/guest (UsageFactor=0.0) rather than inferring QOS from partition name."
+  },
+  "transfer_retention_and_cleanup": {
+    "durable_ziggurat_archive": "/home/corvis/archives/navprobe-stage3b-phase0-20261211",
+    "verification_before_cleanup": "Verify sha256sum -c over every transferred file and verify terminal native sacct records for all Phase 0 attempts before removing any remote path.",
+    "retained_for_phase1_phase2": [
+      "/pub/wagnera3/images/navprobe-cu128-v1-a<k>/navprobe-cu128.sif (verified image)",
+      "/pub/wagnera3/navprobe-stage3b/pinned_headers (read-only pinned Warp/CCCL headers)",
+      "/pub/wagnera3/navprobe-stage3b/stage3a_scenes (verified 194-file scene closure)",
+      "/pub/wagnera3/navprobe-stage3b/pinned_refs (image_sha256.txt + overlay_build_dir.txt pointing to verified Phase 0A .so build receipts)"
+    ],
+    "cleaned_after_phase0_archival": [
+      "Only failed/completed attempt probe artifacts under /pub/wagnera3/navprobe-stage3b/attempts/phase0b_* once durably archived and SHA-256 verified on ziggurat."
+    ],
+    "cleaned_at_stage3b_close": "Remove /pub/wagnera3/navprobe-stage3b/ entirely (and verify absence via remote stat) only after full Stage 3B archival and Codex verification complete; cleanup evidence recorded separately from scientific validity."
+  }
+}

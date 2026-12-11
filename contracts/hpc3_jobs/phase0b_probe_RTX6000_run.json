@@ -1,0 +1,22 @@
+{
+  "project": "navprobe-stage3b",
+  "name": "phase0b-probe-cu128-RTX6000",
+  "partition": "free-gpu32",
+  "gpu": {
+    "model": "RTX6000",
+    "count": 1
+  },
+  "gpu_pinned_because": "Stage 3B Phase 0B allocated-node capability probe specifically targeting RTX6000 GRES (verify actual model and SM on allocation)",
+  "cpus": 4,
+  "mem_gb": 16,
+  "minutes": 15,
+  "command": "bash -c 'set -euo pipefail; ATTEMPT_DIR=/pub/wagnera3/navprobe-stage3b/attempts/phase0b_probe_RTX6000_${SLURM_JOB_ID}; mkdir -p \"$ATTEMPT_DIR\"; export WARP_CACHE_DIR=\"$TMPDIR/warp_cache\"; mkdir -p \"$WARP_CACHE_DIR\"; IMAGE_PATH=$(cat /pub/wagnera3/navprobe-stage3b/pinned_refs/image_path.txt); IMAGE_SHA=$(cat /pub/wagnera3/navprobe-stage3b/pinned_refs/image_sha256.txt); OVERLAY_DIR=$(cat /pub/wagnera3/navprobe-stage3b/pinned_refs/overlay_build_dir.txt); /opt/env/bin/python -m navprobe_stage3b.phase0_probe --cohort cu128 --gpu-model RTX6000 --root-dir /pub/wagnera3/navprobe-stage3b/stage3a_scenes --scene-manifest /pub/wagnera3/navprobe-stage3b/stage3a_scenes/scene_closure_manifest.json --so-path \"$OVERLAY_DIR/libwarp_det_overlay_cu128_sm_120.so\" --overlay-receipt \"$OVERLAY_DIR/overlay_build_manifest_cu128_sm_120.json\" --out-dir \"$ATTEMPT_DIR\" --container-image-path \"$IMAGE_PATH\" --container-image-sha256 \"$IMAGE_SHA\" --steps 10'",
+  "artifact": null,
+  "experiment": {
+    "stage": "phase0b_capability_probe",
+    "cohort": "cu128",
+    "gpu_model": "RTX6000",
+    "expected_arch": "sm_120",
+    "steps": "10"
+  }
+}

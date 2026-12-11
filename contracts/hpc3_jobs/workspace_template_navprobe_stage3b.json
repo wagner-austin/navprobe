@@ -1,0 +1,47 @@
+{
+  "cluster": "hpc3",
+  "host": "hpc3",
+  "root": "/pub/wagnera3",
+  "ledger": "ledger.jsonl",
+  "quiet_seconds": 1800,
+  "projects": {
+    "navprobe-stage3b": {
+      "partition": "free-gpu",
+      "gpu": {
+        "model": "A100",
+        "count": 1
+      },
+      "cpus": 4,
+      "mem_gb": 16,
+      "minutes": 15,
+      "requeue": true,
+      "resumes_from_checkpoint": false,
+      "image": {
+        "path": "/pub/wagnera3/images/navprobe-cu128-v1-a1/navprobe-cu128.sif",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "binds": [
+          "/pub/wagnera3"
+        ]
+      },
+      "env_path": "/opt/env",
+      "pinned_packages": {
+        "warp-lang": "1.20.0+cu12",
+        "mujoco-warp": "4.1.0",
+        "mujoco": "4.1.0",
+        "numpy": "2.5.5",
+        "scipy": "1.18.1",
+        "pydantic": "2.14.4",
+        "cupti-python": "12.8.0",
+        "navprobe-stage3b": "0.1.0"
+      },
+      "deterministic": true,
+      "certified_inputs": false,
+      "budget": {
+        "self_imposed_gpu_hours": 10.0,
+        "max_service_units": 0.0,
+        "charge_account": ""
+      },
+      "repo": "../../../../navprobe-stage3b"
+    }
+  }
+}

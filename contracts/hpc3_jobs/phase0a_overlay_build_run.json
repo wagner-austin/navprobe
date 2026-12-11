@@ -1,0 +1,18 @@
+{
+  "project": "navprobe-stage3b",
+  "name": "phase0a-overlay-build-cu128-5arch",
+  "partition": "free",
+  "gpu": null,
+  "cpus": 8,
+  "mem_gb": 16,
+  "minutes": 30,
+  "command": "bash -c 'set -euo pipefail; ATTEMPT_DIR=/pub/wagnera3/navprobe-stage3b/attempts/phase0a_overlay_build_${SLURM_JOB_ID}; mkdir -p \"$ATTEMPT_DIR\"; export TMPDIR=\"${TMPDIR:?missing TMPDIR}\"; for ARCH in sm_70 sm_80 sm_86 sm_89 sm_120; do /opt/env/bin/python -m navprobe_stage3b.build_overlay --cohort cu128 --arch \"$ARCH\" --headers-root /pub/wagnera3/navprobe-stage3b/pinned_headers --out-dir \"$ATTEMPT_DIR\"; done; sha256sum \"$ATTEMPT_DIR\"/* > \"$ATTEMPT_DIR/SHA256SUMS.txt\"'",
+  "artifact": null,
+  "experiment": {
+    "stage": "phase0a_overlay_build",
+    "cohort": "cu128",
+    "architectures": "sm_70,sm_80,sm_86,sm_89,sm_120",
+    "warp_commit": "40c0224dcff24eddfdccfc0dd74eaa04ef69c8e9",
+    "cccl_commit": "5fb1013e3c6f72877a2ebd30f54fe5158d64eec4"
+  }
+}
