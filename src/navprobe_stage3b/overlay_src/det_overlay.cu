@@ -519,7 +519,7 @@ WP_API int wp_deterministic_sort_reduce_captured_device(
     }
 
     for (int k = 0; k < num_buckets; ++k) {
-        if (!check_cuda(cudaStreamGetCaptureInfo(
+        if (!check_cuda(wp_stage2_overlay::overlay_stream_get_capture_info(
                 outer_stream, &cap_status, &cap_id, &capture_graph, &deps, &edge_data, &dep_count
             ))) {
             return wp_stage2_overlay::g_overlay_last_error;
