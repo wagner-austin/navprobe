@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import pathlib
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -248,13 +249,31 @@ def verify_prelaunch_prerequisites(
             f"Unverified or invalid container_image_sha256: verified={slurm_ctx.container_image_sha256_verified}, "
             f"sha={slurm_ctx.container_image_sha256!r}"
         )
-    if not is_hex64(slurm_ctx.image_record_sha256) or not slurm_ctx.image_record_git_commit.strip():
-        errs.append("Missing verified image_record provenance (sha256 / git_commit)")
-    elif slurm_ctx.container_env_git_commit != slurm_ctx.image_record_git_commit:
-        errs.append(
-            f"Running container /opt/env/GIT_COMMIT ({slurm_ctx.container_env_git_commit!r}) != "
-            f"image record git_commit ({slurm_ctx.image_record_git_commit!r})"
-        )
+    if not (
+        is_hex64(slurm_ctx.image_record_sha256)
+        and is_hex64(slurm_ctx.image_record_image_sha256)
+        and slurm_ctx.image_record_image_path.startswith("/")
+        and slurm_ctx.image_record_image_path.endswith(".sif")
+        and slurm_ctx.image_record_build_job_id.strip().isdigit()
+        and bool(re.match(r"^[0-9a-f]{40}$", slurm_ctx.image_record_git_commit))
+    ):
+        errs.append("Missing or invalid strict ImageRecord fields (path/sha256/git_commit/build_job_id)")
+    else:
+        if slurm_ctx.image_record_image_sha256 != slurm_ctx.container_image_sha256:
+            errs.append(
+                f"ImageRecord image_sha256 ({slurm_ctx.image_record_image_sha256}) != "
+                f"container_image_sha256 ({slurm_ctx.container_image_sha256})"
+            )
+        if pathlib.Path(slurm_ctx.image_record_image_path).resolve() != pathlib.Path(slurm_ctx.container_image_path).resolve():
+            errs.append(
+                f"ImageRecord image_path ({slurm_ctx.image_record_image_path}) != "
+                f"container_image_path ({slurm_ctx.container_image_path})"
+            )
+        if slurm_ctx.container_env_git_commit != slurm_ctx.image_record_git_commit:
+            errs.append(
+                f"Running container /opt/env/GIT_COMMIT ({slurm_ctx.container_env_git_commit!r}) != "
+                f"image record git_commit ({slurm_ctx.image_record_git_commit!r})"
+            )
     if require_slurm:
         for field_name, val in (
             ("slurm_job_id", slurm_ctx.slurm_job_id),
@@ -265,7 +284,7 @@ def verify_prelaunch_prerequisites(
         ):
             if not val.strip() or val.strip() == "local":
                 errs.append(f"Missing required Slurm allocation field: {field_name}={val!r}")
-        if slurm_ctx.apptainer_container_env.strip():
+        if slurm_ctx.apptainer_container_source != "unavailable" and slurm_ctx.apptainer_container_env.strip():
             ap_p = pathlib.Path(slurm_ctx.apptainer_container_env).resolve()
             im_p = pathlib.Path(slurm_ctx.container_image_path).resolve()
             if ap_p != im_p:

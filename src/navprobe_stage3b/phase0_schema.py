@@ -30,6 +30,7 @@ from navprobe_stage3b.phase0_constants import (
     expected_trace_word_count,
     gpu_name_matches_model,
     is_hex64,
+    parse_driver_major,
 )
 from stage2_pkg.schema import CuptiProfileReport
 from stage3_pkg.schema import SIGNED_FLOOR_THRESHOLD_M
@@ -53,6 +54,7 @@ __all__ = [
     "CohortId",
     "CuptiProbeResult",
     "Hpc3GpuModel",
+    "ImageRecord",
     "OverlayBuildReceipt",
     "ProbeStageId",
     "SceneProbeParityResult",
@@ -139,6 +141,35 @@ class StageResourceCheck(StrictModel):
         return self
 
 
+class ImageRecord(StrictModel):
+    """Strict schema for the immutable verified HPC3 container image receipt (pinned_refs/image_record.json)."""
+
+    project: Literal["navprobe-stage3b"]
+    image_name: str
+    image_path: str
+    image_sha256: str
+    git_commit: str
+    build_job_id: str
+    build_partition: str
+    build_qos: str
+
+    @model_validator(mode="after")
+    def _validate_image_record(self) -> ImageRecord:
+        if not self.image_name.strip():
+            raise ValueError("ImageRecord.image_name must be non-empty")
+        if not (self.image_path.startswith("/") and self.image_path.endswith(".sif")):
+            raise ValueError(f"ImageRecord.image_path must be an absolute .sif path: {self.image_path!r}")
+        if not is_hex64(self.image_sha256):
+            raise ValueError(f"ImageRecord.image_sha256 must be 64 lowercase hex: {self.image_sha256!r}")
+        if not re.match(r"^[0-9a-f]{40}$", self.git_commit):
+            raise ValueError(f"ImageRecord.git_commit must be 40 lowercase hex: {self.git_commit!r}")
+        if not self.build_job_id.strip().isdigit():
+            raise ValueError(f"ImageRecord.build_job_id must be numeric Slurm job id: {self.build_job_id!r}")
+        if not self.build_partition.strip() or not self.build_qos.strip():
+            raise ValueError("ImageRecord requires non-empty build_partition and build_qos")
+        return self
+
+
 class SlurmNodeContext(StrictModel):
     hostname: str
     slurm_job_id: str
@@ -152,9 +183,13 @@ class SlurmNodeContext(StrictModel):
     warp_cache_dir: str
     image_record_path: str
     image_record_sha256: str
+    image_record_image_path: str
+    image_record_image_sha256: str
     image_record_git_commit: str
+    image_record_build_job_id: str
     container_env_git_commit: str
     apptainer_container_env: str
+    apptainer_container_source: Literal["APPTAINER_CONTAINER", "SINGULARITY_CONTAINER", "unavailable"]
     container_image_path: str
     container_image_sha256: str
     container_image_sha256_verified: bool
@@ -296,11 +331,11 @@ class SceneProbeParityResult(StrictModel):
             and math.isfinite(self.min_moving_coll_geom_z_m)
             and math.isfinite(self.min_body_com_z_m)
             and self.min_moving_coll_geom_z_m >= SIGNED_FLOOR_THRESHOLD_M
-            and self.min_body_com_z_m >= SIGNED_FLOOR_THRESHOLD_M
+            and self.min_body_com_z_m >= 0.0
         ):
             raise ValueError(
-                f"SceneProbeParityResult passed=True requires finite floor/COM >= {SIGNED_FLOOR_THRESHOLD_M} m "
-                f"(got geom_z={self.min_moving_coll_geom_z_m}, com_z={self.min_body_com_z_m})"
+                f"SceneProbeParityResult passed=True requires finite geom_z >= {SIGNED_FLOOR_THRESHOLD_M} m "
+                f"and body COM >= 0.0 m (got geom_z={self.min_moving_coll_geom_z_m}, com_z={self.min_body_com_z_m})"
             )
         exp_words = expected_trace_word_count(self.scene, self.nworld, self.steps)
         if self.compared_float32_words_per_pair != exp_words:
@@ -516,11 +551,16 @@ class CapabilityProbeRecord(StrictModel):
             and sc.container_image_sha256_verified
             and is_hex64(sc.container_image_sha256)
             and is_hex64(sc.image_record_sha256)
-            and bool(sc.image_record_git_commit.strip())
+            and is_hex64(sc.image_record_image_sha256)
+            and sc.image_record_image_sha256 == sc.container_image_sha256
+            and sc.image_record_image_path.startswith("/")
+            and sc.image_record_image_path.endswith(".sif")
+            and sc.image_record_build_job_id.strip().isdigit()
+            and bool(re.match(r"^[0-9a-f]{40}$", sc.image_record_git_commit))
             and sc.container_env_git_commit == sc.image_record_git_commit
         ):
             raise ValueError(
-                "overall_passed=True requires zero restarts, verified image SHA-256, and matching image record GIT_COMMIT"
+                "overall_passed=True requires zero restarts, verified image SHA-256, and strict ImageRecord binding"
             )
         exp_maj, exp_min = COHORT_EXPECTED_CUDART_MAJOR_MINOR[self.cohort]
         got_maj, got_min = self.overlay_cudart_version // 1000, (self.overlay_cudart_version % 1000) // 10
@@ -553,10 +593,3 @@ class CapabilityProbeRecord(StrictModel):
         if not self.cupti_probe.passed:
             raise ValueError("overall_passed=True requires passing CUPTI probe")
         return self
-
-
-def parse_driver_major(driver_version: str) -> int:
-    head = driver_version.strip().split(".", 1)[0]
-    if not head.isdigit():
-        raise ValueError(f"Invalid NVIDIA driver version string: {driver_version!r}")
-    return int(head)

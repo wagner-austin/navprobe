@@ -125,3 +125,10 @@ def expected_trace_word_count(
 ) -> int:
     spec = SCENE_EXPECTED_SCHEMAS[scene]
     return (steps + 1) * nworld * (spec.nq + 5 * spec.nv + spec.nsensordata)
+
+
+def parse_driver_major(driver_version: str) -> int:
+    head = driver_version.strip().split(".", 1)[0]
+    if not head.isdigit():
+        raise ValueError(f"Invalid NVIDIA driver version string: {driver_version!r}")
+    return int(head)

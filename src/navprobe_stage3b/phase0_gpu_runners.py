@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-from dataclasses import dataclass
 from typing import Literal
 
 import mujoco
@@ -13,8 +12,15 @@ import numpy.typing as npt
 import warp as wp
 
 from navprobe_stage3b.build_overlay import sha256_file
-from navprobe_stage3b.phase0_compare import TRACKED_SEVEN_FIELDS, compare_scene_trajectories
+from navprobe_stage3b.phase0_compare import TRACKED_SEVEN_FIELDS
 from navprobe_stage3b.phase0_cupti_runner import run_cupti_probe_live
+from navprobe_stage3b.phase0_pipeline import (
+    CAPABILITY_SCOPE_NOTE,
+    PhysicalWitnessReading,
+    SceneVariantLabel,
+    SceneVariantOutput,
+    execute_scene_probe_sequence,
+)
 from navprobe_stage3b.phase0_schema import (
     SceneProbeParityResult,
     WitnessInjectionResult,
@@ -35,25 +41,6 @@ from stage3_pkg.scenes import (
 from stage3_pkg.schema import SIGNED_FLOOR_THRESHOLD_M, SceneId
 from stage3_pkg.wheel_helper_kernel import record_wheel_step_witness_wp_kernel
 from stage3_pkg.witnesses import compute_moving_coll_floor_witness
-
-CAPABILITY_SCOPE_NOTE = (
-    "Bounded s0..10 n=1 capability probe only; verifies finite 11-state trajectories, t0 restore, "
-    "per-step masks, floor/COM geometry (-0.025 m unchanged), and W/U/PR parity. "
-    "Does NOT establish t350..400 grasp timing or a fresh +0.040 m lift / 200-taxel witness."
-)
-
-
-@dataclass(frozen=True)
-class SceneVariantOutput:
-    trace_fields: dict[str, npt.NDArray[np.generic]]
-    final_fields: dict[str, npt.NDArray[np.generic]]
-    t0_pre_capture_sha256: str
-    t0_post_restore_sha256: str
-    mj_overflow_hist: npt.NDArray[np.int32]
-    warp_error_hist: npt.NDArray[np.int32]
-    step_cursor: int
-    trace_npz_rel: str
-    trace_npz_sha256: str
 
 
 def run_witness_injection_live() -> WitnessInjectionResult:
@@ -260,6 +247,7 @@ def _run_scene_variant_trace(
         return SceneVariantOutput(
             trace_fields=trace_fields,
             final_fields=per_step_snaps[-1],
+            final_seven_field_sha256=sha256_state_dict(per_step_snaps[-1]),
             t0_pre_capture_sha256=t0_pre_sha,
             t0_post_restore_sha256=t0_post_sha,
             mj_overflow_hist=mj_h_arr,
@@ -283,72 +271,8 @@ def run_scene_probe_live(
     steps: int,
     so_path: pathlib.Path,
 ) -> SceneProbeParityResult:
-    variants: tuple[Literal["W_eager", "W_graph", "U_graph", "PR_graph"], ...] = (
-        "W_eager",
-        "W_graph",
-        "U_graph",
-        "PR_graph",
-    )
-    outputs: dict[str, SceneVariantOutput] = {}
-    errs: list[str] = []
-    t0_pre = ""
-    all_fin = True
-    compared_words = 0
-    ew_words = 0
-    wu_words = 0
-    wp_words = 0
-
-    for vl in variants:
-        v_out = _run_scene_variant_trace(
-            root_dir=root_dir, out_dir=out_dir, scene=scene, variant_label=vl, steps=steps, so_path=so_path
-        )
-        outputs[vl] = v_out
-        if not t0_pre:
-            t0_pre = v_out.t0_pre_capture_sha256
-        v_fin = all(bool(np.all(np.isfinite(arr))) for arr in v_out.trace_fields.values())
-        if not v_fin:
-            all_fin = False
-            errs.append(f"{vl}: nonfinite trajectory values detected")
-        if v_out.t0_post_restore_sha256 != v_out.t0_pre_capture_sha256 or v_out.t0_pre_capture_sha256 != t0_pre:
-            errs.append(f"{vl}: t0 continuation restore SHA-256 mismatch (stopped before next variant)")
-        if v_out.step_cursor != steps:
-            errs.append(f"{vl}: witness cursor {v_out.step_cursor} != expected {steps}")
-        if int(np.bitwise_or.reduce(v_out.mj_overflow_hist)) != 0:
-            errs.append(f"{vl}: nonzero MJ overflow mask")
-        if int(np.bitwise_or.reduce(v_out.warp_error_hist)) != 0:
-            errs.append(f"{vl}: nonzero Warp error mask")
-        if vl == "W_graph" and "W_eager" in outputs:
-            p_ew = compare_scene_trajectories(
-                scene=scene, nworld=1, steps=steps, lhs=outputs["W_eager"].trace_fields, rhs=v_out.trace_fields
-            )
-            compared_words = p_ew.total_compared_float32_words
-            ew_words = p_ew.unequal_float32_words
-            if not p_ew.passed:
-                errs.append(f"W_eager vs W_graph failed: {p_ew.error}")
-        elif vl == "U_graph" and "W_graph" in outputs:
-            p_wu = compare_scene_trajectories(
-                scene=scene, nworld=1, steps=steps, lhs=outputs["W_graph"].trace_fields, rhs=v_out.trace_fields
-            )
-            wu_words = p_wu.unequal_float32_words
-            if not p_wu.passed:
-                errs.append(f"W_graph vs U_graph failed: {p_wu.error}")
-        elif vl == "PR_graph" and "W_graph" in outputs:
-            p_wp = compare_scene_trajectories(
-                scene=scene, nworld=1, steps=steps, lhs=outputs["W_graph"].trace_fields, rhs=v_out.trace_fields
-            )
-            compared_words = p_wp.total_compared_float32_words
-            wp_words = p_wp.unequal_float32_words
-            if not p_wp.passed:
-                errs.append(f"W_graph vs PR_graph failed: {p_wp.error}")
-        if errs:
-            break
-
-    min_geom_z = float("nan")
-    min_com_z = float("nan")
-    phys_ok = False
-    if "W_graph" in outputs and all_fin and outputs["W_graph"].step_cursor == steps:
+    def _eval_phys(qpos_arr: npt.NDArray[np.float32]) -> PhysicalWitnessReading:
         mjm, _xml_path, _spec = load_scene_mjmodel(root_dir, scene)
-        qpos_arr = np.asarray(outputs["W_graph"].trace_fields["qpos"], dtype=np.float32)
         geom_xpos, geom_xmat, body_com_z, _body_xpos_z = replay_isolated_cpu_kinematics(mjm, qpos_arr)
         geom_names = tuple(
             str(mujoco.mj_id2name(mjm, mujoco.mjtObj.mjOBJ_GEOM, g) or f"geom_{g}") for g in range(int(mjm.ngeom))
@@ -370,44 +294,19 @@ def run_scene_probe_live(
             logical_env_ids=np.array([0], dtype=np.int32),
             threshold_m=SIGNED_FLOOR_THRESHOLD_M,
         )
-        min_geom_z = float(floor_bundle.per_env[0].min_moving_coll_geom_z_m)
-        min_com_z = float(floor_bundle.per_env[0].min_body_com_z_m)
-        phys_ok = bool(floor_bundle.all_envs_passed) and min_geom_z >= SIGNED_FLOOR_THRESHOLD_M and min_com_z >= SIGNED_FLOOR_THRESHOLD_M
-        if not phys_ok:
-            errs.append(f"Physical floor/COM witness failed: min_z={min_geom_z}, min_com={min_com_z}")
+        return PhysicalWitnessReading(
+            all_envs_passed=bool(floor_bundle.all_envs_passed),
+            min_moving_coll_geom_z_m=float(floor_bundle.per_env[0].min_moving_coll_geom_z_m),
+            min_body_com_z_m=float(floor_bundle.per_env[0].min_body_com_z_m),
+        )
 
-    t0_posts = {k: v.t0_post_restore_sha256 for k, v in outputs.items()}
-    t0_ok = len(outputs) == 4 and all(v == t0_pre for v in t0_posts.values())
-    cursors = {k: v.step_cursor for k, v in outputs.items()}
-    mj_u = int(np.bitwise_or.reduce(np.concatenate([v.mj_overflow_hist for v in outputs.values()]))) if outputs else 0
-    wp_u = int(np.bitwise_or.reduce(np.concatenate([v.warp_error_hist for v in outputs.values()]))) if outputs else 0
+    def _run_var(vl: SceneVariantLabel) -> SceneVariantOutput:
+        return _run_scene_variant_trace(
+            root_dir=root_dir, out_dir=out_dir, scene=scene, variant_label=vl, steps=steps, so_path=so_path
+        )
 
-    return SceneProbeParityResult(
-        scene=scene,
-        nworld=1,
-        steps=steps,
-        capability_scope_note=CAPABILITY_SCOPE_NOTE,
-        trace_npz_rel_by_variant={k: v.trace_npz_rel for k, v in outputs.items()},
-        trace_npz_sha256_by_variant={k: v.trace_npz_sha256 for k, v in outputs.items()},
-        t0_pre_capture_sha256=t0_pre,
-        t0_post_restore_sha256_by_variant=t0_posts,
-        t0_restore_matched=t0_ok,
-        step_cursor_by_variant=cursors,
-        all_finite=all_fin,
-        physical_witness_passed=phys_ok,
-        min_moving_coll_geom_z_m=min_geom_z if np.isfinite(min_geom_z) else -999.0,
-        min_body_com_z_m=min_com_z if np.isfinite(min_com_z) else -999.0,
-        compared_float32_words_per_pair=compared_words,
-        w_eager_vs_w_graph_unequal_words=ew_words,
-        w_graph_vs_u_graph_unequal_words=wu_words,
-        w_graph_vs_pr_graph_unequal_words=wp_words,
-        w_graph_final_seven_field_sha256=sha256_state_dict(outputs["W_graph"].final_fields) if "W_graph" in outputs else "",
-        u_graph_final_seven_field_sha256=sha256_state_dict(outputs["U_graph"].final_fields) if "U_graph" in outputs else "",
-        pr_graph_final_seven_field_sha256=sha256_state_dict(outputs["PR_graph"].final_fields) if "PR_graph" in outputs else "",
-        mj_overflow_union=mj_u,
-        warp_error_union=wp_u,
-        passed=(len(errs) == 0 and len(outputs) == 4 and phys_ok),
-        errors=errs,
+    return execute_scene_probe_sequence(
+        scene=scene, steps=steps, run_variant=_run_var, eval_physical_witness=_eval_phys
     )
 
 
