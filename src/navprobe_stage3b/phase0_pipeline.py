@@ -81,6 +81,7 @@ def execute_probe_pipeline(
         detected_arch=detected_arch,
         detected_gpu_name=detected_gpu_name,
         detected_gpu_uuid=detected_gpu_uuid,
+        warp_runtime=warp_runtime,
         slurm_ctx=slurm_ctx,
         require_slurm=require_slurm,
         installed_packages=installed_packages,
@@ -114,8 +115,19 @@ def execute_probe_pipeline(
     cupti_res = CuptiProbeResult(
         attempted=False,
         passed=False,
+        steps=0,
         measured_wall_ms=None,
+        t0_pre_capture_sha256="",
+        t0_post_restore_sha256="",
         t0_restore_matched=False,
+        step_cursor=-1,
+        mj_overflow_union=-1,
+        warp_error_union=-1,
+        final_state_all_finite=False,
+        final_state_npz_rel="",
+        final_state_npz_sha256="",
+        cupti_vs_pr_step_parity_checked=False,
+        cupti_vs_pr_step_unequal_words=-1,
         report=None,
         error="not_run",
     )
@@ -123,27 +135,51 @@ def execute_probe_pipeline(
 
     if failed_stage is None:
         synth_attempted = True
-        synth_passed, synth_bits_sha = hooks.run_synthetic(overlay_so_path, out_dir / f"synth_{cohort}_{gpu_model}")
+        try:
+            synth_passed, synth_bits_sha = hooks.run_synthetic(overlay_so_path, out_dir / f"synth_{cohort}_{gpu_model}")
+        except Exception as exc:
+            synth_passed = False
+            errors.append(f"synthetic_exception: {type(exc).__name__}: {exc}")
         g_syn = hooks.sample_stage_guard("synthetic")
         stage_guards.append(g_syn)
         vram_post = g_syn.vram
         if not synth_passed or not g_syn.guard_passed:
             failed_stage = "synthetic"
-            if not synth_passed:
+            if not synth_passed and not any(e.startswith("synthetic_exception:") for e in errors):
                 errors.append("Synthetic counterexample suite failed")
             if not g_syn.guard_passed:
                 errors.append(f"Post-synthetic resource guard failed: {g_syn.guard_reason}")
 
     if failed_stage is None:
-        wit_res = hooks.run_witness()
+        try:
+            wit_res = hooks.run_witness()
+        except Exception as exc:
+            wit_res = WitnessInjectionResult(
+                attempted=True,
+                passed=False,
+                step0_mj_or=-1,
+                step0_wp_err=-1,
+                step1_mj_or=-1,
+                step1_wp_err=-1,
+                cursor=-1,
+                error=f"{type(exc).__name__}: {exc}",
+            )
         if not wit_res.passed:
             failed_stage = "witness_injection"
             errors.append(f"Witness injection probe failed: {wit_res.error}")
 
     if failed_stage is None:
         for sc in EXPECTED_PROBE_SCENES:
-            s_res = hooks.run_scene(sc)
-            scene_results.append(s_res)
+            try:
+                s_res = hooks.run_scene(sc)
+                scene_results.append(s_res)
+            except Exception as exc:
+                failed_stage = sc
+                errors.append(f"{sc}_exception: {type(exc).__name__}: {exc}")
+                g_sc = hooks.sample_stage_guard(sc)
+                stage_guards.append(g_sc)
+                vram_post = g_sc.vram
+                break
             g_sc = hooks.sample_stage_guard(sc)
             stage_guards.append(g_sc)
             vram_post = g_sc.vram
@@ -155,7 +191,28 @@ def execute_probe_pipeline(
                 break
 
     if failed_stage is None:
-        cupti_res = hooks.run_cupti()
+        try:
+            cupti_res = hooks.run_cupti()
+        except Exception as exc:
+            cupti_res = CuptiProbeResult(
+                attempted=True,
+                passed=False,
+                steps=0,
+                measured_wall_ms=None,
+                t0_pre_capture_sha256="",
+                t0_post_restore_sha256="",
+                t0_restore_matched=False,
+                step_cursor=-1,
+                mj_overflow_union=-1,
+                warp_error_union=-1,
+                final_state_all_finite=False,
+                final_state_npz_rel="",
+                final_state_npz_sha256="",
+                cupti_vs_pr_step_parity_checked=False,
+                cupti_vs_pr_step_unequal_words=-1,
+                report=None,
+                error=f"{type(exc).__name__}: {exc}",
+            )
         g_cu = hooks.sample_stage_guard("cupti")
         stage_guards.append(g_cu)
         vram_post = g_cu.vram

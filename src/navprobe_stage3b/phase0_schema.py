@@ -8,103 +8,66 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from stage2_pkg.schema import CuptiProfileReport
-
-CohortId = Literal["cu128"]
-ArchSm = Literal["sm_70", "sm_75", "sm_80", "sm_86", "sm_89", "sm_120"]
-Hpc3GpuModel = Literal["V100", "A30", "A100", "L40S", "RTX6000", "RTX_A2000_LOCAL"]
-ProbeStageId = Literal["prelaunch", "synthetic", "witness_injection", "sharpa_wave", "unitree_g1_with_hands", "cupti"]
-
-HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-
-ARCH_TO_INT: dict[ArchSm, int] = {
-    "sm_70": 70,
-    "sm_75": 75,
-    "sm_80": 80,
-    "sm_86": 86,
-    "sm_89": 89,
-    "sm_120": 120,
-}
-
-GPU_MODEL_EXPECTED_ARCH: dict[Hpc3GpuModel, ArchSm] = {
-    "V100": "sm_70",
-    "A30": "sm_80",
-    "A100": "sm_80",
-    "L40S": "sm_89",
-    "RTX6000": "sm_120",
-    "RTX_A2000_LOCAL": "sm_86",
-}
-
-GPU_MODEL_NAME_MARKERS: dict[Hpc3GpuModel, tuple[str, ...]] = {
-    "V100": ("V100",),
-    "A30": ("A30",),
-    "A100": ("A100",),
-    "L40S": ("L40S",),
-    "RTX6000": ("RTX PRO 6000", "RTX 6000"),
-    "RTX_A2000_LOCAL": ("RTX A2000",),
-}
-
-# Sampled measured VRAM and Warp pool guards (explicitly NOT an allocator cap).
-GPU_MODEL_MIN_FREE_MIB: dict[Hpc3GpuModel, float] = {
-    "V100": 12000.0,
-    "A30": 18000.0,
-    "A100": 60000.0,
-    "L40S": 36000.0,
-    "RTX6000": 72000.0,
-    "RTX_A2000_LOCAL": 9000.0,
-}
-PHASE0_MAX_WARP_POOL_HIGHWATER_MIB: float = 4096.0
-
-COHORT_PACKAGE_PINS: dict[CohortId, dict[str, str]] = {
-    "cu128": {
-        "warp-lang": "1.20.0+cu12",
-        "mujoco-warp": "4.1.0",
-        "mujoco": "4.1.0",
-        "numpy": "2.5.5",
-        "scipy": "1.18.1",
-        "pydantic": "2.14.4",
-        "cupti-python": "12.8.0",
-        "navprobe-stage3b": "0.1.0",
-    },
-}
-
-COHORT_EXPECTED_CUDART_MAJOR_MINOR: dict[CohortId, tuple[int, int]] = {
-    "cu128": (12, 8),
-}
-
-PINNED_UPSTREAM_WHEEL_SHA256: dict[str, str] = {
-    "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl": (
-        "85bca209cfc45db06ecbcc0cdb84cd5bf15da3db4a837de5fb78fdbc5be464fa"
-    ),
-    "mujoco_warp-4.1.0-py3-none-any.whl": (
-        "246c9268f3fb35a2ab470ea7c7ed42a38260bb92a00ac23abdd07b3db5bec2b4"
-    ),
-}
-
-PINNED_OVERLAY_UPSTREAM_HEADERS_SHA256: dict[str, str] = {
-    "upstream_deterministic_cu": "e092c78963d32491dbb11c54e2730867c6e7bc33223a24076822960174719aa4",
-    "upstream_deterministic_h": "ba1cb2d3b01217b5ce281688ee3f1619a1f42ad5ced9a141e4471b4c5c30245c",
-    "upstream_warp_h": "0a0a671f671ad10f3ffb397e72a8ad67114ca52d15c4ac105a4a24e37ca1c1cc",
-    "upstream_cuda_util_h": "d282ad70bd4433002a727fb1dcbb079c55756321e08875eadd04c4e20d839b65",
-    "cccl_cub_version_cuh": "1b1f67ed96c35da0eaa5e548f323c6c0ebe51cdd425dee68deffed1dc96f68fb",
-    "det_overlay_kernels_cuh": "e97e273cab6751c71ef4a99ff58933100c9060d3c67c186dcc8b2ce0d95448eb",
-}
-
-PINNED_STAGE3A_SCENE_CLOSURE_SHA256 = "b2ccd181573732f23ed9677216593e82d9ff09383717d29995f5a9a9accbe4a4"
-PINNED_STAGE3A_SCENE_CLOSURE_FILES = 194
-EXPECTED_PROBE_SCENES: tuple[Literal["sharpa_wave", "unitree_g1_with_hands"], ...] = (
-    "sharpa_wave",
-    "unitree_g1_with_hands",
+from navprobe_stage3b.phase0_constants import (
+    ARCH_TO_INT,
+    COHORT_EXPECTED_CUDART_MAJOR_MINOR,
+    COHORT_PACKAGE_PINS,
+    EXPECTED_PROBE_SCENES,
+    GPU_MODEL_EXPECTED_ARCH,
+    GPU_MODEL_MIN_FREE_MIB,
+    GPU_MODEL_NAME_MARKERS,
+    HEX64_RE,
+    PHASE0_MAX_WARP_POOL_HIGHWATER_MIB,
+    PINNED_OVERLAY_UPSTREAM_HEADERS_SHA256,
+    PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+    PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+    PINNED_UPSTREAM_WHEEL_SHA256,
+    ArchSm,
+    CohortId,
+    Hpc3GpuModel,
+    ProbeStageId,
+    expected_trace_shapes,
+    expected_trace_word_count,
+    gpu_name_matches_model,
+    is_hex64,
 )
+from stage2_pkg.schema import CuptiProfileReport
+from stage3_pkg.schema import SIGNED_FLOOR_THRESHOLD_M
 
-
-def is_hex64(value: str) -> bool:
-    return bool(HEX64_RE.match(value))
-
-
-def gpu_name_matches_model(gpu_model: Hpc3GpuModel, detected_gpu_name: str) -> bool:
-    upper = detected_gpu_name.upper()
-    return any(marker.upper() in upper for marker in GPU_MODEL_NAME_MARKERS[gpu_model])
+__all__ = [
+    "ARCH_TO_INT",
+    "COHORT_EXPECTED_CUDART_MAJOR_MINOR",
+    "COHORT_PACKAGE_PINS",
+    "EXPECTED_PROBE_SCENES",
+    "GPU_MODEL_EXPECTED_ARCH",
+    "GPU_MODEL_MIN_FREE_MIB",
+    "GPU_MODEL_NAME_MARKERS",
+    "HEX64_RE",
+    "PHASE0_MAX_WARP_POOL_HIGHWATER_MIB",
+    "PINNED_OVERLAY_UPSTREAM_HEADERS_SHA256",
+    "PINNED_STAGE3A_SCENE_CLOSURE_FILES",
+    "PINNED_STAGE3A_SCENE_CLOSURE_SHA256",
+    "PINNED_UPSTREAM_WHEEL_SHA256",
+    "ArchSm",
+    "CapabilityProbeRecord",
+    "CohortId",
+    "CuptiProbeResult",
+    "Hpc3GpuModel",
+    "OverlayBuildReceipt",
+    "ProbeStageId",
+    "SceneProbeParityResult",
+    "SlurmNodeContext",
+    "StageResourceCheck",
+    "StrictModel",
+    "VramReading",
+    "WarpRuntimeProvenance",
+    "WitnessInjectionResult",
+    "expected_trace_shapes",
+    "expected_trace_word_count",
+    "gpu_name_matches_model",
+    "is_hex64",
+    "parse_driver_major",
+]
 
 
 class StrictModel(BaseModel):
@@ -149,6 +112,7 @@ class StageResourceCheck(StrictModel):
     stage: ProbeStageId
     vram: VramReading
     wp_pool_highwater_mib: float
+    wp_pool_metric_source: Literal["wp.get_mempool_used_mem_high", "unavailable"] = "wp.get_mempool_used_mem_high"
     min_free_guard_mib: float = Field(gt=0.0)
     max_pool_guard_mib: float = Field(gt=0.0)
     guard_passed: bool
@@ -161,14 +125,16 @@ class StageResourceCheck(StrictModel):
             raise ValueError("wp_pool_highwater_mib must be finite and non-negative")
         expected_ok = (
             self.vram.telemetry_ok
+            and self.wp_pool_metric_source == "wp.get_mempool_used_mem_high"
             and self.vram.free_mib >= self.min_free_guard_mib
             and self.wp_pool_highwater_mib <= self.max_pool_guard_mib
         )
         if self.guard_passed != expected_ok:
             raise ValueError(
                 f"StageResourceCheck guard_passed={self.guard_passed} disagrees with measured values "
-                f"(telemetry_ok={self.vram.telemetry_ok}, free={self.vram.free_mib}, "
-                f"min_free={self.min_free_guard_mib}, pool={self.wp_pool_highwater_mib}, max_pool={self.max_pool_guard_mib})"
+                f"(telemetry_ok={self.vram.telemetry_ok}, pool_src={self.wp_pool_metric_source}, "
+                f"free={self.vram.free_mib}, min_free={self.min_free_guard_mib}, "
+                f"pool={self.wp_pool_highwater_mib}, max_pool={self.max_pool_guard_mib})"
             )
         return self
 
@@ -176,12 +142,19 @@ class StageResourceCheck(StrictModel):
 class SlurmNodeContext(StrictModel):
     hostname: str
     slurm_job_id: str
+    slurm_restart_count: int = Field(ge=0)
     slurm_partition: str
     slurm_nodelist: str
     slurm_job_qos: str
+    slurm_job_qos_source: Literal["env", "scontrol", "unavailable_verify_via_sacct"]
     cuda_visible_devices: str
     tmpdir: str
     warp_cache_dir: str
+    image_record_path: str
+    image_record_sha256: str
+    image_record_git_commit: str
+    container_env_git_commit: str
+    apptainer_container_env: str
     container_image_path: str
     container_image_sha256: str
     container_image_sha256_verified: bool
@@ -193,6 +166,8 @@ class WarpRuntimeProvenance(StrictModel):
     warp_driver_version: str
     cuda_driver_api_version: int
     nvrtc_version: str
+    nvrtc_source: Literal["warp_runtime_wp_nvrtc_version", "unavailable"]
+    nvrtc_supported_archs: list[int]
     overlay_cudart_version: int
 
 
@@ -265,6 +240,9 @@ class SceneProbeParityResult(StrictModel):
     nworld: int = Field(ge=1)
     steps: int = Field(ge=1)
     capability_scope_note: str
+    contact_count_semantics_note: str = (
+        "nacon_hist is descriptive per-step active contact count only, not contact-multiset parity"
+    )
     trace_npz_rel_by_variant: dict[str, str]
     trace_npz_sha256_by_variant: dict[str, str]
     t0_pre_capture_sha256: str
@@ -290,74 +268,128 @@ class SceneProbeParityResult(StrictModel):
     @model_validator(mode="after")
     def _validate_scene_conjunction(self) -> SceneProbeParityResult:
         req_variants = {"W_eager", "W_graph", "U_graph", "PR_graph"}
-        if self.passed:
-            if self.errors:
-                raise ValueError("SceneProbeParityResult passed=True requires empty errors")
-            if set(self.trace_npz_sha256_by_variant.keys()) != req_variants:
-                raise ValueError("SceneProbeParityResult passed=True requires all four variant traces")
-            if not all(is_hex64(v) for v in self.trace_npz_sha256_by_variant.values()):
-                raise ValueError("SceneProbeParityResult passed=True requires valid 64-hex trace digests")
-            if not is_hex64(self.t0_pre_capture_sha256) or not self.t0_restore_matched:
-                raise ValueError("SceneProbeParityResult passed=True requires exact t0 restore fingerprint")
-            if set(self.t0_post_restore_sha256_by_variant.keys()) != req_variants or any(
-                v != self.t0_pre_capture_sha256 for v in self.t0_post_restore_sha256_by_variant.values()
-            ):
-                raise ValueError("t0_post_restore_sha256 mismatch across variants")
-            if set(self.step_cursor_by_variant.keys()) != req_variants or any(
-                c != self.steps for c in self.step_cursor_by_variant.values()
-            ):
-                raise ValueError("SceneProbeParityResult passed=True requires step_cursor == steps for every variant")
-            if not (self.all_finite and self.physical_witness_passed):
-                raise ValueError("SceneProbeParityResult passed=True requires all_finite and physical_witness_passed")
-            if self.compared_float32_words_per_pair <= 0:
-                raise ValueError("compared_float32_words_per_pair must be positive")
-            if (
-                self.w_eager_vs_w_graph_unequal_words != 0
-                or self.w_graph_vs_u_graph_unequal_words != 0
-                or self.w_graph_vs_pr_graph_unequal_words != 0
-            ):
-                raise ValueError("SceneProbeParityResult passed=True requires zero unequal float32 words")
-            if self.mj_overflow_union != 0 or self.warp_error_union != 0:
-                raise ValueError("SceneProbeParityResult passed=True requires zero MJ/Warp error unions")
-            if not (
-                is_hex64(self.w_graph_final_seven_field_sha256)
-                and self.w_graph_final_seven_field_sha256
-                == self.u_graph_final_seven_field_sha256
-                == self.pr_graph_final_seven_field_sha256
-            ):
-                raise ValueError("Final seven-field SHA-256 mismatch across W/U/PR graph runs")
+        if not self.passed:
+            return self
+        if self.errors:
+            raise ValueError("SceneProbeParityResult passed=True requires empty errors")
+        if set(self.trace_npz_rel_by_variant.keys()) != req_variants or any(
+            not p.endswith(".npz") for p in self.trace_npz_rel_by_variant.values()
+        ):
+            raise ValueError("SceneProbeParityResult passed=True requires all four variant .npz relative paths")
+        if set(self.trace_npz_sha256_by_variant.keys()) != req_variants or not all(
+            is_hex64(v) for v in self.trace_npz_sha256_by_variant.values()
+        ):
+            raise ValueError("SceneProbeParityResult passed=True requires valid 64-hex digests for all four variants")
+        if not is_hex64(self.t0_pre_capture_sha256) or not self.t0_restore_matched:
+            raise ValueError("SceneProbeParityResult passed=True requires exact t0 restore fingerprint")
+        if set(self.t0_post_restore_sha256_by_variant.keys()) != req_variants or any(
+            v != self.t0_pre_capture_sha256 for v in self.t0_post_restore_sha256_by_variant.values()
+        ):
+            raise ValueError("t0_post_restore_sha256 mismatch across variants")
+        if set(self.step_cursor_by_variant.keys()) != req_variants or any(
+            c != self.steps for c in self.step_cursor_by_variant.values()
+        ):
+            raise ValueError("SceneProbeParityResult passed=True requires step_cursor == steps for every variant")
+        if not (
+            self.all_finite
+            and self.physical_witness_passed
+            and math.isfinite(self.min_moving_coll_geom_z_m)
+            and math.isfinite(self.min_body_com_z_m)
+            and self.min_moving_coll_geom_z_m >= SIGNED_FLOOR_THRESHOLD_M
+            and self.min_body_com_z_m >= SIGNED_FLOOR_THRESHOLD_M
+        ):
+            raise ValueError(
+                f"SceneProbeParityResult passed=True requires finite floor/COM >= {SIGNED_FLOOR_THRESHOLD_M} m "
+                f"(got geom_z={self.min_moving_coll_geom_z_m}, com_z={self.min_body_com_z_m})"
+            )
+        exp_words = expected_trace_word_count(self.scene, self.nworld, self.steps)
+        if self.compared_float32_words_per_pair != exp_words:
+            raise ValueError(
+                f"compared_float32_words_per_pair={self.compared_float32_words_per_pair} != expected {exp_words}"
+            )
+        if (
+            self.w_eager_vs_w_graph_unequal_words != 0
+            or self.w_graph_vs_u_graph_unequal_words != 0
+            or self.w_graph_vs_pr_graph_unequal_words != 0
+            or self.mj_overflow_union != 0
+            or self.warp_error_union != 0
+        ):
+            raise ValueError("SceneProbeParityResult passed=True requires zero unequal words and zero MJ/Warp errors")
+        if not (
+            is_hex64(self.w_graph_final_seven_field_sha256)
+            and self.w_graph_final_seven_field_sha256
+            == self.u_graph_final_seven_field_sha256
+            == self.pr_graph_final_seven_field_sha256
+        ):
+            raise ValueError("Final seven-field SHA-256 mismatch across W/U/PR graph runs")
         return self
 
 
 class CuptiProbeResult(StrictModel):
     attempted: bool
     passed: bool
+    steps: int = Field(ge=0)
     measured_wall_ms: float | None
+    t0_pre_capture_sha256: str
+    t0_post_restore_sha256: str
     t0_restore_matched: bool
+    step_cursor: int
+    mj_overflow_union: int
+    warp_error_union: int
+    final_state_all_finite: bool
+    final_state_npz_rel: str
+    final_state_npz_sha256: str
+    cupti_vs_pr_step_parity_checked: bool
+    cupti_vs_pr_step_unequal_words: int
+    capability_timing_scope_note: str = (
+        "Bounded 5-step CUPTI capability probe only; separate from Track 3.3 timing claims"
+    )
     report: CuptiProfileReport | None
     error: str
 
     @model_validator(mode="after")
     def _validate_cupti_conjunction(self) -> CuptiProbeResult:
-        if self.passed:
-            if not self.attempted or self.report is None or self.error != "":
-                raise ValueError("CuptiProbeResult passed=True requires attempted=True, report present, empty error")
-            if self.measured_wall_ms is None or not math.isfinite(self.measured_wall_ms) or self.measured_wall_ms <= 0.0:
-                raise ValueError("CuptiProbeResult passed=True requires positive finite measured_wall_ms")
-            if not self.t0_restore_matched:
-                raise ValueError("CuptiProbeResult passed=True requires t0_restore_matched=True")
-            r = self.report
-            if not (
-                r.health_ok
-                and r.record_count > 0
-                and r.warmup_dropped_total == 0
-                and r.measured_dropped_total == 0
-                and r.warmup_invalid_timestamp_count == 0
-                and r.invalid_timestamp_count == 0
-                and len(r.mapped_context_handles) > 0
-                and is_hex64(r.raw_events_sha256)
-            ):
-                raise ValueError("CuptiProbeResult passed=True disagrees with CuptiProfileReport health fields")
+        if not self.passed:
+            return self
+        if not self.attempted or self.report is None or self.error != "":
+            raise ValueError("CuptiProbeResult passed=True requires attempted=True, report present, empty error")
+        if self.measured_wall_ms is None or not math.isfinite(self.measured_wall_ms) or self.measured_wall_ms <= 0.0:
+            raise ValueError("CuptiProbeResult passed=True requires positive finite measured_wall_ms")
+        if not (
+            self.steps > 0
+            and self.step_cursor == self.steps
+            and self.t0_restore_matched
+            and is_hex64(self.t0_pre_capture_sha256)
+            and self.t0_post_restore_sha256 == self.t0_pre_capture_sha256
+            and self.mj_overflow_union == 0
+            and self.warp_error_union == 0
+            and self.final_state_all_finite
+            and self.final_state_npz_rel.endswith(".npz")
+            and is_hex64(self.final_state_npz_sha256)
+            and self.cupti_vs_pr_step_parity_checked
+            and self.cupti_vs_pr_step_unequal_words == 0
+        ):
+            raise ValueError("CuptiProbeResult passed=True requires verified CUPTI physics witnesses, parity, and restore match")
+        r = self.report
+        if not (
+            r.health_ok
+            and len(r.health_errors) == 0
+            and r.all_drop_queries_ok
+            and len(r.warmup_drop_queries) > 0
+            and all(q.ok and q.dropped == 0 for q in r.warmup_drop_queries)
+            and len(r.measured_drop_queries) > 0
+            and all(q.ok and q.dropped == 0 for q in r.measured_drop_queries)
+            and r.kernel_record_count > 0
+            and r.record_count >= r.kernel_record_count
+            and r.warmup_dropped_total == 0
+            and r.measured_dropped_total == 0
+            and r.warmup_invalid_timestamp_count == 0
+            and r.invalid_timestamp_count == 0
+            and len(r.mapped_context_handles) > 0
+            and bool(r.raw_events_jsonl_gz.strip())
+            and is_hex64(r.raw_events_sha256)
+        ):
+            raise ValueError("CuptiProbeResult passed=True disagrees with CuptiProfileReport health/kernel/drop fields")
         return self
 
 
@@ -456,24 +488,40 @@ class CapabilityProbeRecord(StrictModel):
             (not g.guard_passed) or (g.vram.gpu_uuid != self.detected_gpu_uuid) for g in self.stage_resource_guards
         ):
             raise ValueError("overall_passed=True requires passing stage resource guards across all stages")
-        if self.warp_runtime is None or any(
-            not str(v).strip() or str(v).strip().lower() == "unknown"
-            for v in (
-                self.warp_runtime.warp_package_version,
-                self.warp_runtime.warp_toolkit_version,
-                self.warp_runtime.warp_driver_version,
-                self.warp_runtime.nvrtc_version,
+        if (
+            self.warp_runtime is None
+            or self.warp_runtime.nvrtc_source != "warp_runtime_wp_nvrtc_version"
+            or self.warp_runtime.cuda_driver_api_version <= 0
+            or len(self.warp_runtime.nvrtc_supported_archs) == 0
+            or any(
+                not str(v).strip() or str(v).strip().lower() == "unknown"
+                for v in (
+                    self.warp_runtime.warp_package_version,
+                    self.warp_runtime.warp_toolkit_version,
+                    self.warp_runtime.warp_driver_version,
+                    self.warp_runtime.nvrtc_version,
+                )
             )
         ):
-            raise ValueError("overall_passed=True requires concrete non-unknown Warp runtime provenance")
+            raise ValueError("overall_passed=True requires verified non-unknown Warp runtime/NVRTC provenance")
         if self.installed_packages != COHORT_PACKAGE_PINS[self.cohort]:
             raise ValueError("overall_passed=True requires exact COHORT_PACKAGE_PINS match")
         if set(self.installed_package_record_sha256.keys()) != set(COHORT_PACKAGE_PINS[self.cohort].keys()) or any(
             not is_hex64(v) for v in self.installed_package_record_sha256.values()
         ):
             raise ValueError("overall_passed=True requires 64-hex dist-info RECORD digests for every pinned package")
-        if not (self.slurm_context.container_image_sha256_verified and is_hex64(self.slurm_context.container_image_sha256)):
-            raise ValueError("overall_passed=True requires on-disk verified 64-hex container_image_sha256")
+        sc = self.slurm_context
+        if not (
+            sc.slurm_restart_count == 0
+            and sc.container_image_sha256_verified
+            and is_hex64(sc.container_image_sha256)
+            and is_hex64(sc.image_record_sha256)
+            and bool(sc.image_record_git_commit.strip())
+            and sc.container_env_git_commit == sc.image_record_git_commit
+        ):
+            raise ValueError(
+                "overall_passed=True requires zero restarts, verified image SHA-256, and matching image record GIT_COMMIT"
+            )
         exp_maj, exp_min = COHORT_EXPECTED_CUDART_MAJOR_MINOR[self.cohort]
         got_maj, got_min = self.overlay_cudart_version // 1000, (self.overlay_cudart_version % 1000) // 10
         if not (

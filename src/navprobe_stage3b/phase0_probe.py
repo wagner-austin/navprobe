@@ -10,7 +10,10 @@ import json
 import os
 import pathlib
 import platform
+import re
+import subprocess
 import sys
+from typing import Literal
 
 import warp as wp
 from pydantic import ValidationError
@@ -58,22 +61,31 @@ def _query_vram_reading(expected_gpu_uuid: str) -> VramReading:
     )
 
 
-def _query_wp_pool_highwater_mib() -> float:
-    dev = wp.get_device("cuda:0")
-    if hasattr(wp, "get_mempool_used_mem_high"):
+def _query_wp_pool_highwater_mib() -> tuple[float, Literal["wp.get_mempool_used_mem_high", "unavailable"]]:
+    if not hasattr(wp, "get_mempool_used_mem_high"):
+        return 0.0, "unavailable"
+    try:
+        dev = wp.get_device("cuda:0")
         raw_bytes = int(wp.get_mempool_used_mem_high(dev))
-    else:
-        raw_bytes = int(wp.get_mempool_used_mem_current(dev))
-    return float(raw_bytes) / (1024.0 * 1024.0)
+        return float(raw_bytes) / (1024.0 * 1024.0), "wp.get_mempool_used_mem_high"
+    except Exception:
+        return 0.0, "unavailable"
+
+
+def _fmt_ver_tuple(ver: object) -> str:
+    if isinstance(ver, tuple) and len(ver) >= 2:
+        return ".".join(str(x) for x in ver)
+    return ""
 
 
 def _query_warp_runtime_provenance(overlay_cudart_version: int) -> WarpRuntimeProvenance:
     pkg_ver = importlib.metadata.version("warp-lang")
+    tk_obj = wp_ctx.get_cuda_toolkit_version() if hasattr(wp_ctx, "get_cuda_toolkit_version") else None
+    drv_obj = wp_ctx.get_cuda_driver_version() if hasattr(wp_ctx, "get_cuda_driver_version") else None
+    nvrtc_obj = wp_ctx.get_nvrtc_version() if hasattr(wp_ctx, "get_nvrtc_version") else None
     rt = getattr(wp_ctx, "runtime", None)
-    tk_obj = getattr(rt, "toolkit_version", None) if rt is not None else None
-    drv_obj = getattr(rt, "driver_version", None) if rt is not None else None
-    tk_str = ".".join(str(x) for x in tk_obj) if isinstance(tk_obj, tuple) else str(tk_obj or "")
-    drv_str = ".".join(str(x) for x in drv_obj) if isinstance(drv_obj, tuple) else str(drv_obj or "")
+    raw_archs = getattr(rt, "nvrtc_supported_archs", None) if rt is not None else None
+    supported_archs = sorted(int(a) for a in raw_archs) if raw_archs is not None else []
 
     cu_drv_ver = 0
     try:
@@ -84,29 +96,59 @@ def _query_warp_runtime_provenance(overlay_cudart_version: int) -> WarpRuntimePr
     except (OSError, AttributeError):
         cu_drv_ver = 0
 
-    nvrtc_str = ""
-    for cand in ("libnvrtc.so.12", "libnvrtc.so.13", "libnvrtc.so"):
-        try:
-            libnvrtc = ctypes.CDLL(cand)
-            maj = ctypes.c_int(0)
-            min_ = ctypes.c_int(0)
-            if int(libnvrtc.nvrtcVersion(ctypes.byref(maj), ctypes.byref(min_))) == 0:
-                nvrtc_str = f"{maj.value}.{min_.value}"
-                break
-        except OSError:
-            continue
-
-    if not nvrtc_str and tk_str:
-        nvrtc_str = f"warp_bundled_{tk_str}"
-    if not drv_str and cu_drv_ver > 0:
-        drv_str = f"{cu_drv_ver // 1000}.{(cu_drv_ver % 1000) // 10}"
+    nvrtc_str = _fmt_ver_tuple(nvrtc_obj)
+    nvrtc_src: Literal["warp_runtime_wp_nvrtc_version", "unavailable"] = (
+        "warp_runtime_wp_nvrtc_version" if nvrtc_str else "unavailable"
+    )
     return WarpRuntimeProvenance(
         warp_package_version=pkg_ver,
-        warp_toolkit_version=tk_str,
-        warp_driver_version=drv_str,
+        warp_toolkit_version=_fmt_ver_tuple(tk_obj),
+        warp_driver_version=_fmt_ver_tuple(drv_obj),
         cuda_driver_api_version=cu_drv_ver,
         nvrtc_version=nvrtc_str,
+        nvrtc_source=nvrtc_src,
+        nvrtc_supported_archs=supported_archs,
         overlay_cudart_version=overlay_cudart_version,
+    )
+
+
+def _query_slurm_qos(slurm_job_id: str) -> tuple[str, Literal["env", "scontrol", "unavailable_verify_via_sacct"]]:
+    env_qos = os.environ.get("SLURM_JOB_QOS", "").strip()
+    if env_qos:
+        return env_qos, "env"
+    if slurm_job_id.strip():
+        try:
+            proc = subprocess.run(
+                ["scontrol", "show", "job", slurm_job_id.strip()],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if proc.returncode == 0:
+                m = re.search(r"\bQOS=([^\s]+)", proc.stdout)
+                if m is not None and m.group(1).strip():
+                    return m.group(1).strip(), "scontrol"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "", "unavailable_verify_via_sacct"
+
+
+def _read_image_record(image_record_path: pathlib.Path | None) -> tuple[str, str, str, str]:
+    if image_record_path is None or not image_record_path.is_file():
+        return "", "", "", ""
+    rec_sha = sha256_file(image_record_path)
+    try:
+        raw = json.loads(image_record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return rec_sha, "", "", ""
+    if not isinstance(raw, dict):
+        return rec_sha, "", "", ""
+    return (
+        rec_sha,
+        str(raw.get("image_path", "")).strip(),
+        str(raw.get("image_sha256", "")).strip(),
+        str(raw.get("git_commit", "")).strip(),
     )
 
 
@@ -156,24 +198,49 @@ def run_phase0_probe(
     so_path: pathlib.Path,
     overlay_receipt_path: pathlib.Path,
     out_dir: pathlib.Path,
+    image_record_path: pathlib.Path | None,
     container_image_path: str,
     container_image_sha256: str,
     require_slurm: bool,
     steps: int,
 ) -> CapabilityProbeRecord:
-    wp.init()
-    dev = wp.get_device("cuda:0")
-    dev_uuid = str(getattr(dev, "uuid", ""))
-    detected_arch = _arch_int_to_sm(int(getattr(dev, "arch", 0)))
-    sm_count = int(getattr(dev, "sm_count", 0))
-    dev_name = str(getattr(dev, "name", ""))
+    init_err = ""
+    dev_uuid = ""
+    detected_arch: ArchSm | None = None
+    sm_count = 0
+    dev_name = ""
+    try:
+        wp.init()
+        dev = wp.get_device("cuda:0")
+        dev_uuid = str(getattr(dev, "uuid", ""))
+        detected_arch = _arch_int_to_sm(int(getattr(dev, "arch", 0)))
+        sm_count = int(getattr(dev, "sm_count", 0))
+        dev_name = str(getattr(dev, "name", ""))
+    except Exception as exc:
+        init_err = f"warp_init_failed:{type(exc).__name__}:{exc}"
 
-    vram_pre = _query_vram_reading(dev_uuid)
+    vram_pre = (
+        _query_vram_reading(dev_uuid)
+        if not init_err
+        else VramReading(
+            telemetry_ok=False,
+            source=init_err,
+            expected_gpu_uuid="",
+            gpu_uuid="",
+            gpu_name="",
+            driver_version="",
+            total_mib=0.0,
+            used_mib=0.0,
+            free_mib=0.0,
+        )
+    )
+    pool_mib, pool_src = _query_wp_pool_highwater_mib() if not init_err else (0.0, "unavailable")
     pre_guard = evaluate_stage_resource_guard(
         stage="prelaunch",
         gpu_model=gpu_model,
         vram=vram_pre,
-        wp_pool_highwater_mib=_query_wp_pool_highwater_mib(),
+        wp_pool_highwater_mib=pool_mib,
+        wp_pool_metric_source=pool_src,
     )
     installed, installed_record_sha = _read_installed_packages(cohort)
     closure_sha, closure_count = _verify_scene_closure(root_dir, scene_manifest)
@@ -188,19 +255,39 @@ def run_phase0_probe(
         except (OSError, ValidationError, ValueError):
             receipt_obj = None
 
+    rec_sha, rec_img_path, rec_img_sha, rec_git_commit = _read_image_record(image_record_path)
     img_path = pathlib.Path(container_image_path)
-    img_verified = img_path.is_file() and sha256_file(img_path) == container_image_sha256
+    actual_img_sha = sha256_file(img_path) if img_path.is_file() else ""
+    img_verified = (
+        bool(actual_img_sha)
+        and actual_img_sha == container_image_sha256
+        and (not rec_img_sha or actual_img_sha == rec_img_sha)
+        and (not rec_img_path or str(img_path.resolve()) == str(pathlib.Path(rec_img_path).resolve()))
+    )
+    env_git_commit_path = pathlib.Path("/opt/env/GIT_COMMIT")
+    env_git_commit = env_git_commit_path.read_text(encoding="utf-8").strip() if env_git_commit_path.is_file() else ""
+    slurm_job_id = os.environ.get("SLURM_JOB_ID", "")
+    qos_val, qos_src = _query_slurm_qos(slurm_job_id)
+    restart_raw = os.environ.get("SLURM_RESTART_COUNT", "0").strip()
+    restart_count = int(restart_raw) if restart_raw.isdigit() else 999
 
-    warp_rt = _query_warp_runtime_provenance(cudart_ver)
+    warp_rt = _query_warp_runtime_provenance(cudart_ver) if not init_err else None
     slurm_ctx = SlurmNodeContext(
         hostname=platform.node(),
-        slurm_job_id=os.environ.get("SLURM_JOB_ID", ""),
+        slurm_job_id=slurm_job_id,
+        slurm_restart_count=restart_count,
         slurm_partition=os.environ.get("SLURM_JOB_PARTITION", ""),
         slurm_nodelist=os.environ.get("SLURM_NODELIST", ""),
-        slurm_job_qos=os.environ.get("SLURM_JOB_QOS", ""),
+        slurm_job_qos=qos_val,
+        slurm_job_qos_source=qos_src,
         cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES", ""),
         tmpdir=os.environ.get("TMPDIR", ""),
         warp_cache_dir=os.environ.get("WARP_CACHE_DIR", ""),
+        image_record_path=str(image_record_path) if image_record_path is not None else "",
+        image_record_sha256=rec_sha,
+        image_record_git_commit=rec_git_commit,
+        container_env_git_commit=env_git_commit,
+        apptainer_container_env=os.environ.get("APPTAINER_CONTAINER", os.environ.get("SINGULARITY_CONTAINER", "")),
         container_image_path=container_image_path,
         container_image_sha256=container_image_sha256,
         container_image_sha256_verified=img_verified,
@@ -211,11 +298,13 @@ def run_phase0_probe(
         return bool(res.get("all_passed", False)), str(res.get("raw_bits_sha256", ""))
 
     def _sample(stage: ProbeStageId) -> StageResourceCheck:
+        pmib, psrc = _query_wp_pool_highwater_mib()
         return evaluate_stage_resource_guard(
             stage=stage,
             gpu_model=gpu_model,
             vram=_query_vram_reading(dev_uuid),
-            wp_pool_highwater_mib=_query_wp_pool_highwater_mib(),
+            wp_pool_highwater_mib=pmib,
+            wp_pool_metric_source=psrc,
         )
 
     hooks = ProbeLaunchHooks(
@@ -268,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--so-path", type=pathlib.Path, required=True)
     ap.add_argument("--overlay-receipt", type=pathlib.Path, required=True)
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
+    ap.add_argument("--image-record", type=pathlib.Path, required=True)
     ap.add_argument("--container-image-path", required=True)
     ap.add_argument("--container-image-sha256", required=True)
     ap.add_argument("--allow-local-non-slurm", action="store_true")
@@ -281,6 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         so_path=args.so_path,
         overlay_receipt_path=args.overlay_receipt,
         out_dir=args.out_dir,
+        image_record_path=args.image_record,
         container_image_path=args.container_image_path,
         container_image_sha256=args.container_image_sha256,
         require_slurm=(not args.allow_local_non_slurm),
