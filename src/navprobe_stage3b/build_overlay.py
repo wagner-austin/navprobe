@@ -1,14 +1,18 @@
-"""Compile one explicit architecture-targeted native deterministic overlay (.so) with full header-closure provenance."""
+"""Compile one explicit architecture-targeted native deterministic overlay (.so) with complete header-closure archival and cuobjdump verification."""
 
 from __future__ import annotations
 
 import argparse
 import ctypes
+import gzip
 import hashlib
+import json
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
+import tarfile
 
 from navprobe_stage3b.phase0_schema import (
     ARCH_TO_INT,
@@ -29,27 +33,48 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def parse_make_deps(dep_text: str) -> list[pathlib.Path]:
-    """Parse nvcc -M Makefile dependency output into sorted unique resolved file paths."""
-    joined = dep_text.replace("\\\n", " ")
-    if ":" in joined:
-        joined = joined.split(":", 1)[1]
+    """Strictly parse nvcc -M Makefile dependency output; raise FileNotFoundError on any missing dependency."""
+    joined = dep_text.replace("\\\n", " ").strip()
+    if ":" not in joined:
+        raise ValueError("Malformed nvcc -M dependency output: missing ':' target separator")
+    rhs = joined.split(":", 1)[1].strip()
+    if not rhs:
+        raise ValueError("Empty nvcc -M dependency output")
+    tokens = shlex.split(rhs)
     paths: set[pathlib.Path] = set()
-    for tok in shlex.split(joined):
+    missing: list[str] = []
+    for tok in tokens:
         p = pathlib.Path(tok).resolve()
-        if p.is_file():
+        if not p.is_file():
+            missing.append(tok)
+        else:
             paths.add(p)
+    if missing:
+        raise FileNotFoundError(
+            f"nvcc -M declared {len(missing)} missing/non-file dependency path(s): {missing[:5]}"
+        )
     return sorted(paths)
 
 
-def resolve_nvcc(explicit_nvcc: pathlib.Path | None) -> pathlib.Path:
-    if explicit_nvcc is not None:
-        if not explicit_nvcc.is_file():
-            raise FileNotFoundError(f"Explicit nvcc path does not exist: {explicit_nvcc}")
-        return explicit_nvcc
-    for cand in (pathlib.Path("/usr/local/cuda/bin/nvcc"), pathlib.Path("/run/current-system/sw/bin/nvcc")):
+def parse_cuobjdump_elf_sections(output: str) -> list[str]:
+    """Extract ELF cubin filenames reported by `cuobjdump --list-elf`."""
+    sections: list[str] = []
+    for line in output.splitlines():
+        m = re.search(r"ELF file\s+\d+\s*:\s*(\S+)", line)
+        if m is not None:
+            sections.append(m.group(1))
+    return sections
+
+
+def resolve_cuda_tool(tool_name: str, explicit_path: pathlib.Path | None) -> pathlib.Path:
+    if explicit_path is not None:
+        if not explicit_path.is_file():
+            raise FileNotFoundError(f"Explicit {tool_name} path does not exist: {explicit_path}")
+        return explicit_path
+    for cand in (pathlib.Path(f"/usr/local/cuda/bin/{tool_name}"), pathlib.Path(f"/run/current-system/sw/bin/{tool_name}")):
         if cand.is_file():
             return cand
-    found = subprocess.run(["which", "nvcc"], capture_output=True, text=True, check=True).stdout.strip()
+    found = subprocess.run(["which", tool_name], capture_output=True, text=True, check=True).stdout.strip()
     return pathlib.Path(found)
 
 
@@ -141,6 +166,26 @@ def inspect_built_overlay_symbols(so_path: pathlib.Path) -> tuple[int, int, int]
     return int(abi_fn()), int(arch_fn()), int(cudart_fn())
 
 
+def archive_header_closure_tar_gz(paths: list[pathlib.Path], out_tar_gz: pathlib.Path) -> str:
+    """Create a deterministic gzipped tar archive containing every included header file byte."""
+    if out_tar_gz.exists():
+        raise FileExistsError(f"Refusing to overwrite existing header closure archive: {out_tar_gz}")
+    with out_tar_gz.open("wb") as raw_fh:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz_fh:
+            with tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for p in sorted(paths):
+                    arcname = str(p).lstrip("/")
+                    ti = tf.gettarinfo(str(p), arcname=arcname)
+                    ti.uid = 0
+                    ti.gid = 0
+                    ti.uname = "root"
+                    ti.gname = "root"
+                    ti.mtime = 0
+                    with p.open("rb") as src_fh:
+                        tf.addfile(ti, src_fh)
+    return sha256_file(out_tar_gz)
+
+
 def build_arch_overlay(
     *,
     cohort: CohortId,
@@ -149,17 +194,27 @@ def build_arch_overlay(
     overlay_src_dir: pathlib.Path,
     out_dir: pathlib.Path,
     explicit_nvcc: pathlib.Path | None = None,
+    explicit_cuobjdump: pathlib.Path | None = None,
 ) -> OverlayBuildReceipt:
     inputs_sha = verify_pinned_inputs(headers_root, overlay_src_dir)
-    nvcc = resolve_nvcc(explicit_nvcc)
+    nvcc = resolve_cuda_tool("nvcc", explicit_nvcc)
+    cuobjdump = resolve_cuda_tool("cuobjdump", explicit_cuobjdump)
     nvcc_ver = subprocess.run([str(nvcc), "--version"], capture_output=True, text=True, check=True).stdout.strip()
     gxx_ver = subprocess.run(["g++", "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
 
     out_dir.mkdir(parents=True, exist_ok=True)
     so_name = f"libwarp_det_overlay_{cohort}_{target_arch}.so"
     out_so = out_dir / so_name
-    if out_so.exists():
-        raise FileExistsError(f"Refusing to overwrite existing overlay binary: {out_so}")
+    dep_raw_name = f"overlay_dep_raw_{cohort}_{target_arch}.txt"
+    dep_raw_path = out_dir / dep_raw_name
+    closure_tar_name = f"overlay_header_closure_{cohort}_{target_arch}.tar.gz"
+    closure_tar_path = out_dir / closure_tar_name
+    receipt_path = out_dir / f"overlay_build_manifest_{cohort}_{target_arch}.json"
+    headers_path = out_dir / f"overlay_included_headers_{cohort}_{target_arch}.json"
+
+    for p in (out_so, dep_raw_path, closure_tar_path, receipt_path, headers_path):
+        if p.exists():
+            raise FileExistsError(f"Refusing to overwrite existing build output: {p}")
 
     src_cu = overlay_src_dir / "det_overlay.cu"
     dep_cmd, compile_cmd = build_nvcc_commands(
@@ -174,17 +229,22 @@ def build_arch_overlay(
     dep_res = subprocess.run(dep_cmd, capture_output=True, text=True)
     if dep_res.returncode != 0:
         raise RuntimeError(f"nvcc -M failed (rc={dep_res.returncode}):\n{dep_res.stderr}")
+    dep_raw_path.write_text(dep_res.stdout, encoding="utf-8")
+    dep_raw_sha = sha256_file(dep_raw_path)
+
     closure_paths = parse_make_deps(dep_res.stdout)
-    if not closure_paths:
-        raise RuntimeError("nvcc -M produced empty header closure")
     closure_hashes = {str(p): sha256_file(p) for p in closure_paths}
     closure_digest = hashlib.sha256(
         "\n".join(f"{h}  {p}" for p, h in sorted(closure_hashes.items())).encode("utf-8")
     ).hexdigest()
+    closure_tar_sha = archive_header_closure_tar_gz(closure_paths, closure_tar_path)
 
     comp_res = subprocess.run(compile_cmd, capture_output=True, text=True)
     if comp_res.returncode != 0:
         raise RuntimeError(f"nvcc compile failed (rc={comp_res.returncode}):\n{comp_res.stderr}")
+
+    dump_res = subprocess.run([str(cuobjdump), "--list-elf", str(out_so)], capture_output=True, text=True, check=True)
+    elf_sections = parse_cuobjdump_elf_sections(dump_res.stdout)
 
     abi_ver, arch_sym, cudart_sym = inspect_built_overlay_symbols(out_so)
     if abi_ver != 2:
@@ -210,26 +270,25 @@ def build_arch_overlay(
         command=compile_cmd,
         dep_command=dep_cmd,
         inputs_sha256=inputs_sha,
+        dep_raw_file=dep_raw_name,
+        dep_raw_sha256=dep_raw_sha,
         included_header_count=len(closure_hashes),
         included_closure_digest_sha256=closure_digest,
+        header_closure_tar_file=closure_tar_name,
+        header_closure_tar_sha256=closure_tar_sha,
+        cuobjdump_elf_sections=elf_sections,
         output_so_name=so_name,
         output_so_sha256=sha256_file(out_so),
         output_so_bytes=out_so.stat().st_size,
     )
-    receipt_path = out_dir / f"overlay_build_manifest_{cohort}_{target_arch}.json"
-    headers_path = out_dir / f"overlay_included_headers_{cohort}_{target_arch}.json"
-    if receipt_path.exists() or headers_path.exists():
-        raise FileExistsError(f"Refusing to overwrite existing manifest: {receipt_path}")
     receipt_path.write_text(receipt.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    import json
-
     headers_path.write_text(json.dumps(closure_hashes, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return receipt
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Build architecture-targeted Stage 3B deterministic overlay .so")
-    ap.add_argument("--cohort", required=True, choices=["cu128", "cu134"])
+    ap.add_argument("--cohort", required=True, choices=["cu128"])
     ap.add_argument("--arch", required=True, choices=list(ARCH_TO_INT.keys()))
     ap.add_argument("--headers-root", type=pathlib.Path, required=True)
     ap.add_argument(
@@ -239,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
     ap.add_argument("--nvcc", type=pathlib.Path, default=None)
+    ap.add_argument("--cuobjdump", type=pathlib.Path, default=None)
     args = ap.parse_args(argv)
     receipt = build_arch_overlay(
         cohort=args.cohort,
@@ -247,8 +307,13 @@ def main(argv: list[str] | None = None) -> int:
         overlay_src_dir=args.overlay_src_dir,
         out_dir=args.out_dir,
         explicit_nvcc=args.nvcc,
+        explicit_cuobjdump=args.cuobjdump,
     )
-    print(f"BUILT {receipt.output_so_name} sha256={receipt.output_so_sha256} arch={receipt.compiled_arch_symbol} cudart={receipt.cudart_version_symbol}")
+    print(
+        f"BUILT {receipt.output_so_name} sha256={receipt.output_so_sha256} "
+        f"arch={receipt.compiled_arch_symbol} cudart={receipt.cudart_version_symbol} "
+        f"elf_sections={len(receipt.cuobjdump_elf_sections)}"
+    )
     return 0
 
 
