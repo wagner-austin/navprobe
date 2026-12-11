@@ -1,20 +1,24 @@
 {
-  "schema_version": 2,
-  "stage": "Stage 3B Phase 0 (v2 — closing Codex R1-R6) — Sub-Gate 0A CPU Builds and Sub-Gate 0B GPU Capability Probes",
+  "schema_version": 3,
+  "stage": "Stage 3B Phase 0 (v3 — closing Codex V2-1..V2-4) — Sub-Gate 0A CPU Builds and Sub-Gate 0B GPU Capability Probes",
   "board_task_executor": "e339171c-45e0-4c6d-ae09-329e1533b8fb",
   "board_task_gate": "0d46e5b0-5585-4f7e-bf32-038de18747db",
   "codex_preliminary_requirements_sha256": "21c805ab9d51936bb12143a7dcd6ab0d903988540b943ec1d65218cc9658b146",
   "codex_phase0_review_v1_sha256": "d51e4120130917ca52ca0cb34ca9851b1b037ec0f3519cbc21ff83290d40dfb0",
-  "supersedes_commit": "23aac7ba5585d09ea1fa6b8c47ff270dc5262012",
+  "codex_phase0_review_v2_sha256": "3b102db988765c1f33cb361555270d6ce0ddf95898638216df80933cee0b7695",
+  "supersedes_commits": [
+    "23aac7ba5585d09ea1fa6b8c47ff270dc5262012",
+    "cf10d59d95cb5a319c78c31862621a76a4d6dc9d"
+  ],
   "sub_gates": {
     "sub_gate_phase0a_cpu_only": [
-      "Build digest-pinned Apptainer container navprobe-cu128.sif on HPC3 free CPU partition via tools/hpc3 into versioned attempt dir /pub/wagnera3/images/navprobe-cu128-v1-a<k> (max 3 attempts; fresh attempt suffix prevents apptainer build --force from overwriting preserved attempts), verify native sacct QOS/exit, and register navprobe-stage3b via hpc3-register + docs/RESEARCH.md.",
-      "Submit contracts/hpc3_jobs/phase0a_overlay_build_run.json via hpc3-submit on free CPU partition (8 CPUs, 16 GiB, 30 min) compiling 5 distinct arch-targeted .so overlays (sm_70, sm_80, sm_86, sm_89, sm_120) with strict nvcc -M closure (fail on any missing dep), raw dep log, complete header closure tar.gz, cuobjdump --list-elf target verification, and exported ABI/arch/CUDART symbols."
+      "Cleared under v2 review (3b102db9) for ONE fresh image build attempt navprobe-cu128-v1-a1 (HEAD cf10d59d, code 02cb936f) + ONE 5-arch CPU overlay build (phase0a_overlay_build_run.json) with zero manual retries/requeue; retained separately as CPU toolchain/overlay build provenance.",
+      "Because v3 updates Python GPU-harness modules to close V2-1..V2-4, a separate freshly pinned image build navprobe-cu128-v2-a1 is required for Sub-Gate 0B and will NEVER relabel or overwrite navprobe-cu128-v1-a1. The five compiled per-arch .so overlays depend solely on cuda:12.8.1, pinned_headers, and unchanged det_overlay.cu/det_overlay_kernels.cuh."
     ],
     "sub_gate_phase0b_gpu_probes": [
-      "Bound strictly to verified Phase 0A .sif SHA-256 and per-arch OverlayBuildReceipt JSONs.",
-      "Submit the 5 concrete model-specific RunSpec documents in contracts/hpc3_jobs/phase0b_probe_<MODEL>_run.json via hpc3-submit (V100, A30, A100 on free-gpu; L40S, RTX6000 on free-gpu32; 15 min, 4 CPUs, 16 GiB, WARP_CACHE_DIR=$TMPDIR/warp_cache, exclusive ${SLURM_JOB_ID} attempt dir, max 3 attempts per model).",
-      "Each probe executes fail-closed stage-by-stage (prelaunch -> synthetic -> witness_injection -> sharpa_wave -> unitree_g1_with_hands -> cupti), evaluating sampled numeric VRAM + Warp pool guards after each stage, retaining full 11-state native float32 .probe_trace.npz + inputs + masks + cursor + Stage 3A CPU XML geometry witnesses (-0.025 m unchanged), verifying real Warp/CUDA/NVRTC runtime provenance, and retaining full CuptiProfileReport with measured perf_counter wall_ms."
+      "Bound strictly to the freshly built v3 image (navprobe-cu128-v2-a1) via immutable pinned_refs/image_record.json (verified image_path, image_sha256, build_job_id, and git_commit cross-checked against /opt/env/GIT_COMMIT and APPTAINER_CONTAINER) plus verified Phase 0A per-arch OverlayBuildReceipt JSONs.",
+      "Submit the 5 concrete model-specific RunSpec documents in contracts/hpc3_jobs/phase0b_probe_<MODEL>_run.json via hpc3-submit (V100, A30, A100 on free-gpu; L40S, RTX6000 on free-gpu32; 15 min, 4 CPUs, 16 GiB, WARP_CACHE_DIR=$TMPDIR/warp_cache, fail-closed on SLURM_RESTART_COUNT!=0 before opening exclusive ${SLURM_JOB_ID}_r0 attempt dir; single attempt per model without manual retry before reporting).",
+      "Each probe executes fail-closed stage-by-stage (prelaunch -> synthetic -> witness_injection -> sharpa_wave -> unitree_g1_with_hands -> cupti), validating Warp runtime/NVRTC provenance via Warp's own wp_nvrtc_version() and strict wp.get_mempool_used_mem_high() before any GPU seam, stopping on the first failing variant or stage while preserving structured failure JSON, checking exact scene (steps+1, 1, dim) shapes and numeric >= -0.025 m floor/COM witnesses, and checking per-step error masks, t0 restore, finite final state, and step-5 PR_graph bitwise parity on the separate 5-step CUPTI workload."
     ],
     "strictly_excluded_until_phase1_go": [
       "No Stage 3B Track 3.2 cross-arch portability sweep.",
