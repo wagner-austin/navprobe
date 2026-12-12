@@ -38,8 +38,10 @@ from navprobe_stage3b.phase1_inputs import (
     resolve_approved_input_entry,
 )
 from navprobe_stage3b.phase1_runner import (
+    ALLOWED_FREE_PARTITIONS,
     enforce_execution_ladder,
     evaluate_phase1_vram_guard,
+    parse_strict_slurm_restart_count,
     select_vram_profile_for_node,
     verify_effective_env_cache_isolation,
     verify_frozen_input_bundle,
@@ -60,8 +62,6 @@ from navprobe_stage3b.phase1_schema import (
     WindowId,
 )
 from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins
-
-ALLOWED_FREE_PARTITIONS: frozenset[str] = frozenset({"free-gpu", "free-gpu32"})
 
 
 class VerifiedNodePreflightReceipt(StrictPhase1Model):
@@ -112,21 +112,6 @@ def load_and_verify_frozen_contract(
     return contract, actual_sha
 
 
-def _parse_strict_slurm_restart_count(env: Mapping[str, str], *, require_slurm: bool) -> int:
-    raw = env.get("SLURM_RESTART_COUNT")
-    if raw is None or not raw.strip():
-        if require_slurm:
-            raise RuntimeError("Missing required SLURM_RESTART_COUNT in Slurm environment (refusing silent 0 default)")
-        return 0
-    try:
-        val = int(raw.strip())
-    except ValueError as exc:
-        raise RuntimeError(f"Malformed SLURM_RESTART_COUNT={raw!r}") from exc
-    if val != 0:
-        raise RuntimeError(f"Refusing nonzero SLURM_RESTART_COUNT={val}")
-    return val
-
-
 def verify_allocated_node_preflight_strict(
     *,
     contract_path: pathlib.Path,
@@ -168,7 +153,7 @@ def verify_allocated_node_preflight_strict(
     """Fail-closed allocated-node preflight verifying manifest, tar (if present), SIF once, and canonical staged paths (V6-4)."""
     contract, contract_sha = load_and_verify_frozen_contract(contract_path, expected_contract_sha256)
     input_manifest, _ = load_verified_input_manifest(input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root)
-    restart_cnt = _parse_strict_slurm_restart_count(env, require_slurm=require_slurm)
+    restart_cnt, restart_raw, restart_src = parse_strict_slurm_restart_count(env, require_slurm=require_slurm)
 
     tmp_p, xdg_p, cuda_p, xdg_now, cuda_now = verify_effective_env_cache_isolation(
         env=env,
@@ -316,7 +301,8 @@ def verify_allocated_node_preflight_strict(
         target_ladder_stage=target_ladder_stage,
     )
     node_prov = Phase1NodeRunProvenance(
-        slurm=slurm_ctx, warp_runtime=warp_runtime, installed_packages=installed_packages,
+        slurm=slurm_ctx, slurm_restart_count_raw=restart_raw, slurm_restart_count_source=restart_src,
+        warp_runtime=warp_runtime, installed_packages=installed_packages,
         installed_package_record_sha256=installed_package_record_sha256,
         contract_path=str(contract_path.resolve()), contract_sha256=contract_sha,
         input_manifest_path=str(input_manifest_path.resolve()), input_manifest_sha256=expected_input_manifest_sha256,
@@ -355,7 +341,11 @@ def verify_child_worker_against_job_provenance(
     if actual_sha != expected_job_provenance_sha256:
         raise RuntimeError(f"Job provenance SHA-256 mismatch: {actual_sha} != {expected_job_provenance_sha256}")
     prov = Phase1NodeRunProvenance.model_validate_json(job_provenance_path.read_text(encoding="utf-8"))
-    _parse_strict_slurm_restart_count(env, require_slurm=require_slurm)
+    _, child_rc_raw, child_rc_src = parse_strict_slurm_restart_count(env, require_slurm=require_slurm)
+    if child_rc_raw != prov.slurm_restart_count_raw or child_rc_src != prov.slurm_restart_count_source:
+        raise RuntimeError(
+            f"Child SLURM_RESTART_COUNT provenance mismatch: ({child_rc_raw!r},{child_rc_src!r})!=({prov.slurm_restart_count_raw!r},{prov.slurm_restart_count_source!r})"
+        )
     if require_slurm and env.get("SLURM_JOB_ID", "").strip() != prov.slurm.slurm_job_id:
         raise RuntimeError(f"Child SLURM_JOB_ID mismatch vs job provenance {prov.slurm.slurm_job_id}")
     if requested_gpu_model != prov.gpu_model:

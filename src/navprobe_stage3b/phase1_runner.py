@@ -19,9 +19,12 @@ from navprobe_stage3b.phase1_schema import (
     Phase1GpuTelemetrySnapshot,
     Phase1VramGuardProfile,
     SceneId,
+    SlurmRestartCountSource,
     StrictPhase1Model,
     VramGuardPhase,
 )
+
+ALLOWED_FREE_PARTITIONS: frozenset[str] = frozenset({"free-gpu", "free-gpu32"})
 
 LADDER_ORDER: tuple[ExecutionLadderStage, ...] = (
     "ladder_n1",
@@ -445,3 +448,28 @@ def verify_frozen_input_bundle(
         qvel0_sha256=hashlib.sha256(qvel0.tobytes()).hexdigest(),
         ctrl_seq_sha256=hashlib.sha256(ctrl_seq.tobytes()).hexdigest(),
     )
+
+
+def parse_strict_slurm_restart_count(
+    env: Mapping[str, str], *, require_slurm: bool
+) -> tuple[int, str | None, SlurmRestartCountSource]:
+    """Parse SLURM_RESTART_COUNT strictly; accept absent ONLY with validated Slurm job context (Option B)."""
+    if "SLURM_RESTART_COUNT" not in env:
+        if not require_slurm:
+            return 0, None, "non_slurm_local_default"
+        jid = env.get("SLURM_JOB_ID", "").strip()
+        part = env.get("SLURM_JOB_PARTITION", "").strip()
+        nodes = env.get("SLURM_NODELIST", "").strip()
+        if not (jid.isdigit() and part in ALLOWED_FREE_PARTITIONS and nodes and nodes != "local"):
+            raise RuntimeError(f"Absent SLURM_RESTART_COUNT without validated Slurm context (id={jid!r},part={part!r},nodes={nodes!r})")
+        return 0, None, "absent_in_slurm_env_verify_via_sacct"
+    raw = env["SLURM_RESTART_COUNT"]
+    if not raw.strip():
+        raise RuntimeError(f"Empty or whitespace SLURM_RESTART_COUNT={raw!r}")
+    try:
+        val = int(raw.strip())
+    except ValueError as exc:
+        raise RuntimeError(f"Malformed SLURM_RESTART_COUNT={raw!r}") from exc
+    if val != 0:
+        raise RuntimeError(f"Refusing nonzero SLURM_RESTART_COUNT={val}")
+    return val, raw, "env_explicit"

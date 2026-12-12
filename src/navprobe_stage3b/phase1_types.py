@@ -57,6 +57,7 @@ InterventionId = Literal[
 ExecutionLadderStage = Literal["ladder_n1", "ladder_n9", "ladder_n64", "ladder_large", "ladder_timing"]
 VramClearanceStatus = Literal["phase0_cleared", "proposed_unprobed_profile"]
 SlurmPartitionId = Literal["free", "free-gpu", "free-gpu32"]
+SlurmRestartCountSource = Literal["env_explicit", "absent_in_slurm_env_verify_via_sacct", "non_slurm_local_default"]
 SmCountSourceId = Literal["verified_phase0b_receipt", "nominal_unprobed_spec"]
 
 CUDA128_CUPTI_DROP_SEMANTICS_NOTE: str = (

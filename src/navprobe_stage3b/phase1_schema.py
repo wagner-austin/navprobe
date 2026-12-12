@@ -42,6 +42,7 @@ from navprobe_stage3b.phase1_types import (
     Phase1VariantId as Phase1VariantId,
     SceneId as SceneId,
     SlurmPartitionId as SlurmPartitionId,
+    SlurmRestartCountSource as SlurmRestartCountSource,
     SmCountSourceId as SmCountSourceId,
     StratumId as StratumId,
     StrictPhase1Model as StrictPhase1Model,
@@ -445,6 +446,8 @@ class Phase1NodeRunProvenance(StrictPhase1Model):
     """Immutable job-start provenance, staged paths & cache receipt saved once per job before child workers (V6-4)."""
 
     slurm: SlurmNodeContext
+    slurm_restart_count_raw: str | None
+    slurm_restart_count_source: SlurmRestartCountSource
     warp_runtime: WarpRuntimeProvenance
     installed_packages: dict[str, str]
     installed_package_record_sha256: dict[str, str]
@@ -474,3 +477,17 @@ class Phase1NodeRunProvenance(StrictPhase1Model):
     local_scenes_tar_path: str | None = None
     local_scenes_tar_sha256: str | None = None
     local_scenes_tar_sha256_verified: bool
+
+    @model_validator(mode="after")
+    def _validate_restart_count_provenance(self) -> Phase1NodeRunProvenance:
+        if self.slurm_restart_count_source == "env_explicit":
+            if self.slurm_restart_count_raw is None or not self.slurm_restart_count_raw.strip():
+                raise ValueError("env_explicit slurm_restart_count_source requires non-empty slurm_restart_count_raw")
+            if self.slurm_restart_count_raw.strip() != str(self.slurm.slurm_restart_count):
+                raise ValueError("slurm_restart_count_raw contradicts slurm.slurm_restart_count")
+        else:
+            if self.slurm_restart_count_raw is not None:
+                raise ValueError(f"{self.slurm_restart_count_source} requires slurm_restart_count_raw=None")
+            if self.slurm.slurm_restart_count != 0:
+                raise ValueError(f"{self.slurm_restart_count_source} requires slurm_restart_count==0")
+        return self
