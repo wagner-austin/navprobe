@@ -1,7 +1,7 @@
 {
   "base_image": "nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43",
   "env_prefix": "/opt/env",
-  "git_commit": "3f6c13c4c3a17318a85c8c09906f00e6dd59f998",
+  "git_commit": "de97778c99b2090a975788cdb7917a1035fe6cee",
   "system_packages": [
     "python-is-python3=3.11.4-1",
     "python3.12-venv=3.12.3-1ubuntu0.18"
@@ -98,6 +98,14 @@
     {
       "module": "navprobe_stage3b.phase1_runner",
       "attribute": "parse_strict_slurm_restart_count"
+    },
+    {
+      "module": "navprobe_stage3b.phase1_audit_csr",
+      "attribute": "validate_sharpa_tactile_sensor_metadata"
+    },
+    {
+      "module": "stage3_pkg.tactile",
+      "attribute": "evaluate_tactile_witness"
     },
     {
       "module": "stage2_pkg.overlay_loader",
