@@ -42,7 +42,10 @@ from navprobe_stage3b.phase1_inputs import (
     save_t0_continuation_npz,
     validate_frozen_input_manifest_strict,
 )
-from navprobe_stage3b.phase1_preflight import verify_child_worker_against_job_provenance
+from navprobe_stage3b.phase1_preflight import (
+    verify_allocated_node_preflight_strict,
+    verify_child_worker_against_job_provenance,
+)
 from navprobe_stage3b.phase1_schema import (
     CONTINUATION_ELEVEN_FIELDS,
     SCENE_FIELD_DIMS,
@@ -56,6 +59,7 @@ from navprobe_stage3b.phase1_schema import (
     Phase1TimingTrialRecord,
     Phase1Track3b2TrialSpec,
     SceneId,
+    SlurmRestartCountSource,
     TimingVariantId,
 )
 from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins, CellTimingAggregateVerdict, Float32Array
@@ -90,6 +94,8 @@ def make_job_provenance_fixture(
     tmpdir: pathlib.Path,
     xdg: pathlib.Path,
     cuda_c: pathlib.Path,
+    slurm_restart_count_raw: str | None = "0",
+    slurm_restart_count_source: SlurmRestartCountSource = "env_explicit",
 ) -> Phase1NodeRunProvenance:
     return Phase1NodeRunProvenance(
         slurm=SlurmNodeContext(
@@ -104,6 +110,8 @@ def make_job_provenance_fixture(
             image_record_image_sha256=sif_sha, image_record_git_commit="a" * 40,
             image_record_build_job_id="60488388",
         ),
+        slurm_restart_count_raw=slurm_restart_count_raw,
+        slurm_restart_count_source=slurm_restart_count_source,
         warp_runtime=WarpRuntimeProvenance(
             warp_package_version="1.20.0", warp_toolkit_version="12.9", warp_driver_version="13.0",
             cuda_driver_api_version=13000, nvrtc_version="12.9", nvrtc_source="warp_runtime_wp_nvrtc_version",
@@ -784,3 +792,155 @@ def test_v8_1_freeze_cli_shared_checkpoint_to_production_pins_and_none_binder(
     (out_dir / shared_ents[0].checkpoint_rel_path).unlink()
     with pytest.raises(ValueError, match="Shared checkpoint file missing"):
         load_verified_input_manifest(man_p, man_sha, artifacts_root=out_dir)
+
+
+def test_option_b_slurm_restart_count_parent_preflight_and_child_provenance(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Option B: absent SLURM_RESTART_COUNT allowed ONLY with validated Slurm job context; parent/child provenance bound."""
+    import navprobe_stage3b.phase1_preflight as pf_mod
+
+    c_path = tmp_path / "phase1_v9_contract.json"
+    assert phase1_cli_main(["--mode", "export-contract", "--out", str(c_path)]) == 0
+    c_sha = hashlib.sha256(c_path.read_bytes()).hexdigest()
+    man_p = tmp_path / "input_manifest.json"
+    man_p.write_text(
+        FrozenInputManifest(scene_closure_sha256=PINNED_STAGE3A_SCENE_CLOSURE_SHA256, entries=()).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    m_sha = hashlib.sha256(man_p.read_bytes()).hexdigest()
+
+    xdg, cuda_c, scenes_d = tmp_path / "xdg", tmp_path / "cuda", tmp_path / "scenes"
+    for d in (xdg, cuda_c, scenes_d):
+        d.mkdir()
+    sif_p = tmp_path / "navprobe-cu128.sif"
+    sif_p.write_bytes(b"sif-v3-a2")
+    sif_sha = hashlib.sha256(sif_p.read_bytes()).hexdigest()
+    so_p = tmp_path / "libwarp_det_overlay_cu128_sm_80.so"
+    so_p.write_bytes(b"so-sm80")
+    so_sha = hashlib.sha256(so_p.read_bytes()).hexdigest()
+    img_rec_p = tmp_path / "image_record.json"
+    img_rec_p.write_text(
+        ImageRecord(
+            project="navprobe-stage3b", image_name="navprobe-cu128.sif", image_path=str(sif_p),
+            image_sha256=sif_sha, git_commit="b" * 40, build_job_id="60521000", build_partition="free", build_qos="low",
+        ).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    img_rec_sha = hashlib.sha256(img_rec_p.read_bytes()).hexdigest()
+    ov_rec_p = tmp_path / "overlay_sm80.json"
+    ov_rec_p.write_text(
+        OverlayBuildReceipt(
+            cohort="cu128", target_arch="sm_80", target_arch_int=80, compiled_arch_symbol=80,
+            cudart_version_symbol=12080, warp_commit="a" * 40, cccl_commit="b" * 40,
+            nvcc_path="/usr/local/cuda/bin/nvcc", nvcc_version="12.8.93", gxx_version="12.3.0",
+            command=["nvcc"], dep_command=["nvcc", "-M"], inputs_sha256={"det_overlay.cu": "1" * 64},
+            dep_raw_file="dep.d", dep_raw_sha256="2" * 64, included_header_count=10,
+            included_closure_digest_sha256="3" * 64, header_closure_tar_file="headers.tar.gz",
+            header_closure_tar_sha256="4" * 64, cuobjdump_elf_sections=[".text.sm_80"],
+            output_so_name=so_p.name, output_so_sha256=so_sha, output_so_bytes=len(b"so-sm80"),
+        ).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    ov_rec_sha = hashlib.sha256(ov_rec_p.read_bytes()).hexdigest()
+    monkeypatch.setattr(pf_mod, "verify_scene_closure_manifest", lambda *_a: (PINNED_STAGE3A_SCENE_CLOSURE_SHA256, PINNED_STAGE3A_SCENE_CLOSURE_FILES))
+
+    wp_rt = WarpRuntimeProvenance(
+        warp_package_version="1.20.0", warp_toolkit_version="12.9", warp_driver_version="13.0",
+        cuda_driver_api_version=13000, nvrtc_version="12.9", nvrtc_source="warp_runtime_wp_nvrtc_version",
+        nvrtc_supported_archs=[70, 80, 89], overlay_cudart_version=12080,
+    )
+    tel_a30 = make_healthy_telemetry("GPU-a30-fixture", free_mib=23500.0, total_mib=24576.0)
+    base_slurm_env: dict[str, str] = {
+        "TMPDIR": str(tmp_path), "XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda_c),
+        "SLURM_JOB_ID": "60520636", "SLURM_JOB_PARTITION": "free-gpu", "SLURM_JOB_QOS": "low",
+        "SLURM_NODELIST": "hpc3-gpu-24-08", "CUDA_VISIBLE_DEVICES": "0", "APPTAINER_CONTAINER": str(sif_p),
+    }
+
+    def _run_parent(env: dict[str, str]) -> Phase1NodeRunProvenance:
+        _rec, prov = verify_allocated_node_preflight_strict(
+            contract_path=c_path, expected_contract_sha256=c_sha, input_manifest_path=man_p,
+            expected_input_manifest_sha256=m_sha, gpu_model="A30", detected_arch="sm_80",
+            detected_sm_count=56, detected_gpu_name="NVIDIA A30", detected_gpu_uuid="GPU-a30-fixture",
+            detected_driver_version="580.82.07", telemetry=tel_a30, warp_runtime=wp_rt,
+            installed_packages=dict(COHORT_PACKAGE_PINS["cu128"]),
+            installed_package_record_sha256={k: "1" * 64 for k in COHORT_PACKAGE_PINS["cu128"]},
+            env=env, local_scenes_dir=scenes_d, scene_manifest=tmp_path / "m.json",
+            image_record_path=img_rec_p, expected_image_record_sha256=img_rec_sha,
+            container_env_git_commit="b" * 40, overlay_so_path=so_p, overlay_receipt_path=ov_rec_p,
+            expected_overlay_receipt_sha256=ov_rec_sha, overlay_abi_version=2, overlay_compiled_arch=80,
+            overlay_cudart_version=12080, prior_rollouts_dir=None, artifacts_root=tmp_path,
+            target_ladder_stage="ladder_n1", require_slurm=True, require_initial_empty_cache=True,
+        )
+        return prov
+
+    # 1. Positive: realistic HPC3 absent SLURM_RESTART_COUNT passes parent preflight AND child binding!
+    prov_absent = _run_parent(dict(base_slurm_env))
+    assert prov_absent.slurm.slurm_restart_count == 0
+    assert prov_absent.slurm_restart_count_raw is None
+    assert prov_absent.slurm_restart_count_source == "absent_in_slurm_env_verify_via_sacct"
+    prov_abs_p = tmp_path / "prov_absent.json"
+    prov_abs_p.write_text(prov_absent.model_dump_json(indent=2), encoding="utf-8")
+    prov_abs_sha = hashlib.sha256(prov_abs_p.read_bytes()).hexdigest()
+    child_abs = verify_child_worker_against_job_provenance(
+        job_provenance_path=prov_abs_p, expected_job_provenance_sha256=prov_abs_sha, requested_gpu_model="A30",
+        contract_path=c_path, expected_contract_sha256=c_sha, input_manifest_path=man_p,
+        expected_input_manifest_sha256=m_sha, local_scenes_dir=scenes_d, overlay_so_path=so_p,
+        env=dict(base_slurm_env), detected_gpu_uuid="GPU-a30-fixture", require_slurm=True,
+    )
+    assert child_abs.slurm_restart_count_raw is None and child_abs.slurm_restart_count_source == "absent_in_slurm_env_verify_via_sacct"
+
+    # 2. Positive: explicit SLURM_RESTART_COUNT="0" passes parent preflight AND child binding!
+    env_explicit = {**base_slurm_env, "SLURM_RESTART_COUNT": "0"}
+    prov_exp = _run_parent(env_explicit)
+    assert prov_exp.slurm.slurm_restart_count == 0
+    assert prov_exp.slurm_restart_count_raw == "0"
+    assert prov_exp.slurm_restart_count_source == "env_explicit"
+    prov_exp_p = tmp_path / "prov_exp.json"
+    prov_exp_p.write_text(prov_exp.model_dump_json(indent=2), encoding="utf-8")
+    prov_exp_sha = hashlib.sha256(prov_exp_p.read_bytes()).hexdigest()
+    assert verify_child_worker_against_job_provenance(
+        job_provenance_path=prov_exp_p, expected_job_provenance_sha256=prov_exp_sha, requested_gpu_model="A30",
+        contract_path=c_path, expected_contract_sha256=c_sha, input_manifest_path=man_p,
+        expected_input_manifest_sha256=m_sha, local_scenes_dir=scenes_d, overlay_so_path=so_p,
+        env=env_explicit, detected_gpu_uuid="GPU-a30-fixture", require_slurm=True,
+    ).slurm_restart_count_source == "env_explicit"
+
+    # 3. Negatives: empty, whitespace, malformed, nonzero SLURM_RESTART_COUNT MUST FAIL in parent & child!
+    for bad_val, pat in (("", "Empty or whitespace"), ("   ", "Empty or whitespace"), ("abc", "Malformed"), ("1", "nonzero")):
+        with pytest.raises(RuntimeError, match=pat):
+            _run_parent({**base_slurm_env, "SLURM_RESTART_COUNT": bad_val})
+        with pytest.raises(RuntimeError, match=pat):
+            verify_child_worker_against_job_provenance(
+                job_provenance_path=prov_abs_p, expected_job_provenance_sha256=prov_abs_sha, requested_gpu_model="A30",
+                contract_path=c_path, expected_contract_sha256=c_sha, input_manifest_path=man_p,
+                expected_input_manifest_sha256=m_sha, local_scenes_dir=scenes_d, overlay_so_path=so_p,
+                env={**base_slurm_env, "SLURM_RESTART_COUNT": bad_val}, detected_gpu_uuid="GPU-a30-fixture", require_slurm=True,
+            )
+
+    # 4. Negatives: absent SLURM_RESTART_COUNT with missing/invalid Slurm job context MUST FAIL!
+    for bad_env in (
+        {k: v for k, v in base_slurm_env.items() if k != "SLURM_JOB_ID"},
+        {k: v for k, v in base_slurm_env.items() if k != "SLURM_JOB_PARTITION"},
+        {**base_slurm_env, "SLURM_JOB_PARTITION": "standard"},
+        {k: v for k, v in base_slurm_env.items() if k != "SLURM_NODELIST"},
+    ):
+        with pytest.raises(RuntimeError, match="without validated Slurm context"):
+            _run_parent(bad_env)
+
+    # 5. Negatives: child vs parent restart-count provenance mismatch MUST FAIL both ways!
+    with pytest.raises(RuntimeError, match="SLURM_RESTART_COUNT provenance mismatch"):
+        verify_child_worker_against_job_provenance(
+            job_provenance_path=prov_abs_p, expected_job_provenance_sha256=prov_abs_sha, requested_gpu_model="A30",
+            contract_path=c_path, expected_contract_sha256=c_sha, input_manifest_path=man_p,
+            expected_input_manifest_sha256=m_sha, local_scenes_dir=scenes_d, overlay_so_path=so_p,
+            env=env_explicit, detected_gpu_uuid="GPU-a30-fixture", require_slurm=True,
+        )
+    with pytest.raises(RuntimeError, match="SLURM_RESTART_COUNT provenance mismatch"):
+        verify_child_worker_against_job_provenance(
+            job_provenance_path=prov_exp_p, expected_job_provenance_sha256=prov_exp_sha, requested_gpu_model="A30",
+            contract_path=c_path, expected_contract_sha256=c_sha, input_manifest_path=man_p,
+            expected_input_manifest_sha256=m_sha, local_scenes_dir=scenes_d, overlay_so_path=so_p,
+            env=dict(base_slurm_env), detected_gpu_uuid="GPU-a30-fixture", require_slurm=True,
+        )
