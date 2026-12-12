@@ -27,6 +27,12 @@ from navprobe_stage3b.phase1_preflight import (
     sha256_file_bytes,
     verify_child_worker_against_job_provenance,
 )
+from navprobe_stage3b.phase1_prior_cert import (
+    PriorCertBridgeOptions,
+    VerifiedPriorSnapshot,
+    verify_and_materialize_prior_cert_receipt,
+)
+from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
 from navprobe_stage3b.phase1_runner import (
     capture_gpu_telemetry_snapshot,
     evaluate_phase1_vram_guard,
@@ -348,6 +354,7 @@ def execute_track3b2_job_live(
     allow_unprobed_vram_profile: bool = False,
     subprocess_exec: SubprocessExecFn | None = None,
     kinematic_recomputer: KinematicRecomputeFn | None = None,
+    prior_cert_options: PriorCertBridgeOptions | None = None,
 ) -> tuple[bool, Phase1Track3b2JobAuditReceipt | None, tuple[CellTimingAggregateVerdict, ...]]:
     """Parent orchestrator (NEVER calls wp.init!): preflight -> certify anchors ONCE -> prewarm -> isolated trials -> full disk audit."""
     contract, contract_sha = load_and_verify_frozen_contract(contract_path, expected_contract_sha256)
@@ -355,7 +362,9 @@ def execute_track3b2_job_live(
     if len(j_matches) != 1:
         raise ValueError(f"Unknown job_id_logical: {job_id_logical!r}")
     job = j_matches[0]
-    load_verified_input_manifest(input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root)
+    input_manifest, _ = load_verified_input_manifest(
+        input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root
+    )
     runner = _default_subprocess_exec if subprocess_exec is None else subprocess_exec
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -376,6 +385,16 @@ def execute_track3b2_job_live(
         ]
         if local_scenes_tar_path is not None:
             pf_cmd.extend(["--local-scenes-tar", str(local_scenes_tar_path)])
+        if prior_cert_options is not None:
+            pf_cmd.extend([
+                "--prior-cert-receipt", str(prior_cert_options.receipt_path),
+                "--expected-prior-cert-receipt-sha256", prior_cert_options.expected_receipt_sha256,
+            ])
+            if prior_cert_options.reviewed_image_bridge is not None:
+                pf_cmd.extend([
+                    "--bridge-source-image-sha256", prior_cert_options.reviewed_image_bridge.source_image_sha256,
+                    "--bridge-reason", prior_cert_options.reviewed_image_bridge.bridge_reason,
+                ])
         if not require_slurm:
             pf_cmd.append("--no-require-slurm")
         if allow_unprobed_vram_profile:
@@ -385,6 +404,19 @@ def execute_track3b2_job_live(
     prov_sha = sha256_file_bytes(prov_path)
     job_prov = Phase1NodeRunProvenance.model_validate_json(prov_path.read_text(encoding="utf-8"))
 
+    verified_snap: VerifiedPriorSnapshot | None = None
+    if prior_cert_options is not None:
+        in_sha_map = build_input_bundle_sha_by_cell(contract, job.gpu_model, input_manifest)
+        verified_snap = verify_and_materialize_prior_cert_receipt(
+            options=prior_cert_options, contract=contract, expected_contract_sha256=contract_sha,
+            expected_input_manifest_sha256=expected_input_manifest_sha256,
+            expected_scene_closure_sha256=job_prov.scene_closure_sha256,
+            gpu_model=job.gpu_model, consumer_image_sha256=job_prov.slurm.container_image_sha256,
+            live_driver_version=job_prov.detected_driver_version, live_overlay_so_sha256=job_prov.overlay_so_sha256,
+            artifacts_root=artifacts_root, input_manifest_bundle_sha_by_cell=in_sha_map,
+            default_snapshot_root=out_dir / "_verified_prior_snapshot",
+        )
+
     # 2. V6-5: Certify Track 3B-1 preflight anchors ONCE per job (avoids 576x per-child kinematic re-audits!)
     anchors_path = out_dir / f"{job.job_id_logical}_certified_anchors.json"
     anchors_rec, anchors_sha = certify_track3b2_job_anchors_once(
@@ -393,7 +425,7 @@ def execute_track3b2_job_live(
         expected_input_manifest_sha256=expected_input_manifest_sha256,
         preflight_rollouts_dir=preflight_rollouts_dir, artifacts_root=artifacts_root,
         out_path=anchors_path, scene_root_dir=local_scenes_dir, scene_manifest_path=scene_manifest,
-        kinematic_recomputer=kinematic_recomputer,
+        kinematic_recomputer=kinematic_recomputer, verified_prior_snapshot=verified_snap,
     )
 
     # 3. Prewarm in dedicated exiting child subprocess
@@ -440,8 +472,9 @@ def execute_track3b2_job_live(
         input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root
     )
     vram_prof = next(p for p in contract.vram_guard_profiles if p.profile_id == job_prov.vram_profile_id)
+    anchor_root = verified_snap.snapshot_root if verified_snap is not None else artifacts_root
     anchor_trace_by_cid: dict[str, pathlib.Path] = {
-        anc.preflight_cell_id: (artifacts_root / anc.verified_trace_npz_rel).resolve()
+        anc.preflight_cell_id: (anchor_root / anc.verified_trace_npz_rel).resolve()
         for anc in anchors_rec.anchors
     }
     pins_by_nw = build_approved_cell_timing_pins_from_job_anchors(

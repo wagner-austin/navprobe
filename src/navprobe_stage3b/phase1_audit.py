@@ -9,6 +9,14 @@ from collections import Counter
 import numpy as np
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, is_hex64
+from navprobe_stage3b.phase1_prior_cert import (
+    PreverifiedRolloutEntry as PreverifiedRolloutEntry,
+    ReviewedImageBridge as ReviewedImageBridge,
+    VerifiedRolloutArtifactReceipt as VerifiedRolloutArtifactReceipt,
+    canonical_record_sha256,
+    image_pair_explicitly_bridged,
+    make_preverified_rollout_entry as make_preverified_rollout_entry,
+)
 from navprobe_stage3b.phase1_audit_csr import (
     BaseHardwarePins as BaseHardwarePins,
     ContactCsrAuditVerdict as ContactCsrAuditVerdict,
@@ -47,27 +55,6 @@ from navprobe_stage3b.phase1_stats import (
     RawTraceComparisonVerdict,
     compare_raw_float32_arrays_strict,
 )
-
-
-class VerifiedRolloutArtifactReceipt(StrictPhase1Model):
-    """Typed verified receipt produced ONLY by audit_rollout_artifact_from_disk."""
-
-    cell_id: str
-    trace_npz_path: str
-    verified_trace_npz_sha256: str
-    verified_input_bundle_sha256: str
-    verified_t0_state_npz_sha256: str
-    verified_t0_eleven_field_sha256: str = ""
-    verified_final_seven_field_sha256: str
-    recomputed_mj_overflow_union: int
-    recomputed_warp_error_union: int
-    recomputed_all_finite: bool
-    recomputed_min_world_contacts: int
-    recomputed_min_body_com_z_m: float | None
-    recomputed_min_geom_z_m: float | None
-    recomputed_witness_passed: bool
-    passed: bool
-    audit_errors: tuple[str, ...]
 
 
 class VerifiedEdgeAuditReceipt(StrictPhase1Model):
@@ -355,30 +342,53 @@ def audit_rollout_artifact_from_disk(
     )
 
 
+def _resolve_edge_endpoint_receipt(
+    *, record: Phase1RolloutRecord, cell: Phase1RolloutCellSpec, artifacts_root: pathlib.Path,
+    pins: EndpointProvenancePins, preverified: PreverifiedRolloutEntry | None,
+    scene_root_dir: pathlib.Path | None, scene_manifest_path: pathlib.Path | None,
+    kinematic_recomputer: KinematicRecomputeFn | None,
+) -> VerifiedRolloutArtifactReceipt:
+    if preverified is not None:
+        if (
+            preverified.cell_id != cell.cell_id
+            or preverified.record_canonical_sha256 != canonical_record_sha256(record)
+            or preverified.artifacts_root_resolved != str(artifacts_root.resolve())
+            or preverified.pins != pins
+            or not preverified.receipt.passed
+        ):
+            raise ValueError(f"PreverifiedRolloutEntry binding mismatch for {cell.cell_id}")
+        return preverified.receipt
+    return audit_rollout_artifact_from_disk(
+        record=record, cell=cell, artifacts_root=artifacts_root, pins=pins,
+        scene_root_dir=scene_root_dir, scene_manifest_path=scene_manifest_path, kinematic_recomputer=kinematic_recomputer,
+    )
+
+
 def _validate_edge_stratum_pins(
     edge: Phase1ComparisonEdge,
     pins_a: EndpointProvenancePins,
     pins_b: EndpointProvenancePins,
     record_a: Phase1RolloutRecord,
     record_b: Phase1RolloutRecord,
+    reviewed_image_bridge: ReviewedImageBridge | None = None,
 ) -> list[str]:
     errs: list[str] = []
     if edge.stratum == "within_arch":
-        if pins_a.approved_image_sha256 != pins_b.approved_image_sha256:
+        if not image_pair_explicitly_bridged(pins_a.approved_image_sha256, pins_b.approved_image_sha256, reviewed_image_bridge):
             errs.append("within_arch_image_pin_mismatch")
         if pins_a.approved_overlay_so_sha256 != pins_b.approved_overlay_so_sha256:
             errs.append("within_arch_overlay_pin_mismatch")
         if pins_a.approved_driver_version != pins_b.approved_driver_version:
             errs.append("within_arch_driver_pin_mismatch")
     elif edge.stratum == "same_arch_cross_model":
-        if pins_a.approved_image_sha256 != pins_b.approved_image_sha256:
+        if not image_pair_explicitly_bridged(pins_a.approved_image_sha256, pins_b.approved_image_sha256, reviewed_image_bridge):
             errs.append("same_arch_cross_model_image_mismatch")
         if pins_a.approved_overlay_so_sha256 != pins_b.approved_overlay_so_sha256:
             errs.append("same_arch_cross_model_overlay_mismatch")
         if pins_a.approved_driver_version != PHASE1_CONTROLLED_DRIVER_VERSION or pins_b.approved_driver_version != PHASE1_CONTROLLED_DRIVER_VERSION:
             errs.append("same_arch_cross_model_not_on_controlled_driver")
     elif edge.stratum == "controlled_same_driver_cross_arch":
-        if pins_a.approved_image_sha256 != pins_b.approved_image_sha256:
+        if not image_pair_explicitly_bridged(pins_a.approved_image_sha256, pins_b.approved_image_sha256, reviewed_image_bridge):
             errs.append("controlled_cross_arch_image_mismatch")
         if pins_a.approved_driver_version != PHASE1_CONTROLLED_DRIVER_VERSION or pins_b.approved_driver_version != PHASE1_CONTROLLED_DRIVER_VERSION:
             errs.append(
@@ -390,29 +400,26 @@ def _validate_edge_stratum_pins(
 
 
 def audit_frozen_comparison_edge_from_disk(
-    *,
-    edge: Phase1ComparisonEdge,
-    cell_a: Phase1RolloutCellSpec,
-    cell_b: Phase1RolloutCellSpec,
-    record_a: Phase1RolloutRecord,
-    record_b: Phase1RolloutRecord,
-    artifacts_root: pathlib.Path,
-    pins_a: EndpointProvenancePins,
-    pins_b: EndpointProvenancePins,
-    scene_root_dir: pathlib.Path | None = None,
-    scene_manifest_path: pathlib.Path | None = None,
+    *, edge: Phase1ComparisonEdge, cell_a: Phase1RolloutCellSpec, cell_b: Phase1RolloutCellSpec,
+    record_a: Phase1RolloutRecord, record_b: Phase1RolloutRecord, artifacts_root: pathlib.Path,
+    pins_a: EndpointProvenancePins, pins_b: EndpointProvenancePins,
+    scene_root_dir: pathlib.Path | None = None, scene_manifest_path: pathlib.Path | None = None,
     kinematic_recomputer: KinematicRecomputeFn | None = None,
+    preverified_a: PreverifiedRolloutEntry | None = None, preverified_b: PreverifiedRolloutEntry | None = None,
+    reviewed_image_bridge: ReviewedImageBridge | None = None,
+    artifacts_root_a: pathlib.Path | None = None, artifacts_root_b: pathlib.Path | None = None,
 ) -> VerifiedEdgeAuditReceipt:
     """Audit a frozen comparison edge using manifest-pinned endpoints, stratum rules, and real qpos witnesses."""
     validate_comparison_edge(edge, {cell_a.cell_id: cell_a, cell_b.cell_id: cell_b})
-    reasons = _validate_edge_stratum_pins(edge, pins_a, pins_b, record_a, record_b)
-
-    ra = audit_rollout_artifact_from_disk(
-        record=record_a, cell=cell_a, artifacts_root=artifacts_root, pins=pins_a,
+    reasons = _validate_edge_stratum_pins(edge, pins_a, pins_b, record_a, record_b, reviewed_image_bridge)
+    root_a = artifacts_root if artifacts_root_a is None else artifacts_root_a
+    root_b = artifacts_root if artifacts_root_b is None else artifacts_root_b
+    ra = _resolve_edge_endpoint_receipt(
+        record=record_a, cell=cell_a, artifacts_root=root_a, pins=pins_a, preverified=preverified_a,
         scene_root_dir=scene_root_dir, scene_manifest_path=scene_manifest_path, kinematic_recomputer=kinematic_recomputer,
     )
-    rb = audit_rollout_artifact_from_disk(
-        record=record_b, cell=cell_b, artifacts_root=artifacts_root, pins=pins_b,
+    rb = _resolve_edge_endpoint_receipt(
+        record=record_b, cell=cell_b, artifacts_root=root_b, pins=pins_b, preverified=preverified_b,
         scene_root_dir=scene_root_dir, scene_manifest_path=scene_manifest_path, kinematic_recomputer=kinematic_recomputer,
     )
     if not ra.passed:
@@ -477,17 +484,13 @@ def audit_frozen_comparison_edge_from_disk(
 
 
 def certify_completed_ladder_stages_from_disk(
-    *,
-    rollout_records: tuple[Phase1RolloutRecord, ...],
-    planned_cells: tuple[Phase1RolloutCellSpec, ...],
-    planned_edges: tuple[Phase1ComparisonEdge, ...],
-    artifacts_root: pathlib.Path,
-    gpu_model: Hpc3GpuModel,
-    base_pins: BaseHardwarePins,
-    input_manifest: FrozenInputManifest,
-    scene_root_dir: pathlib.Path | None = None,
-    scene_manifest_path: pathlib.Path | None = None,
+    *, rollout_records: tuple[Phase1RolloutRecord, ...], planned_cells: tuple[Phase1RolloutCellSpec, ...],
+    planned_edges: tuple[Phase1ComparisonEdge, ...], artifacts_root: pathlib.Path, gpu_model: Hpc3GpuModel,
+    base_pins: BaseHardwarePins, input_manifest: FrozenInputManifest,
+    scene_root_dir: pathlib.Path | None = None, scene_manifest_path: pathlib.Path | None = None,
     kinematic_recomputer: KinematicRecomputeFn | None = None,
+    source_image_sha256_by_cell: dict[str, str] | None = None,
+    reviewed_image_bridge: ReviewedImageBridge | None = None,
 ) -> tuple[set[ExecutionLadderStage], tuple[VerifiedRolloutArtifactReceipt, ...], tuple[VerifiedEdgeAuditReceipt, ...]]:
     """Certify completed within-model ladder stages strictly binding every cell to the frozen input manifest (V6-2)."""
     validate_frozen_input_manifest_strict(input_manifest)
@@ -496,7 +499,6 @@ def certify_completed_ladder_stages_from_disk(
     rec_by_id = {r.cell_id: r for r in rollout_records if r.cell_id not in dup_ids}
     cell_by_id = {c.cell_id: c for c in planned_cells if c.gpu_model == gpu_model}
 
-    # Resolve self_n1_t350 checkpoint SHA from the producer cell (saves_self_t350_ckpt=True) on disk!
     self_ckpt_sha: str | None = None
     producer_cells = [c for c in cell_by_id.values() if c.saves_self_t350_ckpt]
     if len(producer_cells) == 1:
@@ -510,18 +512,31 @@ def certify_completed_ladder_stages_from_disk(
 
     pins_by_cell: dict[str, EndpointProvenancePins] = {}
     receipts_by_id: dict[str, VerifiedRolloutArtifactReceipt] = {}
+    preverified_by_id: dict[str, PreverifiedRolloutEntry] = {}
     for cid, cell in cell_by_id.items():
         rec = rec_by_id.get(cid)
         if rec is None:
             continue
+        cell_base = base_pins
+        if source_image_sha256_by_cell is not None and cid in source_image_sha256_by_cell:
+            cell_base = BaseHardwarePins(
+                approved_image_sha256=source_image_sha256_by_cell[cid],
+                approved_overlay_so_sha256=base_pins.approved_overlay_so_sha256,
+                approved_driver_version=base_pins.approved_driver_version,
+            )
         ep_pins = resolve_cell_endpoint_pins(
-            base_pins=base_pins, cell=cell, input_manifest=input_manifest, approved_self_t350_ckpt_sha256=self_ckpt_sha
+            base_pins=cell_base, cell=cell, input_manifest=input_manifest, approved_self_t350_ckpt_sha256=self_ckpt_sha
         )
         pins_by_cell[cid] = ep_pins
-        receipts_by_id[cid] = audit_rollout_artifact_from_disk(
+        aud = audit_rollout_artifact_from_disk(
             record=rec, cell=cell, artifacts_root=artifacts_root, pins=ep_pins,
             scene_root_dir=scene_root_dir, scene_manifest_path=scene_manifest_path, kinematic_recomputer=kinematic_recomputer,
         )
+        receipts_by_id[cid] = aud
+        if aud.passed:
+            preverified_by_id[cid] = make_preverified_rollout_entry(
+                record=rec, artifacts_root=artifacts_root, pins=ep_pins, receipt=aud
+            )
 
     stage_order: tuple[ExecutionLadderStage, ...] = ("ladder_n1", "ladder_n9", "ladder_n64", "ladder_large")
     completed: set[ExecutionLadderStage] = set()
@@ -551,6 +566,8 @@ def certify_completed_ladder_stages_from_disk(
                 artifacts_root=artifacts_root, pins_a=pins_by_cell[e.cell_a_id], pins_b=pins_by_cell[e.cell_b_id],
                 scene_root_dir=scene_root_dir, scene_manifest_path=scene_manifest_path,
                 kinematic_recomputer=kinematic_recomputer,
+                preverified_a=preverified_by_id.get(e.cell_a_id), preverified_b=preverified_by_id.get(e.cell_b_id),
+                reviewed_image_bridge=reviewed_image_bridge,
             )
             edge_receipts.append(ev)
             if not ev.edge_passed:

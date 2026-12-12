@@ -32,12 +32,10 @@ from navprobe_stage3b.phase1_inputs import (
     verify_and_load_cell_input_bundle,
 )
 from navprobe_stage3b.phase1_preflight import (
-    VerifiedNodePreflightReceipt,
-    load_and_verify_frozen_contract,
-    sha256_file_bytes,
-    verify_allocated_node_preflight_strict,
-    verify_child_worker_against_job_provenance,
+    VerifiedNodePreflightReceipt, load_and_verify_frozen_contract, sha256_file_bytes,
+    verify_allocated_node_preflight_strict, verify_child_worker_against_job_provenance,
 )
+from navprobe_stage3b.phase1_prior_cert import PriorCertBridgeOptions
 from navprobe_stage3b.phase1_runner import (
     capture_gpu_telemetry_snapshot,
     evaluate_phase1_vram_guard,
@@ -330,9 +328,9 @@ def collect_live_node_preflight(
     artifacts_root: pathlib.Path,
     target_ladder_stage: ExecutionLadderStage,
     local_scenes_tar_path: pathlib.Path | None = None,
-    require_slurm: bool = True,
-    require_initial_empty_cache: bool = True,
+    require_slurm: bool = True, require_initial_empty_cache: bool = True,
     allow_unprobed_vram_profile: bool = False,
+    prior_cert_options: PriorCertBridgeOptions | None = None,
 ) -> tuple[VerifiedNodePreflightReceipt, Phase1NodeRunProvenance]:
     """Check initial empty caches BEFORE wp.init(), then query live GPU/Warp/overlay/Slurm identity (V5-4, V6-4)."""
     import warp as wp
@@ -381,6 +379,7 @@ def collect_live_node_preflight(
         target_ladder_stage=target_ladder_stage, local_scenes_tar_path=local_scenes_tar_path,
         pre_init_cache_counts=(xdg_pre, cuda_pre), require_slurm=require_slurm,
         require_initial_empty_cache=require_initial_empty_cache, allow_unprobed_vram_profile=allow_unprobed_vram_profile,
+        prior_cert_options=prior_cert_options,
     )
 
 

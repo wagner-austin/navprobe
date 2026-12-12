@@ -6,23 +6,20 @@ import argparse
 import pathlib
 from typing import Literal
 
-from navprobe_stage3b.phase0_schema import Hpc3GpuModel
+from navprobe_stage3b.phase0_schema import Hpc3GpuModel, ImageRecord
 from navprobe_stage3b.phase1_audit import (
-    BaseHardwarePins,
-    KinematicRecomputeFn,
-    audit_frozen_comparison_edge_from_disk,
-    audit_rollout_artifact_from_disk,
-    resolve_cell_endpoint_pins,
+    BaseHardwarePins, KinematicRecomputeFn, audit_frozen_comparison_edge_from_disk,
+    audit_rollout_artifact_from_disk, resolve_cell_endpoint_pins,
 )
 from navprobe_stage3b.phase1_audit_archive import audit_stage3a_archive_reference_edge_from_disk
 from navprobe_stage3b.phase1_audit_trials import audit_cell_timing_from_disk
 from navprobe_stage3b.phase1_inputs import load_verified_input_manifest
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_preflight import (
-    derive_approved_timing_pins_from_receipts,
-    load_and_verify_frozen_contract,
-    sha256_file_bytes,
+    derive_approved_timing_pins_from_receipts, load_and_verify_frozen_contract, sha256_file_bytes,
 )
+from navprobe_stage3b.phase1_prior_cert import PriorCertBridgeOptions, ReviewedImageBridge
+from navprobe_stage3b.phase1_prior_cert_cpu import certify_prior_stages_cpu
 from navprobe_stage3b.phase1_schema import (
     ExecutionLadderStage,
     Phase1RolloutRecord,
@@ -102,6 +99,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=[
             "export-contract",
             "freeze-inputs",
+            "certify-prior-stages-cpu",
             "render-slurm-specs",
             "audit-rollout",
             "audit-edge",
@@ -150,6 +148,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--expected-certified-anchors-sha256")
     p.add_argument("--stage3a-t350-ckpt")
     p.add_argument("--prior-rollouts-dir")
+    p.add_argument("--prior-rollouts-dirs", nargs="+")
+    p.add_argument("--prior-cert-receipt")
+    p.add_argument("--expected-prior-cert-receipt-sha256")
+    p.add_argument("--expected-source-image-sha256")
+    p.add_argument("--expected-certified-stages")
+    p.add_argument("--bridge-source-image-sha256")
+    p.add_argument("--bridge-reason")
     p.add_argument("--approved-image-sha256")
     p.add_argument("--approved-overlay-sha256")
     p.add_argument("--approved-driver-version")
@@ -162,8 +167,71 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _build_prior_cert_options(args: argparse.Namespace) -> PriorCertBridgeOptions | None:
+    if not args.prior_cert_receipt:
+        return None
+    exp_sha = _req(args.expected_prior_cert_receipt_sha256, "--expected-prior-cert-receipt-sha256")
+    bridge: ReviewedImageBridge | None = None
+    if args.bridge_source_image_sha256:
+        img_rec_p = pathlib.Path(_req(args.image_record, "--image-record"))
+        exp_ir_sha = _req(args.expected_image_record_sha256, "--expected-image-record-sha256")
+        if sha256_file_bytes(img_rec_p) != exp_ir_sha:
+            raise RuntimeError("ImageRecord SHA-256 mismatch while constructing ReviewedImageBridge")
+        consumer_sha = ImageRecord.model_validate_json(img_rec_p.read_text(encoding="utf-8")).image_sha256
+        bridge = ReviewedImageBridge(
+            source_image_sha256=_req(args.bridge_source_image_sha256, "--bridge-source-image-sha256"),
+            consumer_image_sha256=consumer_sha,
+            bridge_reason=_req(args.bridge_reason, "--bridge-reason"),
+        )
+    return PriorCertBridgeOptions(
+        receipt_path=pathlib.Path(args.prior_cert_receipt),
+        expected_receipt_sha256=exp_sha,
+        reviewed_image_bridge=bridge,
+    )
+
+
 def _handle_cpu_modes(args: argparse.Namespace, kinematic_recomputer: KinematicRecomputeFn | None) -> int | None:
     out_p = pathlib.Path(args.out)
+
+    if args.mode == "certify-prior-stages-cpu":
+        raw_stages = tuple(s.strip() for s in _req(args.expected_certified_stages, "--expected-certified-stages").split(",") if s.strip())
+        stages_t: tuple[Literal["ladder_n1", "ladder_n9", "ladder_n64", "ladder_large"], ...] = tuple(
+            _parse_track1_stage(s) for s in raw_stages
+        )
+        dirs_raw: list[str] = list(args.prior_rollouts_dirs or [])
+        if args.prior_rollouts_dir:
+            dirs_raw.append(args.prior_rollouts_dir)
+        bridge_cpu: ReviewedImageBridge | None = None
+        if args.bridge_source_image_sha256:
+            ir_p = pathlib.Path(_req(args.image_record, "--image-record"))
+            if sha256_file_bytes(ir_p) != _req(args.expected_image_record_sha256, "--expected-image-record-sha256"):
+                raise RuntimeError("Producer ImageRecord SHA-256 mismatch")
+            bridge_cpu = ReviewedImageBridge(
+                source_image_sha256=_req(args.bridge_source_image_sha256, "--bridge-source-image-sha256"),
+                consumer_image_sha256=ImageRecord.model_validate_json(ir_p.read_text(encoding="utf-8")).image_sha256,
+                bridge_reason=_req(args.bridge_reason, "--bridge-reason"),
+            )
+        rec_c, sha_c = certify_prior_stages_cpu(
+            contract_path=pathlib.Path(_req(args.frozen_contract_json, "--frozen-contract-json")),
+            expected_contract_sha256=_req(args.expected_contract_sha256, "--expected-contract-sha256"),
+            input_manifest_path=pathlib.Path(_req(args.input_manifest, "--input-manifest")),
+            expected_input_manifest_sha256=_req(args.expected_input_manifest_sha256, "--expected-input-manifest-sha256"),
+            gpu_model=_parse_model(args.gpu_model),
+            local_scenes_dir=pathlib.Path(_req(args.local_scenes_dir, "--local-scenes-dir")),
+            scene_manifest=pathlib.Path(_req(args.scene_manifest, "--scene-manifest")),
+            image_record_path=pathlib.Path(_req(args.image_record, "--image-record")),
+            expected_image_record_sha256=_req(args.expected_image_record_sha256, "--expected-image-record-sha256"),
+            overlay_receipt_path=pathlib.Path(_req(args.overlay_receipt, "--overlay-receipt")),
+            expected_overlay_receipt_sha256=_req(args.expected_overlay_receipt_sha256, "--expected-overlay-receipt-sha256"),
+            expected_source_image_sha256=_req(args.expected_source_image_sha256, "--expected-source-image-sha256"),
+            approved_driver_version=_req(args.approved_driver_version, "--approved-driver-version"),
+            prior_rollouts_dirs=tuple(pathlib.Path(d) for d in dirs_raw),
+            artifacts_root=pathlib.Path(_req(args.artifacts_root, "--artifacts-root")),
+            expected_certified_stages=stages_t, out_path=out_p,
+            reviewed_image_bridge=bridge_cpu, kinematic_recomputer=kinematic_recomputer,
+        )
+        print(f"PRIOR_CERT_CPU ok=True gpu={rec_c.gpu_model} stages={','.join(rec_c.certified_stages)} cells={len(rec_c.verified_cells)} edges={len(rec_c.verified_edges)} sha256={sha_c}")
+        return 0
 
     if args.mode == "export-contract":
         contract = build_phase1_frozen_contract()
@@ -390,6 +458,7 @@ def main(argv: list[str] | None = None, *, kinematic_recomputer: KinematicRecomp
             require_slurm=(not args.no_require_slurm),
             require_initial_empty_cache=(not args.allow_nonempty_cache),
             allow_unprobed_vram_profile=args.allow_unprobed_vram_profile,
+            prior_cert_options=_build_prior_cert_options(args),
         )
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(node_prov.model_dump_json(indent=2) + "\n", encoding="utf-8")
@@ -421,6 +490,7 @@ def main(argv: list[str] | None = None, *, kinematic_recomputer: KinematicRecomp
             require_slurm=(not args.no_require_slurm),
             allow_unprobed_vram_profile=args.allow_unprobed_vram_profile,
             kinematic_recomputer=kinematic_recomputer,
+            prior_cert_options=_build_prior_cert_options(args),
         )
         print(f"TRACK3B1_STAGE ok={ok} cells={len(c_recs)} edges={len(e_recs)}")
         return 0 if ok else 2
@@ -490,6 +560,7 @@ def main(argv: list[str] | None = None, *, kinematic_recomputer: KinematicRecomp
             require_slurm=(not args.no_require_slurm),
             allow_unprobed_vram_profile=args.allow_unprobed_vram_profile,
             kinematic_recomputer=kinematic_recomputer,
+            prior_cert_options=_build_prior_cert_options(args),
         )
         print(f"TRACK3B2_JOB ok={ok} cells_audited={len(verdicts)}")
         return 0 if ok else 2

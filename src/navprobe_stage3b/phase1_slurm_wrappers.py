@@ -31,7 +31,7 @@ class Phase1SlurmJobSpec(StrictPhase1Model):
     mem_gb: int = Field(gt=0)
     minutes: int = Field(gt=0)
     command: str = Field(min_length=1)
-    stage_kind: Literal["freeze_inputs_cpu", "track3b1_4stage_ladder", "track3b2_job"]
+    stage_kind: Literal["freeze_inputs_cpu", "certify_prior_stages_cpu", "track3b1_4stage_ladder", "track3b1_single_stage", "track3b2_job"]
 
 
 class Phase1PinnedRemotePaths(StrictPhase1Model):
@@ -198,12 +198,145 @@ def render_track3b1_4stage_ladder_spec(
     )
 
 
+def render_certify_prior_stages_cpu_spec(
+    *,
+    name: str,
+    gpu_model: Hpc3GpuModel,
+    pins: Phase1PinnedRemotePaths,
+    expected_source_image_sha256: str,
+    approved_driver_version: str,
+    prior_rollouts_dirs_remote: tuple[str, ...],
+    expected_certified_stages: tuple[Literal["ladder_n1", "ladder_n9", "ladder_n64", "ladder_large"], ...],
+    out_receipt_remote_path: str,
+    bridge_source_image_sha256: str | None = None,
+    bridge_reason: str | None = None,
+    cpus: int = 4,
+    mem_gb: int = 16,
+    minutes: int = 20,
+) -> Phase1SlurmJobSpec:
+    """Render CPU-only free-partition prior-stage certification spec (0.0 GPU-h, 0.0 SU)."""
+    arch = GPU_MODEL_EXPECTED_ARCH[gpu_model]
+    rec_name = f"overlay_build_manifest_cu128_{arch}.json"
+    rec_sha = pins.overlay_receipt_sha256_by_arch[arch]
+    lines = _common_prelude_lines() + _stage_common_pinned_files_lines(pins=pins, arch=arch, include_input_manifest=True)
+    dirs_arg = " ".join(f'"{d}"' for d in prior_rollouts_dirs_remote)
+    bridge_args = ""
+    if bridge_source_image_sha256 is not None and bridge_reason is not None:
+        bridge_args = f' --bridge-source-image-sha256 "{bridge_source_image_sha256}" --bridge-reason "{bridge_reason}"'
+    lines.append(
+        '/opt/env/bin/python -m navprobe_stage3b.phase1_cli --mode certify-prior-stages-cpu '
+        '--frozen-contract-json "$STAGE_DIR/phase1_contract.json" '
+        f'--expected-contract-sha256 "{pins.contract_sha256}" '
+        '--input-manifest "$STAGE_DIR/input_manifest.json" '
+        f'--expected-input-manifest-sha256 "{pins.input_manifest_sha256}" '
+        f'--gpu-model "{gpu_model}" --local-scenes-dir "$LOCAL_SCENES" '
+        '--scene-manifest "$LOCAL_SCENES/scene_closure_manifest.json" '
+        '--image-record "$STAGE_DIR/image_record.json" '
+        f'--expected-image-record-sha256 "{pins.image_record_sha256}" '
+        f'--overlay-receipt "$STAGE_DIR/{rec_name}" '
+        f'--expected-overlay-receipt-sha256 "{rec_sha}" '
+        f'--expected-source-image-sha256 "{expected_source_image_sha256}" '
+        f'--approved-driver-version "{approved_driver_version}" '
+        f'--prior-rollouts-dirs {dirs_arg} '
+        f'--artifacts-root "{pins.artifacts_root_remote}" '
+        f'--expected-certified-stages "{",".join(expected_certified_stages)}" '
+        f'--out "{out_receipt_remote_path}"{bridge_args}'
+    )
+    return Phase1SlurmJobSpec(
+        name=name, partition="free", gpu_model=None, gpu_count=0,
+        cpus=cpus, mem_gb=mem_gb, minutes=minutes,
+        command="bash -c '" + "; ".join(lines) + "'",
+        stage_kind="certify_prior_stages_cpu",
+    )
+
+
+def render_track3b1_single_stage_spec(
+    *,
+    name: str,
+    gpu_model: Hpc3GpuModel,
+    target_ladder_stage: Literal["ladder_n1", "ladder_n9", "ladder_n64", "ladder_large"],
+    pins: Phase1PinnedRemotePaths,
+    prior_cert_receipt_remote_path: str,
+    expected_prior_cert_receipt_sha256: str,
+    bridge_source_image_sha256: str | None = None,
+    bridge_reason: str | None = None,
+    out_dir_prefix: str = "track3b1_V100_large",
+    wall_minutes: int = 25,
+) -> Phase1SlurmJobSpec:
+    """Render ONE fresh-directory single-stage Track 3B-1 completion job pinned to a sealed CPU prior-cert receipt."""
+    arch = GPU_MODEL_EXPECTED_ARCH[gpu_model]
+    part = MODEL_SLURM_PARTITION[gpu_model]
+    so_name = f"libwarp_det_overlay_cu128_{arch}.so"
+    rec_name = f"overlay_build_manifest_cu128_{arch}.json"
+    rec_sha = pins.overlay_receipt_sha256_by_arch[arch]
+    bridge_args = ""
+    if bridge_source_image_sha256 is not None and bridge_reason is not None:
+        bridge_args = f' --bridge-source-image-sha256 "{bridge_source_image_sha256}" --bridge-reason "{bridge_reason}"'
+
+    lines = _common_prelude_lines() + _stage_common_pinned_files_lines(pins=pins, arch=arch, include_input_manifest=True)
+    lines.extend([
+        f'cp "{prior_cert_receipt_remote_path}" "$STAGE_DIR/prior_cert_receipt.json"',
+        f'echo "{expected_prior_cert_receipt_sha256}  $STAGE_DIR/prior_cert_receipt.json" | sha256sum -c -',
+        f'ART_ROOT="{pins.artifacts_root_remote}"',
+        f'OUT_DIR="$ART_ROOT/{out_dir_prefix}_${{SLURM_JOB_ID}}"',
+        'mkdir -p "$OUT_DIR"',
+        f'JOB_PROV="$OUT_DIR/{gpu_model}_job_provenance.json"',
+        (
+            '/opt/env/bin/python -m navprobe_stage3b.phase1_cli --mode preflight-node-check '
+            '--frozen-contract-json "$STAGE_DIR/phase1_contract.json" '
+            f'--expected-contract-sha256 "{pins.contract_sha256}" '
+            f'--gpu-model "{gpu_model}" --target-ladder-stage "{target_ladder_stage}" '
+            '--local-scenes-dir "$LOCAL_SCENES" --scene-manifest "$LOCAL_SCENES/scene_closure_manifest.json" '
+            '--local-scenes-tar "$STAGE_DIR/stage3a_scenes_194.tar.gz" '
+            '--image-record "$STAGE_DIR/image_record.json" '
+            f'--expected-image-record-sha256 "{pins.image_record_sha256}" '
+            f'--overlay-so "$STAGE_DIR/{so_name}" --overlay-receipt "$STAGE_DIR/{rec_name}" '
+            f'--expected-overlay-receipt-sha256 "{rec_sha}" '
+            '--input-manifest "$STAGE_DIR/input_manifest.json" '
+            f'--expected-input-manifest-sha256 "{pins.input_manifest_sha256}" '
+            '--prior-cert-receipt "$STAGE_DIR/prior_cert_receipt.json" '
+            f'--expected-prior-cert-receipt-sha256 "{expected_prior_cert_receipt_sha256}"{bridge_args} '
+            '--prior-rollouts-dir "$OUT_DIR" --artifacts-root "$ART_ROOT" --out "$JOB_PROV"'
+        ),
+        (
+            '/opt/env/bin/python -m navprobe_stage3b.phase1_cli --mode run-track3b1-stage '
+            '--frozen-contract-json "$STAGE_DIR/phase1_contract.json" '
+            f'--expected-contract-sha256 "{pins.contract_sha256}" '
+            f'--gpu-model "{gpu_model}" --target-ladder-stage "{target_ladder_stage}" '
+            '--job-provenance-json "$JOB_PROV" '
+            '--input-manifest "$STAGE_DIR/input_manifest.json" '
+            f'--expected-input-manifest-sha256 "{pins.input_manifest_sha256}" '
+            '--local-scenes-dir "$LOCAL_SCENES" --scene-manifest "$LOCAL_SCENES/scene_closure_manifest.json" '
+            '--local-scenes-tar "$STAGE_DIR/stage3a_scenes_194.tar.gz" '
+            '--image-record "$STAGE_DIR/image_record.json" '
+            f'--expected-image-record-sha256 "{pins.image_record_sha256}" '
+            f'--overlay-so "$STAGE_DIR/{so_name}" --overlay-receipt "$STAGE_DIR/{rec_name}" '
+            f'--expected-overlay-receipt-sha256 "{rec_sha}" '
+            '--stage3a-t350-ckpt "$STAGE_DIR/sharpa_t350_ckpt.npz" '
+            '--prior-cert-receipt "$STAGE_DIR/prior_cert_receipt.json" '
+            f'--expected-prior-cert-receipt-sha256 "{expected_prior_cert_receipt_sha256}"{bridge_args} '
+            '--artifacts-root "$ART_ROOT" --out "$OUT_DIR"'
+        ),
+    ])
+    return Phase1SlurmJobSpec(
+        name=name, partition=part, gpu_model=gpu_model, gpu_count=1,
+        gpu_pinned_because=f"Stage 3B Phase 1 Track 3B-1 {target_ladder_stage} completion on {gpu_model} ({arch})",
+        cpus=4, mem_gb=24, minutes=wall_minutes,
+        command="bash -c '" + "; ".join(lines) + "'",
+        stage_kind="track3b1_single_stage",
+    )
+
+
 def render_track3b2_job_spec(
     *,
     contract: Phase1FrozenContract,
     job_id_logical: str,
     pins: Phase1PinnedRemotePaths,
     preflight_rollouts_dir_remote: str,
+    prior_cert_receipt_remote_path: str | None = None,
+    expected_prior_cert_receipt_sha256: str | None = None,
+    bridge_source_image_sha256: str | None = None,
+    bridge_reason: str | None = None,
 ) -> Phase1SlurmJobSpec:
     """Render ONE Track 3B-2 timing/CUPTI/observe job spec with local staging & single-provenance orchestration (V6-5)."""
     job = next(j for j in contract.track3b2_jobs if j.job_id_logical == job_id_logical)
@@ -213,6 +346,18 @@ def render_track3b2_job_spec(
     rec_sha = pins.overlay_receipt_sha256_by_arch[arch]
 
     lines = _common_prelude_lines() + _stage_common_pinned_files_lines(pins=pins, arch=arch, include_input_manifest=True)
+    cert_args = ""
+    if prior_cert_receipt_remote_path is not None and expected_prior_cert_receipt_sha256 is not None:
+        lines.extend([
+            f'cp "{prior_cert_receipt_remote_path}" "$STAGE_DIR/prior_cert_receipt.json"',
+            f'echo "{expected_prior_cert_receipt_sha256}  $STAGE_DIR/prior_cert_receipt.json" | sha256sum -c -',
+        ])
+        cert_args = (
+            ' --prior-cert-receipt "$STAGE_DIR/prior_cert_receipt.json"'
+            f' --expected-prior-cert-receipt-sha256 "{expected_prior_cert_receipt_sha256}"'
+        )
+        if bridge_source_image_sha256 is not None and bridge_reason is not None:
+            cert_args += f' --bridge-source-image-sha256 "{bridge_source_image_sha256}" --bridge-reason "{bridge_reason}"'
     lines.extend([
         f'ART_ROOT="{pins.artifacts_root_remote}"',
         f'OUT_DIR="$ART_ROOT/{job.job_id_logical}_${{SLURM_JOB_ID}}"',
@@ -231,7 +376,7 @@ def render_track3b2_job_spec(
             f'--overlay-so "$STAGE_DIR/{so_name}" --overlay-receipt "$STAGE_DIR/{rec_name}" '
             f'--expected-overlay-receipt-sha256 "{rec_sha}" '
             '--stage3a-t350-ckpt "$STAGE_DIR/sharpa_t350_ckpt.npz" '
-            f'--prior-rollouts-dir "{preflight_rollouts_dir_remote}" '
+            f'--prior-rollouts-dir "{preflight_rollouts_dir_remote}"{cert_args} '
             '--artifacts-root "$ART_ROOT" --out "$OUT_DIR"'
         ),
     ])

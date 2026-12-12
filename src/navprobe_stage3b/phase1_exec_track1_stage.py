@@ -15,12 +15,20 @@ from navprobe_stage3b.phase0_schema import Hpc3GpuModel
 from navprobe_stage3b.phase1_audit import (
     BaseHardwarePins,
     KinematicRecomputeFn,
+    PreverifiedRolloutEntry,
     VerifiedEdgeAuditReceipt,
     VerifiedRolloutArtifactReceipt,
     audit_frozen_comparison_edge_from_disk,
     certify_completed_ladder_stages_from_disk,
+    make_preverified_rollout_entry,
     resolve_cell_endpoint_pins,
 )
+from navprobe_stage3b.phase1_prior_cert import (
+    PriorCertBridgeOptions,
+    VerifiedPriorSnapshot,
+    verify_and_materialize_prior_cert_receipt,
+)
+from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     FrozenInputManifestEntry,
@@ -170,10 +178,11 @@ def execute_track3b1_ladder_stage_live(
     allow_unprobed_vram_profile: bool = False,
     subprocess_exec: SubprocessExecFn | None = None,
     kinematic_recomputer: KinematicRecomputeFn | None = None,
+    prior_cert_options: PriorCertBridgeOptions | None = None,
 ) -> tuple[bool, tuple[VerifiedRolloutArtifactReceipt, ...], tuple[VerifiedEdgeAuditReceipt, ...]]:
     """Run Track 3B-1 stage spawning a fresh subprocess per cell and auditing every cell/edge against frozen manifest (V6-2)."""
     contract: Phase1FrozenContract
-    contract, _ = load_and_verify_frozen_contract(contract_path, expected_contract_sha256)
+    contract, contract_sha = load_and_verify_frozen_contract(contract_path, expected_contract_sha256)
     input_manifest, _ = load_verified_input_manifest(
         input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root
     )
@@ -196,6 +205,16 @@ def execute_track3b1_ladder_stage_live(
         ]
         if local_scenes_tar_path is not None:
             pf_cmd.extend(["--local-scenes-tar", str(local_scenes_tar_path)])
+        if prior_cert_options is not None:
+            pf_cmd.extend([
+                "--prior-cert-receipt", str(prior_cert_options.receipt_path),
+                "--expected-prior-cert-receipt-sha256", prior_cert_options.expected_receipt_sha256,
+            ])
+            if prior_cert_options.reviewed_image_bridge is not None:
+                pf_cmd.extend([
+                    "--bridge-source-image-sha256", prior_cert_options.reviewed_image_bridge.source_image_sha256,
+                    "--bridge-reason", prior_cert_options.reviewed_image_bridge.bridge_reason,
+                ])
         if not require_slurm:
             pf_cmd.append("--no-require-slurm")
         if allow_unprobed_vram_profile:
@@ -210,19 +229,48 @@ def execute_track3b1_ladder_stage_live(
         approved_overlay_so_sha256=job_prov.overlay_so_sha256,
         approved_driver_version=job_prov.detected_driver_version,
     )
-    prior_recs = tuple(
-        Phase1RolloutRecord.model_validate_json(p.read_text(encoding="utf-8"))
-        for p in sorted(out_dir.glob("*_record.json"))
-    )
-    certified, _, _ = certify_completed_ladder_stages_from_disk(
-        rollout_records=prior_recs, planned_cells=contract.track3b1_cells, planned_edges=contract.track3b1_edges,
-        artifacts_root=artifacts_root, gpu_model=gpu_model, base_pins=base_pins, input_manifest=input_manifest,
-        scene_root_dir=local_scenes_dir, scene_manifest_path=scene_manifest, kinematic_recomputer=kinematic_recomputer,
-    )
+    verified_snap: VerifiedPriorSnapshot | None = None
+    preverified_by_id: dict[str, PreverifiedRolloutEntry] = {}
+    if prior_cert_options is not None:
+        in_sha_map = build_input_bundle_sha_by_cell(contract, gpu_model, input_manifest)
+        verified_snap = verify_and_materialize_prior_cert_receipt(
+            options=prior_cert_options, contract=contract, expected_contract_sha256=contract_sha,
+            expected_input_manifest_sha256=expected_input_manifest_sha256,
+            expected_scene_closure_sha256=job_prov.scene_closure_sha256,
+            gpu_model=gpu_model, consumer_image_sha256=job_prov.slurm.container_image_sha256,
+            live_driver_version=job_prov.detected_driver_version, live_overlay_so_sha256=job_prov.overlay_so_sha256,
+            artifacts_root=artifacts_root, input_manifest_bundle_sha_by_cell=in_sha_map,
+            default_snapshot_root=out_dir / "_verified_prior_snapshot",
+        )
+        certified = verified_snap.certified_stages
+    else:
+        prior_recs = tuple(
+            Phase1RolloutRecord.model_validate_json(p.read_text(encoding="utf-8"))
+            for p in sorted(out_dir.glob("*_record.json"))
+        )
+        certified, prior_auds, _ = certify_completed_ladder_stages_from_disk(
+            rollout_records=prior_recs, planned_cells=contract.track3b1_cells, planned_edges=contract.track3b1_edges,
+            artifacts_root=artifacts_root, gpu_model=gpu_model, base_pins=base_pins, input_manifest=input_manifest,
+            scene_root_dir=local_scenes_dir, scene_manifest_path=scene_manifest, kinematic_recomputer=kinematic_recomputer,
+        )
+        prior_rec_map = {r.cell_id: r for r in prior_recs}
+        prior_cell_map = {c.cell_id: c for c in contract.track3b1_cells if c.gpu_model == gpu_model}
+        self_ckpt_p0 = out_dir / f"{gpu_model}__sharpa_wave__self_n1_t350_ckpt.npz"
+        self_ckpt_sha0 = sha256_file_bytes(self_ckpt_p0) if self_ckpt_p0.is_file() else None
+        for pa in prior_auds:
+            if pa.passed and pa.cell_id in prior_rec_map and pa.cell_id in prior_cell_map:
+                ep0 = resolve_cell_endpoint_pins(
+                    base_pins=base_pins, cell=prior_cell_map[pa.cell_id],
+                    input_manifest=input_manifest, approved_self_t350_ckpt_sha256=self_ckpt_sha0,
+                )
+                preverified_by_id[pa.cell_id] = make_preverified_rollout_entry(
+                    record=prior_rec_map[pa.cell_id], artifacts_root=artifacts_root, pins=ep0, receipt=pa
+                )
     enforce_execution_ladder(certified, target_ladder_stage)
 
     stage_cells = [c for c in contract.track3b1_cells if c.gpu_model == gpu_model and c.ladder_stage == target_ladder_stage]
     cell_receipts: list[VerifiedRolloutArtifactReceipt] = []
+    stage_aud_by_id: dict[str, VerifiedRolloutArtifactReceipt] = {}
     for cell in stage_cells:
         cmd = [
             sys.executable, "-m", "navprobe_stage3b.phase1_cli", "--mode", "run-track3b1-single-cell",
@@ -243,36 +291,71 @@ def execute_track3b1_ladder_stage_live(
             return False, tuple(cell_receipts), ()
         c_rec = VerifiedRolloutArtifactReceipt.model_validate_json(receipt_p.read_text(encoding="utf-8"))
         cell_receipts.append(c_rec)
+        stage_aud_by_id[cell.cell_id] = c_rec
         if not c_rec.passed:
             return False, tuple(cell_receipts), ()
 
     cell_by_id = {c.cell_id: c for c in contract.track3b1_cells if c.gpu_model == gpu_model}
-    rec_by_id = {
+    local_rec_by_id = {
         r.cell_id: r
         for r in (Phase1RolloutRecord.model_validate_json(p.read_text(encoding="utf-8")) for p in sorted(out_dir.glob("*_record.json")))
     }
+    rec_by_id: dict[str, Phase1RolloutRecord] = {}
+    if verified_snap is not None:
+        rec_by_id.update(verified_snap.records_by_cell)
+    rec_by_id.update(local_rec_by_id)
+
     self_ckpt_p = out_dir / f"{gpu_model}__sharpa_wave__self_n1_t350_ckpt.npz"
-    self_ckpt_sha = sha256_file_bytes(self_ckpt_p) if self_ckpt_p.is_file() else None
+    self_ckpt_sha = (
+        sha256_file_bytes(self_ckpt_p)
+        if self_ckpt_p.is_file()
+        else (verified_snap.receipt.approved_self_t350_ckpt_sha256 if verified_snap is not None else None)
+    )
+    for cid, c_aud in stage_aud_by_id.items():
+        if c_aud.passed and cid in local_rec_by_id and cid in cell_by_id:
+            ep_s = resolve_cell_endpoint_pins(
+                base_pins=base_pins, cell=cell_by_id[cid],
+                input_manifest=input_manifest, approved_self_t350_ckpt_sha256=self_ckpt_sha,
+            )
+            preverified_by_id[cid] = make_preverified_rollout_entry(
+                record=local_rec_by_id[cid], artifacts_root=artifacts_root, pins=ep_s, receipt=c_aud
+            )
+
     edge_receipts: list[VerifiedEdgeAuditReceipt] = []
     all_edges_ok = True
+    bridge = prior_cert_options.reviewed_image_bridge if prior_cert_options is not None else None
     for edge in contract.track3b1_edges:
         if edge.stratum != "within_arch" or edge.cell_a_id not in rec_by_id or edge.cell_b_id not in rec_by_id:
             continue
         if cell_by_id[edge.cell_a_id].ladder_stage != target_ladder_stage and cell_by_id[edge.cell_b_id].ladder_stage != target_ladder_stage:
             continue
-        pins_a = resolve_cell_endpoint_pins(
-            base_pins=base_pins, cell=cell_by_id[edge.cell_a_id], input_manifest=input_manifest,
-            approved_self_t350_ckpt_sha256=self_ckpt_sha,
+        a_from_snap = verified_snap is not None and edge.cell_a_id in verified_snap.records_by_cell and edge.cell_a_id not in local_rec_by_id
+        b_from_snap = verified_snap is not None and edge.cell_b_id in verified_snap.records_by_cell and edge.cell_b_id not in local_rec_by_id
+        pins_a = (
+            verified_snap.pins_by_cell[edge.cell_a_id]
+            if (a_from_snap and verified_snap is not None)
+            else resolve_cell_endpoint_pins(
+                base_pins=base_pins, cell=cell_by_id[edge.cell_a_id], input_manifest=input_manifest,
+                approved_self_t350_ckpt_sha256=self_ckpt_sha,
+            )
         )
-        pins_b = resolve_cell_endpoint_pins(
-            base_pins=base_pins, cell=cell_by_id[edge.cell_b_id], input_manifest=input_manifest,
-            approved_self_t350_ckpt_sha256=self_ckpt_sha,
+        pins_b = (
+            verified_snap.pins_by_cell[edge.cell_b_id]
+            if (b_from_snap and verified_snap is not None)
+            else resolve_cell_endpoint_pins(
+                base_pins=base_pins, cell=cell_by_id[edge.cell_b_id], input_manifest=input_manifest,
+                approved_self_t350_ckpt_sha256=self_ckpt_sha,
+            )
         )
+        root_a = verified_snap.snapshot_root if (a_from_snap and verified_snap is not None) else artifacts_root
+        root_b = verified_snap.snapshot_root if (b_from_snap and verified_snap is not None) else artifacts_root
         ev = audit_frozen_comparison_edge_from_disk(
             edge=edge, cell_a=cell_by_id[edge.cell_a_id], cell_b=cell_by_id[edge.cell_b_id],
             record_a=rec_by_id[edge.cell_a_id], record_b=rec_by_id[edge.cell_b_id],
             artifacts_root=artifacts_root, pins_a=pins_a, pins_b=pins_b,
             scene_root_dir=local_scenes_dir, scene_manifest_path=scene_manifest, kinematic_recomputer=kinematic_recomputer,
+            preverified_a=preverified_by_id.get(edge.cell_a_id), preverified_b=preverified_by_id.get(edge.cell_b_id),
+            reviewed_image_bridge=bridge, artifacts_root_a=root_a, artifacts_root_b=root_b,
         )
         edge_receipts.append(ev)
         (out_dir / f"edge_{edge.edge_id}_receipt.json").write_text(ev.model_dump_json(indent=2) + "\n", encoding="utf-8")
