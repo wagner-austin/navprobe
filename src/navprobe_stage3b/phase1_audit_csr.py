@@ -28,6 +28,11 @@ from stage3_pkg.schema import (
     SHARPA_MUG_FLOOR_THRESHOLD_M,
     SIGNED_FLOOR_THRESHOLD_M,
 )
+from stage3_pkg.tactile import evaluate_tactile_witness
+
+SHARPA_EXPECTED_TACTILE_SENSOR_COUNT: int = 5
+SHARPA_EXPECTED_TACTILE_TAXEL_COUNT: int = 3562
+SHARPA_EXPECTED_TACTILE_SENSOR_DIMS: tuple[int, ...] = (2130, 2139, 2139, 2139, 2139)
 
 
 class BaseHardwarePins(StrictPhase1Model):
@@ -64,7 +69,7 @@ class ContactCsrAuditVerdict(StrictPhase1Model):
 
 
 class KinematicWitnessArrays:
-    """Independently recomputed per-frame kinematic witness arrays derived from raw qpos."""
+    """Independently recomputed per-frame kinematic witness arrays and pinned sensor layout metadata."""
 
     def __init__(
         self,
@@ -72,10 +77,75 @@ class KinematicWitnessArrays:
         body_com_z_kin: NDArray[np.float64],
         min_moving_coll_geom_z_tw: NDArray[np.float64],
         mug_bottom_z_kin: NDArray[np.float64] | None,
+        sensor_adr: NDArray[np.int32] | None = None,
+        sensor_dim: NDArray[np.int32] | None = None,
+        sensor_cutoff: NDArray[np.float64] | None = None,
     ) -> None:
         self.body_com_z_kin = body_com_z_kin
         self.min_moving_coll_geom_z_tw = min_moving_coll_geom_z_tw
         self.mug_bottom_z_kin = mug_bottom_z_kin
+        self.sensor_adr = sensor_adr
+        self.sensor_dim = sensor_dim
+        self.sensor_cutoff = sensor_cutoff
+
+
+def validate_sharpa_tactile_sensor_metadata(
+    *,
+    sensor_adr: NDArray[np.int32] | None,
+    sensor_dim: NDArray[np.int32] | None,
+    sensor_cutoff: NDArray[np.float64] | None,
+    nsensordata: int,
+) -> list[str]:
+    """Validate pinned sharpa_wave per-sensor tactile metadata: non-overlapping, in-bounds, full coverage."""
+    if sensor_adr is None or sensor_dim is None or sensor_cutoff is None:
+        return ["missing_sharpa_tactile_sensor_metadata"]
+    if sensor_adr.ndim != 1 or sensor_dim.ndim != 1 or sensor_cutoff.ndim != 1:
+        return ["non_1d_sharpa_tactile_sensor_metadata"]
+    nsensor = int(sensor_adr.shape[0])
+    if nsensor == 0 or int(sensor_dim.shape[0]) != nsensor or int(sensor_cutoff.shape[0]) != nsensor:
+        return [f"misaligned_or_empty_sharpa_tactile_sensor_metadata:{sensor_adr.shape}:{sensor_dim.shape}:{sensor_cutoff.shape}"]
+    if not np.issubdtype(sensor_adr.dtype, np.integer) or not np.issubdtype(sensor_dim.dtype, np.integer):
+        return ["non_integer_sharpa_tactile_sensor_adr_or_dim"]
+    if not bool(np.all(np.isfinite(sensor_cutoff))) or bool(np.any(sensor_cutoff < 0.0)):
+        return ["invalid_or_negative_sharpa_tactile_sensor_cutoff"]
+
+    errs: list[str] = []
+    if nsensor != SHARPA_EXPECTED_TACTILE_SENSOR_COUNT:
+        errs.append(f"unexpected_sharpa_tactile_sensor_count:{nsensor}!={SHARPA_EXPECTED_TACTILE_SENSOR_COUNT}")
+    if nsensordata != SCENE_EXPECTED_SCHEMAS["sharpa_wave"].nsensordata:
+        errs.append(f"unexpected_sharpa_nsensordata:{nsensordata}!={SCENE_EXPECTED_SCHEMAS['sharpa_wave'].nsensordata}")
+
+    intervals: list[tuple[int, int]] = []
+    dims_list: list[int] = []
+    total_taxels = 0
+    for sid in range(nsensor):
+        adr = int(sensor_adr[sid])
+        dim = int(sensor_dim[sid])
+        dims_list.append(dim)
+        if adr < 0 or dim <= 0 or (dim % 3) != 0 or (adr + dim) > nsensordata:
+            errs.append(f"invalid_sharpa_tactile_sensor_segment:sid={sid},adr={adr},dim={dim},nsensordata={nsensordata}")
+        else:
+            intervals.append((adr, adr + dim))
+            total_taxels += dim // 3
+
+    intervals.sort()
+    covered = 0
+    prev_end = 0
+    for start, end in intervals:
+        if start < prev_end:
+            errs.append(f"overlapping_sharpa_tactile_sensor_segments:{start}<{prev_end}")
+        else:
+            covered += end - start
+            prev_end = end
+
+    if len(intervals) == nsensor:
+        if covered != nsensordata or total_taxels != SHARPA_EXPECTED_TACTILE_TAXEL_COUNT:
+            errs.append(
+                f"incomplete_sharpa_tactile_sensor_coverage:covered={covered}/{nsensordata},taxels={total_taxels}/{SHARPA_EXPECTED_TACTILE_TAXEL_COUNT}"
+            )
+        if tuple(dims_list) != SHARPA_EXPECTED_TACTILE_SENSOR_DIMS:
+            errs.append(f"sharpa_tactile_sensor_dims_mismatch:{tuple(dims_list)}!={SHARPA_EXPECTED_TACTILE_SENSOR_DIMS}")
+    return errs
 
 
 KinematicRecomputeFn = Callable[[SceneId, Float32Array, tuple[int, ...]], KinematicWitnessArrays]
@@ -180,15 +250,24 @@ def build_scene_xml_kinematic_recomputer(
             geom_xmat=np.asarray(g_xmat, dtype=np.float64),
         )
         mug_z: NDArray[np.float64] | None = None
+        sensor_adr: NDArray[np.int32] | None = None
+        sensor_dim: NDArray[np.int32] | None = None
+        sensor_cutoff: NDArray[np.float64] | None = None
         if scene == "sharpa_wave":
             _ga, _gb, mug_bid = resolve_named_contact_groups(mjm, "sharpa_wave")
             if mug_bid is None:
                 raise RuntimeError("Could not resolve mug body ID for sharpa_wave")
             mug_z = np.ascontiguousarray(compute_body_bottom_z_series(mjm, g_xpos, g_xmat, mug_bid), dtype=np.dtype("<f8"))
+            sensor_adr = np.ascontiguousarray(mjm.sensor_adr, dtype=np.int32)
+            sensor_dim = np.ascontiguousarray(mjm.sensor_dim, dtype=np.int32)
+            sensor_cutoff = np.ascontiguousarray(mjm.sensor_cutoff, dtype=np.float64)
         return KinematicWitnessArrays(
             body_com_z_kin=np.ascontiguousarray(b_com_z, dtype=np.dtype("<f8")),
             min_moving_coll_geom_z_tw=min_gz,
             mug_bottom_z_kin=mug_z,
+            sensor_adr=sensor_adr,
+            sensor_dim=sensor_dim,
+            sensor_cutoff=sensor_cutoff,
         )
 
     return _recompute
@@ -423,8 +502,31 @@ def evaluate_recomputed_physical_witnesses(
 
     if cell.scene == "sharpa_wave":
         sens = fields["sensordata"]
-        if not bool(np.all(np.isfinite(sens))) or float(np.min(sens)) < 0.0:
-            errs.append("invalid_or_negative_sharpa_tactile_sensordata")
+        meta_errs = validate_sharpa_tactile_sensor_metadata(
+            sensor_adr=recomputed.sensor_adr,
+            sensor_dim=recomputed.sensor_dim,
+            sensor_cutoff=recomputed.sensor_cutoff,
+            nsensordata=int(sens.shape[2]),
+        )
+        tactile = None
+        if (
+            meta_errs
+            or recomputed.sensor_adr is None
+            or recomputed.sensor_dim is None
+            or recomputed.sensor_cutoff is None
+        ):
+            errs.extend(meta_errs or ["missing_sharpa_tactile_sensor_metadata"])
+        else:
+            tactile = evaluate_tactile_witness(
+                sensor_adr=recomputed.sensor_adr,
+                sensor_dim=recomputed.sensor_dim,
+                sensor_cutoff=recomputed.sensor_cutoff,
+                sensordata=sens,
+            )
+            if not tactile.all_finite or not tactile.all_nonnegative:
+                errs.append("invalid_or_negative_sharpa_tactile_sensordata")
+            if not tactile.within_cutoff:
+                errs.append("sharpa_tactile_sensordata_exceeds_cutoff")
         if cell.witness_scope == "full_grasp_lift_and_taxels":
             if recomputed.mug_bottom_z_kin is None or not bool(np.all(np.isfinite(recomputed.mug_bottom_z_kin))):
                 errs.append("missing_or_nonfinite_recomputed_mug_bottom_z")
@@ -436,8 +538,8 @@ def evaluate_recomputed_physical_witnesses(
                 lift_delta = float(np.max(env0_mug) - env0_mug[0])
                 if lift_delta < SHARPA_MUG_DELTA_LIFT_MIN_M:
                     errs.append(f"mug_lift_delta_below_min:{lift_delta:.6f}<{SHARPA_MUG_DELTA_LIFT_MIN_M}")
-                taxel_3c = sens[:, env0_slot, :].reshape((cell.steps + 1, 3562, 3))
-                active_per_step = np.sum(np.any(taxel_3c > 0.0, axis=2), axis=1)
-                if int(np.max(active_per_step)) < SHARPA_DISTINCT_ACTIVE_TAXELS_MIN:
-                    errs.append(f"active_taxels_below_min:{int(np.max(active_per_step))}<{SHARPA_DISTINCT_ACTIVE_TAXELS_MIN}")
+                if tactile is not None and tactile.passed:
+                    env0_distinct = int(tactile.max_distinct_active_taxels_by_env[env0_slot])
+                    if env0_distinct < SHARPA_DISTINCT_ACTIVE_TAXELS_MIN:
+                        errs.append(f"active_taxels_below_min:{env0_distinct}<{SHARPA_DISTINCT_ACTIVE_TAXELS_MIN}")
     return len(errs) == 0, min_com, min_gz, errs
