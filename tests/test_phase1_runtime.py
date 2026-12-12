@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import shutil
 
 import numpy as np
 import pytest
@@ -20,7 +21,14 @@ from navprobe_stage3b.phase1_audit import (
     compute_final_seven_field_sha256,
 )
 from navprobe_stage3b.phase1_audit_archive import audit_stage3a_archive_reference_edge_from_disk
-from navprobe_stage3b.phase1_audit_csr import compute_per_frame_min_moving_geom_z_tw
+from navprobe_stage3b.phase1_audit_csr import (
+    SHARPA_EXPECTED_TACTILE_SENSOR_DIMS,
+    compute_per_frame_min_moving_geom_z_tw,
+    evaluate_recomputed_physical_witnesses,
+    load_rollout_npz_raw,
+    validate_sharpa_tactile_sensor_metadata,
+)
+from stage3_pkg.tactile import evaluate_tactile_witness
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
@@ -65,6 +73,11 @@ def make_healthy_telemetry(gpu_uuid: str = "GPU-fixture", *, free_mib: float = 1
     )
 
 
+SHARPA_PINNED_SENSOR_ADR = np.array([0, 2130, 4269, 6408, 8547], dtype=np.int32)
+SHARPA_PINNED_SENSOR_DIM = np.array(list(SHARPA_EXPECTED_TACTILE_SENSOR_DIMS), dtype=np.int32)
+SHARPA_PINNED_SENSOR_CUTOFF = np.zeros((5,), dtype=np.float64)
+
+
 def qpos_based_mock_kinematics(scene: SceneId, qpos: Float32Array, _logical_env_ids: tuple[int, ...]) -> KinematicWitnessArrays:
     """Synthetic kinematic recomputer deriving body/geom/mug z DIRECTLY from raw qpos[:, :, 2] (V5-3)."""
     sc = SCENE_EXPECTED_SCHEMAS[scene]
@@ -73,6 +86,15 @@ def qpos_based_mock_kinematics(scene: SceneId, qpos: Float32Array, _logical_env_
     bcom = np.broadcast_to(root_z[:, :, np.newaxis], (t_len, nworld, sc.nbody - 1)).copy()
     mgeom = (root_z - 0.005).copy()
     mug_z: np.ndarray[tuple[int, ...], np.dtype[np.float64]] | None = root_z.copy() if scene == "sharpa_wave" else None
+    if scene == "sharpa_wave":
+        return KinematicWitnessArrays(
+            body_com_z_kin=bcom,
+            min_moving_coll_geom_z_tw=mgeom,
+            mug_bottom_z_kin=mug_z,
+            sensor_adr=SHARPA_PINNED_SENSOR_ADR.copy(),
+            sensor_dim=SHARPA_PINNED_SENSOR_DIM.copy(),
+            sensor_cutoff=SHARPA_PINNED_SENSOR_CUTOFF.copy(),
+        )
     return KinematicWitnessArrays(body_com_z_kin=bcom, min_moving_coll_geom_z_tw=mgeom, mug_bottom_z_kin=mug_z)
 
 
@@ -482,3 +504,193 @@ def test_v6_2_cross_artifact_binding_checkpoints_and_codex_counterexamples(tmp_p
     with pytest.raises(ValueError, match="full frozen B=10 schedule"):
         aggregate_cell_timing_ratios((), expected_trial_specs=specs[:8], approved_pins=pins_t, audited_receipts=())
     assert STAGE3A_T350_CKPT_SHA256 == "ac59348e4e7d7441f95a4eb9ee76798529780d550892472842f61e32e131c6b6"
+
+
+def test_sharpa_tactile_channel_major_and_metadata_validation() -> None:
+    """Canonical channel-major tactile witness + strict pinned-model metadata counterexamples."""
+    contract = build_phase1_frozen_contract()
+    cell = next(c for c in contract.track3b1_cells if c.cell_id == "A30__sharpa_wave__s0_600__n1_id__ALL_W_graph__r0")
+    fields, _ctrl, _t0 = build_consistent_state_and_fields(cell=cell, root_z=0.03)
+    # Place 408 active ch0 taxels across the 5 channel-major sensors (ch1/ch2 zero):
+    # sensor 0: 90, sensor 1: 80, sensor 2: 80, sensor 3: 80, sensor 4: 78 => 408 total,
+    # whereas buggy flat reshape(T, 3562, 3) collapses contiguous triples to 137 < 200!
+    sens = np.zeros_like(fields["sensordata"])
+    counts_per_sensor = (90, 80, 80, 80, 78)
+    for sid, cnt in enumerate(counts_per_sensor):
+        adr = int(SHARPA_PINNED_SENSOR_ADR[sid])
+        sens[400, 0, adr : adr + cnt] = np.float32(0.002)
+    fields["sensordata"] = sens
+    buggy_flat = int(np.max(np.sum(np.any(sens[:, 0, :].reshape((cell.steps + 1, 3562, 3)) > 0.0, axis=2), axis=1)))
+    assert buggy_flat < 200
+
+    recomp = qpos_based_mock_kinematics("sharpa_wave", fields["qpos"], cell.logical_env_ids)
+    ok, _mc, _mg, errs = evaluate_recomputed_physical_witnesses(
+        cell=cell, fields=fields, saved_bcom=recomp.body_com_z_kin,
+        saved_mgeom=recomp.min_moving_coll_geom_z_tw, saved_mug_z=recomp.mug_bottom_z_kin,
+        recomputed=recomp, min_world_contacts=4762,
+    )
+    assert ok is True and errs == []
+
+    # Multi-channel union on same taxel counts ONCE (distinct taxel, not 3x!)
+    sens_199 = np.zeros_like(sens)
+    sens_199[400, 0, 0:199] = np.float32(0.002)
+    sens_199[400, 0, 710 : 710 + 199] = np.float32(0.001)
+    sens_199[400, 0, 1420 : 1420 + 199] = np.float32(0.001)
+    f_199 = {**fields, "sensordata": sens_199}
+    ok_199, _, _, errs_199 = evaluate_recomputed_physical_witnesses(
+        cell=cell, fields=f_199, saved_bcom=recomp.body_com_z_kin,
+        saved_mgeom=recomp.min_moving_coll_geom_z_tw, saved_mug_z=recomp.mug_bottom_z_kin,
+        recomputed=recomp, min_world_contacts=4762,
+    )
+    assert ok_199 is False and any("active_taxels_below_min:199<200" in e for e in errs_199)
+
+    # Negative tactile value fails
+    sens_neg = sens.copy()
+    sens_neg[400, 0, 5] = np.float32(-1e-4)
+    ok_neg, _, _, errs_neg = evaluate_recomputed_physical_witnesses(
+        cell=cell, fields={**fields, "sensordata": sens_neg}, saved_bcom=recomp.body_com_z_kin,
+        saved_mgeom=recomp.min_moving_coll_geom_z_tw, saved_mug_z=recomp.mug_bottom_z_kin,
+        recomputed=recomp, min_world_contacts=4762,
+    )
+    assert ok_neg is False and "invalid_or_negative_sharpa_tactile_sensordata" in errs_neg
+
+    # Positive cutoff violation fails
+    recomp_cut = KinematicWitnessArrays(
+        body_com_z_kin=recomp.body_com_z_kin, min_moving_coll_geom_z_tw=recomp.min_moving_coll_geom_z_tw,
+        mug_bottom_z_kin=recomp.mug_bottom_z_kin, sensor_adr=SHARPA_PINNED_SENSOR_ADR,
+        sensor_dim=SHARPA_PINNED_SENSOR_DIM, sensor_cutoff=np.full((5,), 0.001, dtype=np.float64),
+    )
+    ok_cut, _, _, errs_cut = evaluate_recomputed_physical_witnesses(
+        cell=cell, fields=fields, saved_bcom=recomp.body_com_z_kin,
+        saved_mgeom=recomp.min_moving_coll_geom_z_tw, saved_mug_z=recomp.mug_bottom_z_kin,
+        recomputed=recomp_cut, min_world_contacts=4762,
+    )
+    assert ok_cut is False and "sharpa_tactile_sensordata_exceeds_cutoff" in errs_cut
+
+    # Missing metadata fails closed
+    recomp_missing = KinematicWitnessArrays(
+        body_com_z_kin=recomp.body_com_z_kin, min_moving_coll_geom_z_tw=recomp.min_moving_coll_geom_z_tw,
+        mug_bottom_z_kin=recomp.mug_bottom_z_kin,
+    )
+    ok_miss, _, _, errs_miss = evaluate_recomputed_physical_witnesses(
+        cell=cell, fields=fields, saved_bcom=recomp.body_com_z_kin,
+        saved_mgeom=recomp.min_moving_coll_geom_z_tw, saved_mug_z=recomp.mug_bottom_z_kin,
+        recomputed=recomp_missing, min_world_contacts=4762,
+    )
+    assert ok_miss is False and "missing_sharpa_tactile_sensor_metadata" in errs_miss
+
+    # Overlapping / duplicate segments attempting to double-count 120 taxels into 240 -> REJECTED!
+    dup_adr = np.array([0, 0, 2130, 4269, 6408], dtype=np.int32)
+    assert any("overlapping" in e for e in validate_sharpa_tactile_sensor_metadata(
+        sensor_adr=dup_adr, sensor_dim=SHARPA_PINNED_SENSOR_DIM, sensor_cutoff=SHARPA_PINNED_SENSOR_CUTOFF, nsensordata=10686
+    ))
+    # Out-of-bounds segment -> REJECTED
+    oob_adr = np.array([0, 2130, 4269, 6408, 9000], dtype=np.int32)
+    assert any("invalid_sharpa_tactile_sensor_segment" in e for e in validate_sharpa_tactile_sensor_metadata(
+        sensor_adr=oob_adr, sensor_dim=SHARPA_PINNED_SENSOR_DIM, sensor_cutoff=SHARPA_PINNED_SENSOR_CUTOFF, nsensordata=10686
+    ))
+    # Dim not divisible by 3 -> REJECTED
+    bad_dim = np.array([2131, 2138, 2139, 2139, 2139], dtype=np.int32)
+    assert any("invalid_sharpa_tactile_sensor_segment" in e for e in validate_sharpa_tactile_sensor_metadata(
+        sensor_adr=SHARPA_PINNED_SENSOR_ADR, sensor_dim=bad_dim, sensor_cutoff=SHARPA_PINNED_SENSOR_CUTOFF, nsensordata=10686
+    ))
+    # Negative / nonfinite cutoff -> REJECTED
+    assert "invalid_or_negative_sharpa_tactile_sensor_cutoff" in validate_sharpa_tactile_sensor_metadata(
+        sensor_adr=SHARPA_PINNED_SENSOR_ADR, sensor_dim=SHARPA_PINNED_SENSOR_DIM,
+        sensor_cutoff=np.array([0.0, -0.1, 0.0, 0.0, 0.0], dtype=np.float64), nsensordata=10686,
+    )
+    assert "invalid_or_negative_sharpa_tactile_sensor_cutoff" in validate_sharpa_tactile_sensor_metadata(
+        sensor_adr=SHARPA_PINNED_SENSOR_ADR, sensor_dim=SHARPA_PINNED_SENSOR_DIM,
+        sensor_cutoff=np.array([0.0, float("nan"), 0.0, 0.0, 0.0], dtype=np.float64), nsensordata=10686,
+    )
+    # Empty / misaligned / incomplete coverage -> REJECTED
+    assert any("misaligned_or_empty" in e for e in validate_sharpa_tactile_sensor_metadata(
+        sensor_adr=np.zeros((0,), dtype=np.int32), sensor_dim=np.zeros((0,), dtype=np.int32),
+        sensor_cutoff=np.zeros((0,), dtype=np.float64), nsensordata=10686,
+    ))
+    assert any("incomplete" in e for e in validate_sharpa_tactile_sensor_metadata(
+        sensor_adr=np.array([0, 2130, 4269, 6408], dtype=np.int32),
+        sensor_dim=np.array([2130, 2139, 2139, 2139], dtype=np.int32),
+        sensor_cutoff=np.zeros((4,), dtype=np.float64), nsensordata=10686,
+    ))
+
+
+def test_phase1_audit_path_on_archived_a30_60520880_and_stage3a_demure(tmp_path: pathlib.Path) -> None:
+    """Run actual Phase 1 audit path on preserved A30 60520880 and Stage 3A demure traces without modifying archives."""
+    a30_dir = pathlib.Path("/home/corvis/archives/navprobe-stage3b-phase1-exec-20261212/track3b1_A30_60520880/run_artifacts")
+    a30_trace = a30_dir / "A30__sharpa_wave__s0_600__n1_id__ALL_W_graph__r0_trace.npz"
+    a30_rec_p = a30_dir / "A30__sharpa_wave__s0_600__n1_id__ALL_W_graph__r0_record.json"
+    a30_t0 = a30_dir / "A30__sharpa_wave__s0_600__n1_id__ALL_W_graph__r0_t0_state.npz"
+    prep_in = pathlib.Path("/home/corvis/archives/navprobe-stage3b-phase1-prep-20261211/job_60499092_freeze_inputs/frozen_inputs/sharpa_wave__s0_600__n1__s600__id.npz")
+    s3a_trace = pathlib.Path("/home/corvis/archives/navprobe-stage3a-20261211/raw_artifacts/phase_b_v7_1_stage1/demure/track32/sharpa_wave_s0_600_ALL_W_n1_id_r0_trace.npz")
+    if not (a30_trace.is_file() and a30_rec_p.is_file() and a30_t0.is_file() and prep_in.is_file() and s3a_trace.is_file()):
+        pytest.skip("Preserved HPC3/Stage3A host archives not present in this test environment")
+
+    contract = build_phase1_frozen_contract()
+    cell = next(c for c in contract.track3b1_cells if c.cell_id == "A30__sharpa_wave__s0_600__n1_id__ALL_W_graph__r0")
+    orig_rec = Phase1RolloutRecord.model_validate_json(a30_rec_p.read_text(encoding="utf-8"))
+    assert orig_rec.passed is False and orig_rec.failure_reason == "active_taxels_below_min:167<200"
+
+    # 1. Stage read-only copies under tmp_path so preserved archive bytes are NEVER mutated
+    stage_root = tmp_path / "readonly_reaudit"
+    (stage_root / "frozen_inputs").mkdir(parents=True)
+    (stage_root / "track3b1_A30_60520880").mkdir(parents=True)
+    shutil.copyfile(prep_in, stage_root / orig_rec.input_bundle_rel)
+    shutil.copyfile(a30_trace, stage_root / orig_rec.trace_npz_rel)
+    shutil.copyfile(a30_t0, stage_root / orig_rec.t0_state_npz_rel)
+
+    fields_a30, _mj, _wp, _off, wflat, _gflat, bcom_a30, mgeom_a30, mug_a30, _ctrl = load_rollout_npz_raw(
+        a30_trace, scene="sharpa_wave", expected_steps=600, expected_nworld=1, expected_logical_env_ids=(0,)
+    )
+    assert mug_a30 is not None
+    tact_a30 = evaluate_tactile_witness(
+        sensor_adr=SHARPA_PINNED_SENSOR_ADR,
+        sensor_dim=SHARPA_PINNED_SENSOR_DIM,
+        sensor_cutoff=SHARPA_PINNED_SENSOR_CUTOFF,
+        sensordata=fields_a30["sensordata"],
+    )
+    assert tact_a30.passed is True
+    assert tact_a30.max_distinct_active_taxels_by_env == (408,)
+    assert tact_a30.max_active_taxels_ch0_by_env == (408,)
+
+    def _pinned_a30_oracle(scene: SceneId, _qpos: Float32Array, _lids: tuple[int, ...]) -> KinematicWitnessArrays:
+        assert scene == "sharpa_wave"
+        return KinematicWitnessArrays(
+            body_com_z_kin=bcom_a30, min_moving_coll_geom_z_tw=mgeom_a30, mug_bottom_z_kin=mug_a30,
+            sensor_adr=SHARPA_PINNED_SENSOR_ADR, sensor_dim=SHARPA_PINNED_SENSOR_DIM, sensor_cutoff=SHARPA_PINNED_SENSOR_CUTOFF,
+        )
+
+    # Full audit_rollout_artifact_from_disk on preserved A30 60520880 (in-memory candidate record with passed=True; file untouched!)
+    cand_rec = orig_rec.model_copy(update={"physical_witness_passed": True, "passed": True, "failure_reason": ""})
+    pins = EndpointProvenancePins(
+        approved_image_sha256=orig_rec.image_sha256,
+        approved_overlay_so_sha256=orig_rec.overlay_so_sha256,
+        approved_driver_version=orig_rec.driver_version,
+        approved_input_bundle_sha256=orig_rec.input_bundle_sha256,
+    )
+    reaudit_a30 = audit_rollout_artifact_from_disk(
+        record=cand_rec, cell=cell, artifacts_root=stage_root, pins=pins, kinematic_recomputer=_pinned_a30_oracle
+    )
+    assert reaudit_a30.passed is True, reaudit_a30.audit_errors
+    assert reaudit_a30.recomputed_witness_passed is True
+    assert reaudit_a30.recomputed_min_world_contacts == 4762
+    assert reaudit_a30.recomputed_mj_overflow_union == 0
+    assert reaudit_a30.recomputed_warp_error_union == 0
+
+    # 2. Preserved Stage 3A demure trace through actual evaluate_recomputed_physical_witnesses
+    with np.load(str(s3a_trace), allow_pickle=False) as sz:
+        s3a_fields: dict[str, Float32Array] = {f: np.ascontiguousarray(sz[f], dtype=np.dtype("<f4")) for f in TRACKED_SEVEN_FIELDS}
+    tact_s3a = evaluate_tactile_witness(
+        sensor_adr=SHARPA_PINNED_SENSOR_ADR,
+        sensor_dim=SHARPA_PINNED_SENSOR_DIM,
+        sensor_cutoff=SHARPA_PINNED_SENSOR_CUTOFF,
+        sensordata=s3a_fields["sensordata"],
+    )
+    assert tact_s3a.passed is True
+    assert tact_s3a.max_distinct_active_taxels_by_env == (408,)
+    assert tact_s3a.max_active_taxels_ch0_by_env == (408,)
+    ok_s3a, _mc_s3a, _mg_s3a, errs_s3a = evaluate_recomputed_physical_witnesses(
+        cell=cell, fields=s3a_fields, saved_bcom=bcom_a30, saved_mgeom=mgeom_a30, saved_mug_z=mug_a30,
+        recomputed=_pinned_a30_oracle("sharpa_wave", s3a_fields["qpos"], (0,)), min_world_contacts=4762,
+    )
+    assert ok_s3a is True and errs_s3a == []
