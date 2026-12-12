@@ -1,7 +1,7 @@
 {
   "base_image": "nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43",
   "env_prefix": "/opt/env",
-  "git_commit": "de97778c99b2090a975788cdb7917a1035fe6cee",
+  "git_commit": "b1f80d14a64c83970f1a7ab064c1daf5c321a842",
   "system_packages": [
     "python-is-python3=3.11.4-1",
     "python3.12-venv=3.12.3-1ubuntu0.18"
@@ -118,6 +118,14 @@
     {
       "module": "stage3_pkg.scenes",
       "attribute": "PureWheelDetObserver"
+    },
+    {
+      "module": "navprobe_stage3b.phase1_prior_cert",
+      "attribute": "verify_and_materialize_prior_cert_receipt"
+    },
+    {
+      "module": "navprobe_stage3b.phase1_prior_cert_cpu",
+      "attribute": "certify_prior_stages_cpu"
     }
   ],
   "smoke_commands": [
