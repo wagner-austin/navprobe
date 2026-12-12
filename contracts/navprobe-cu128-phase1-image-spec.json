@@ -1,7 +1,7 @@
 {
   "base_image": "nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43",
   "env_prefix": "/opt/env",
-  "git_commit": "b021b49c9b3f19f93807e96013a2a1317ea7424a",
+  "git_commit": "3f6c13c4c3a17318a85c8c09906f00e6dd59f998",
   "system_packages": [
     "python-is-python3=3.11.4-1",
     "python3.12-venv=3.12.3-1ubuntu0.18"
@@ -94,6 +94,10 @@
     {
       "module": "navprobe_stage3b.phase1_audit_trials",
       "attribute": "audit_cupti_trial_from_disk"
+    },
+    {
+      "module": "navprobe_stage3b.phase1_runner",
+      "attribute": "parse_strict_slurm_restart_count"
     },
     {
       "module": "stage2_pkg.overlay_loader",
