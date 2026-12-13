@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import gc
-import os
 import pathlib
-import platform
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -25,7 +22,6 @@ from navprobe_stage3b.phase1_preflight import (
     certify_track3b2_job_anchors_once,
     load_and_verify_frozen_contract,
     sha256_file_bytes,
-    verify_child_worker_against_job_provenance,
 )
 from navprobe_stage3b.phase1_prior_cert import (
     PriorCertBridgeOptions,
@@ -35,9 +31,6 @@ from navprobe_stage3b.phase1_prior_cert import (
 from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
 from navprobe_stage3b.phase1_runner import (
     capture_gpu_telemetry_snapshot,
-    evaluate_phase1_vram_guard,
-    inventory_directory,
-    select_vram_profile_for_node,
     verify_frozen_input_bundle,
 )
 from navprobe_stage3b.phase1_schema import (
@@ -203,109 +196,28 @@ def run_track3b2_prewarm_subprocess_live(
     artifacts_root: pathlib.Path,
     out_path: pathlib.Path,
     require_slurm: bool = True,
-    hooks: Track2PrewarmHooks | None = None,
     subprocess_exec: SubprocessExecFn | None = None,
 ) -> Phase1CacheWarmupRecord:
-    """Live prewarm delegates to sequential fresh child processes per unit (v3-a5); hooks keeps unit-test DI."""
-    if hooks is None:
-        from navprobe_stage3b.phase1_prewarm_isolated import orchestrate_track3b2_prewarm_isolated
+    """Orchestrate Track 3B-2 prewarm via sequential fresh child processes per frozen unit (v3-a5)."""
+    from navprobe_stage3b.phase1_prewarm_isolated import orchestrate_track3b2_prewarm_isolated
 
-        wrec, _manifest = orchestrate_track3b2_prewarm_isolated(
-            contract_path=contract_path,
-            expected_contract_sha256=expected_contract_sha256,
-            job_id_logical=job_id_logical,
-            job_provenance_path=job_provenance_path,
-            expected_job_provenance_sha256=expected_job_provenance_sha256,
-            input_manifest_path=input_manifest_path,
-            expected_input_manifest_sha256=expected_input_manifest_sha256,
-            local_scenes_dir=local_scenes_dir,
-            overlay_so_path=overlay_so_path,
-            stage3a_t350_ckpt_path=stage3a_t350_ckpt_path,
-            artifacts_root=artifacts_root,
-            out_path=out_path,
-            require_slurm=require_slurm,
-            subprocess_exec=subprocess_exec,
-        )
-        return wrec
-    hk = hooks
-    contract, _ = load_and_verify_frozen_contract(contract_path, expected_contract_sha256)
-    job = next(j for j in contract.track3b2_jobs if j.job_id_logical == job_id_logical)
-    gpu_uuid = hk.init_gpu_uuid()
-    job_prov = verify_child_worker_against_job_provenance(
-        job_provenance_path=job_provenance_path, expected_job_provenance_sha256=expected_job_provenance_sha256,
-        requested_gpu_model=job.gpu_model, contract_path=contract_path, expected_contract_sha256=expected_contract_sha256,
-        input_manifest_path=input_manifest_path, expected_input_manifest_sha256=expected_input_manifest_sha256,
-        local_scenes_dir=local_scenes_dir, overlay_so_path=overlay_so_path,
-        env=os.environ, detected_gpu_uuid=gpu_uuid, require_slurm=require_slurm,
+    wrec, _manifest = orchestrate_track3b2_prewarm_isolated(
+        contract_path=contract_path,
+        expected_contract_sha256=expected_contract_sha256,
+        job_id_logical=job_id_logical,
+        job_provenance_path=job_provenance_path,
+        expected_job_provenance_sha256=expected_job_provenance_sha256,
+        input_manifest_path=input_manifest_path,
+        expected_input_manifest_sha256=expected_input_manifest_sha256,
+        local_scenes_dir=local_scenes_dir,
+        overlay_so_path=overlay_so_path,
+        stage3a_t350_ckpt_path=stage3a_t350_ckpt_path,
+        artifacts_root=artifacts_root,
+        out_path=out_path,
+        require_slurm=require_slurm,
+        subprocess_exec=subprocess_exec,
     )
-    input_manifest, _ = load_verified_input_manifest(input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root)
-    win: WindowId = "t350_400_shared" if job.scene == "sharpa_wave" else "s0_50"
-
-    t0 = time.perf_counter()
-    completed_units = 0
-    max_pool_mib = 0.0
-    last_pool_src = "prelaunch_zero"
-    failure_reason = ""
-    vram_profile = None
-
-    for nw in job.nworlds:
-        ent = resolve_approved_input_entry(
-            input_manifest, scene=job.scene, window=win, nworld=nw,
-            steps=PHASE1_TIMING_STEPS, logical_env_ids=tuple(range(nw)),
-        )
-        in_path = (artifacts_root / ent.rel_path).resolve()
-        for tv in ("NONE_W", "ALL_W", "ALL_U", "ALL_PR"):
-            tv_lit: TimingVariantId = tv
-            pre_tel = hk.query_telemetry(gpu_uuid)
-            if not pre_tel.telemetry_ok or pre_tel.mem_total_mib is None or pre_tel.mem_free_mib is None:
-                failure_reason = f"prewarm_pre_telemetry_failed:n{nw}_{tv_lit}:{pre_tel.error}"
-                break
-            if vram_profile is None:
-                vram_profile = select_vram_profile_for_node(job.gpu_model, pre_tel.mem_total_mib, contract.vram_guard_profiles)
-            pre_pool_mib, pre_pool_src = hk.query_pool_highwater()
-            pre_v = evaluate_phase1_vram_guard(
-                profile=vram_profile, phase="prelaunch", free_mib=pre_tel.mem_free_mib,
-                pool_highwater_mib=pre_pool_mib, pool_highwater_source=pre_pool_src,
-            )
-            if not pre_v.passed:
-                last_pool_src = pre_v.pool_highwater_source
-                failure_reason = f"prewarm_pre_guard_failed:n{nw}_{tv_lit}:{';'.join(pre_v.reasons)}"
-                break
-
-            hk.run_prewarm_unit(job.scene, nw, tv_lit, in_path, ent.sha256)
-            completed_units += 1
-
-            post_tel = hk.query_telemetry(gpu_uuid)
-            post_pool_mib, post_pool_src = hk.query_pool_highwater()
-            max_pool_mib = max(max_pool_mib, post_pool_mib)
-            last_pool_src = post_pool_src
-            post_v = evaluate_phase1_vram_guard(
-                profile=vram_profile, phase="post_cell",
-                free_mib=(post_tel.mem_free_mib if post_tel.mem_free_mib is not None else -1.0),
-                pool_highwater_mib=post_pool_mib, pool_highwater_source=post_pool_src,
-            )
-            if not post_tel.telemetry_ok or post_tel.mem_free_mib is None or not post_v.passed:
-                failure_reason = f"prewarm_post_guard_failed:n{nw}_{tv_lit}:{';'.join(post_v.reasons)}"
-                break
-        if failure_reason:
-            break
-
-    elapsed = time.perf_counter() - t0
-    xdg_files, _ = inventory_directory(pathlib.Path(job_prov.xdg_cache_home))
-    cuda_files, cuda_bytes = inventory_directory(pathlib.Path(job_prov.cuda_cache_path))
-    rec = Phase1CacheWarmupRecord(
-        slurm_job_id=job_prov.slurm.slurm_job_id, hostname=platform.node(), gpu_model=job.gpu_model,
-        gpu_uuid=gpu_uuid, xdg_cache_home=job_prov.xdg_cache_home, cuda_cache_path=job_prov.cuda_cache_path,
-        xdg_cache_init_entries=job_prov.xdg_cache_init_entries, cuda_cache_init_entries=job_prov.cuda_cache_init_entries,
-        warmup_elapsed_s=round(elapsed, 4), covered_specs=job.prewarm_specs,
-        completed_unit_count=completed_units, post_warmup_xdg_files=xdg_files,
-        post_warmup_cuda_cache_files=cuda_files, post_warmup_cuda_cache_bytes=cuda_bytes,
-        max_wp_pool_highwater_mib=max_pool_mib, wp_pool_highwater_source=last_pool_src,
-        passed=(failure_reason == ""), failure_reason=failure_reason,
-    )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rec.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    return rec
+    return wrec
 
 
 def _default_subprocess_exec(cmd: list[str]) -> int:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Literal
 
 from pydantic import Field
@@ -9,10 +10,13 @@ from pydantic import Field
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel
 from navprobe_stage3b.phase1_schema import (
     Phase1GpuTelemetrySnapshot,
+    Phase1NodeRunProvenance,
     SceneId,
     StrictPhase1Model,
     TimingVariantId,
 )
+
+_VARIANTS_ORDER: tuple[TimingVariantId, ...] = ("NONE_W", "ALL_W", "ALL_U", "ALL_PR")
 
 PROCESS_LIFETIME_NOTE = (
     "v3-a5 isolated prewarm: each frozen (nworld, timing_variant) warmup unit runs sequentially "
@@ -108,3 +112,81 @@ class Phase1CacheWarmupIsolationManifest(StrictPhase1Model):
     passed: bool
     failure_reason: str
     units: tuple[Phase1CacheWarmupManifestEntry, ...]
+
+
+def build_frozen_prewarm_unit_sequence(
+    scene: SceneId,
+    nworlds: tuple[int, ...],
+    expected_prewarm_specs: tuple[str, ...],
+) -> tuple[tuple[int, int, TimingVariantId, str], ...]:
+    """Return exact frozen (unit_index, nworld, variant, unit_spec_id) order matching job.prewarm_specs."""
+    seq: list[tuple[int, int, TimingVariantId, str]] = []
+    idx = 0
+    for nw in nworlds:
+        for tv in _VARIANTS_ORDER:
+            seq.append((idx, nw, tv, f"{scene}__n{nw}__{tv}"))
+            idx += 1
+    got_specs = tuple(item[3] for item in seq)
+    if got_specs != expected_prewarm_specs:
+        raise RuntimeError(f"Frozen prewarm unit order mismatch: {got_specs} != {expected_prewarm_specs}")
+    return tuple(seq)
+
+
+def validate_child_unit_provenance(
+    *,
+    receipt: Phase1CacheWarmupUnitReceipt,
+    unit_index: int,
+    unit_spec_id: str,
+    job_id_logical: str,
+    scene: SceneId,
+    nworld: int,
+    timing_variant: TimingVariantId,
+    job_prov: Phase1NodeRunProvenance,
+    contract_sha: str,
+    expected_job_provenance_sha256: str,
+    expected_input_manifest_sha256: str,
+    expected_input_bundle_sha256: str,
+    parent_pid: int,
+    seen_process_uuids: set[str],
+) -> str | None:
+    """Strictly verify identity, provenance, cache, and distinct-child invariants on one child receipt."""
+    if receipt.unit_index != unit_index or receipt.unit_spec_id != unit_spec_id:
+        return f"child_unit_identity_mismatch:{unit_spec_id}"
+    if receipt.job_id_logical != job_id_logical or receipt.scene != scene or receipt.nworld != nworld:
+        return f"child_job_scene_nworld_mismatch:{unit_spec_id}"
+    if receipt.timing_variant != timing_variant:
+        return f"child_variant_mismatch:{unit_spec_id}"
+    if receipt.slurm_job_id != job_prov.slurm.slurm_job_id or receipt.gpu_model != job_prov.gpu_model:
+        return f"child_slurm_or_model_mismatch:{unit_spec_id}"
+    if receipt.gpu_uuid != job_prov.detected_gpu_uuid:
+        return f"child_gpu_uuid_mismatch:{unit_spec_id}"
+    if (
+        receipt.contract_sha256 != contract_sha
+        or receipt.job_provenance_sha256 != expected_job_provenance_sha256
+        or receipt.input_manifest_sha256 != expected_input_manifest_sha256
+        or receipt.input_bundle_sha256 != expected_input_bundle_sha256
+        or receipt.image_sha256 != job_prov.slurm.container_image_sha256
+        or receipt.overlay_so_sha256 != job_prov.overlay_so_sha256
+    ):
+        return f"child_provenance_hash_mismatch:{unit_spec_id}"
+    if (
+        os.path.realpath(receipt.xdg_cache_home) != os.path.realpath(job_prov.xdg_cache_home)
+        or os.path.realpath(receipt.cuda_cache_path) != os.path.realpath(job_prov.cuda_cache_path)
+    ):
+        return f"child_cache_dir_mismatch:{unit_spec_id}"
+    if receipt.child_pid == parent_pid:
+        return f"child_pid_equals_parent_pid:{unit_spec_id}"
+    if receipt.child_process_uuid in seen_process_uuids:
+        return f"child_process_uuid_reused:{unit_spec_id}"
+    return None
+
+
+def validate_child_unit_outcome(receipt: Phase1CacheWarmupUnitReceipt, unit_spec_id: str) -> str | None:
+    """Strictly verify guard, execution, and post-unit telemetry completeness on a provenance-verified receipt."""
+    if not receipt.passed:
+        return receipt.failure_reason or f"child_unit_failed:{unit_spec_id}"
+    if not (receipt.pre_guard_passed and receipt.unit_executed and receipt.post_guard_passed):
+        return f"child_incomplete_guards_or_exec:{unit_spec_id}"
+    if receipt.post_pool_highwater_mib is None or receipt.post_telemetry is None or not receipt.post_telemetry.telemetry_ok:
+        return f"child_missing_post_telemetry_or_pool:{unit_spec_id}"
+    return None
