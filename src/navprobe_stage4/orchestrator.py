@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Callable
 from typing import Literal
 
+from navprobe_stage4.cache_audit import persist_cache_snapshot
 from navprobe_stage4.compare import (
     compare_contact_multisets_csr,
     compare_traces_raw_u32,
@@ -196,6 +197,35 @@ def run_cell_with_guards(
         timeout_reason = "cell_watchdog"
     effective_deadline = t0 + effective_timeout_s
 
+    def _emit_timeout(rc_val: int) -> tuple[int, Stage4TimeoutReceipt, None]:
+        rec = Stage4TimeoutReceipt(
+            cell_id=cell.cell_id, execution_order=cell.execution_order, host=cell.host, stack_id=cell.stack_id,
+            watchdog_timeout_s=cell.watchdog_timeout_s, effective_timeout_s=effective_timeout_s,
+            timeout_reason=timeout_reason, elapsed_wall_s=time.monotonic() - t0,
+            terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            exit_code=rc_val, stdout_log_rel=f"logs/{stdout_p.name}", stderr_log_rel=f"logs/{stderr_p.name}",
+        )
+        (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(rec.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        return rc_val, rec, None
+
+    def _emit_vram_stop(
+        rc_val: int,
+        reason: Literal["vram_cap_exceeded", "telemetry_unhealthy", "telemetry_exception"],
+        used_mib: float | None,
+        free_mib: float | None,
+        err: str,
+    ) -> tuple[int, None, Stage4VramStopReceipt]:
+        vrec = Stage4VramStopReceipt(
+            cell_id=cell.cell_id, execution_order=cell.execution_order, host=cell.host, stack_id=cell.stack_id,
+            stop_reason=reason, max_total_device_used_mib=limits.max_total_device_used_mib,
+            observed_mem_used_mib=used_mib, observed_mem_free_mib=free_mib, telemetry_error=err,
+            elapsed_wall_s=time.monotonic() - t0,
+            terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            exit_code=rc_val, stdout_log_rel=f"logs/{stdout_p.name}", stderr_log_rel=f"logs/{stderr_p.name}",
+        )
+        (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(vrec.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        return rc_val, None, vrec
+
     with stdout_p.open("w", encoding="utf-8") as fout, stderr_p.open("w", encoding="utf-8") as ferr:
         proc = subprocess.Popen(cmd, env=env, stdout=fout, stderr=ferr, start_new_session=True)
         try:
@@ -203,129 +233,27 @@ def run_cell_with_guards(
                 rc_opt = proc.poll()
                 if rc_opt is not None:
                     return rc_opt, None, None
+                if time.monotonic() >= effective_deadline:
+                    return _emit_timeout(_terminate_process_group(proc))
 
-                now = time.monotonic()
-                if now >= effective_deadline:
-                    rc = _terminate_process_group(proc)
-                    receipt = Stage4TimeoutReceipt(
-                        cell_id=cell.cell_id,
-                        execution_order=cell.execution_order,
-                        host=cell.host,
-                        stack_id=cell.stack_id,
-                        watchdog_timeout_s=cell.watchdog_timeout_s,
-                        effective_timeout_s=effective_timeout_s,
-                        timeout_reason=timeout_reason,
-                        elapsed_wall_s=time.monotonic() - t0,
-                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                        exit_code=rc,
-                        stdout_log_rel=f"logs/{stdout_p.name}",
-                        stderr_log_rel=f"logs/{stderr_p.name}",
-                    )
-                    (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(
-                        receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-                    )
-                    return rc, receipt, None
-
-                # Bounded in-flight total-device VRAM monitor: fails closed on exception, unhealthy telemetry, slow overrun, or cap breach!
                 tel_timeout = min(5.0, max(0.2, effective_deadline - time.monotonic()))
                 try:
-                    if telemetry_fn is not None:
-                        tel = telemetry_fn(limits.gpu_uuid, tel_timeout)
-                    else:
-                        tel = capture_gpu_telemetry(limits.gpu_uuid, timeout_s=tel_timeout)
+                    tel = telemetry_fn(limits.gpu_uuid, tel_timeout) if telemetry_fn is not None else capture_gpu_telemetry(limits.gpu_uuid, timeout_s=tel_timeout)
                 except Exception as exc:
-                    rc = _terminate_process_group(proc)
-                    v_receipt = Stage4VramStopReceipt(
-                        cell_id=cell.cell_id,
-                        execution_order=cell.execution_order,
-                        host=cell.host,
-                        stack_id=cell.stack_id,
-                        stop_reason="telemetry_exception",
-                        max_total_device_used_mib=limits.max_total_device_used_mib,
-                        observed_mem_used_mib=None,
-                        observed_mem_free_mib=None,
-                        telemetry_error=f"{type(exc).__name__}:{exc}",
-                        elapsed_wall_s=time.monotonic() - t0,
-                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                        exit_code=rc,
-                        stdout_log_rel=f"logs/{stdout_p.name}",
-                        stderr_log_rel=f"logs/{stderr_p.name}",
-                    )
-                    (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
-                        v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-                    )
-                    return rc, None, v_receipt
+                    return _emit_vram_stop(_terminate_process_group(proc), "telemetry_exception", None, None, f"{type(exc).__name__}:{exc}")
 
-                # Re-check deadline right after synchronous telemetry in case slow telemetry crossed the deadline!
                 if time.monotonic() >= effective_deadline:
-                    rc = _terminate_process_group(proc)
-                    receipt = Stage4TimeoutReceipt(
-                        cell_id=cell.cell_id,
-                        execution_order=cell.execution_order,
-                        host=cell.host,
-                        stack_id=cell.stack_id,
-                        watchdog_timeout_s=cell.watchdog_timeout_s,
-                        effective_timeout_s=effective_timeout_s,
-                        timeout_reason=timeout_reason,
-                        elapsed_wall_s=time.monotonic() - t0,
-                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                        exit_code=rc,
-                        stdout_log_rel=f"logs/{stdout_p.name}",
-                        stderr_log_rel=f"logs/{stderr_p.name}",
-                    )
-                    (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(
-                        receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-                    )
-                    return rc, receipt, None
-
+                    return _emit_timeout(_terminate_process_group(proc))
                 if not tel.telemetry_ok or tel.mem_used_mib is None:
-                    rc = _terminate_process_group(proc)
-                    v_receipt = Stage4VramStopReceipt(
-                        cell_id=cell.cell_id,
-                        execution_order=cell.execution_order,
-                        host=cell.host,
-                        stack_id=cell.stack_id,
-                        stop_reason="telemetry_unhealthy",
-                        max_total_device_used_mib=limits.max_total_device_used_mib,
-                        observed_mem_used_mib=tel.mem_used_mib,
-                        observed_mem_free_mib=tel.mem_free_mib,
-                        telemetry_error=tel.error or "unhealthy_telemetry_or_missing_vram",
-                        elapsed_wall_s=time.monotonic() - t0,
-                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                        exit_code=rc,
-                        stdout_log_rel=f"logs/{stdout_p.name}",
-                        stderr_log_rel=f"logs/{stderr_p.name}",
+                    return _emit_vram_stop(
+                        _terminate_process_group(proc), "telemetry_unhealthy",
+                        tel.mem_used_mib, tel.mem_free_mib, tel.error or "unhealthy_telemetry_or_missing_vram",
                     )
-                    (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
-                        v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-                    )
-                    return rc, None, v_receipt
-
                 if tel.mem_used_mib > limits.max_total_device_used_mib:
-                    rc = _terminate_process_group(proc)
-                    v_receipt = Stage4VramStopReceipt(
-                        cell_id=cell.cell_id,
-                        execution_order=cell.execution_order,
-                        host=cell.host,
-                        stack_id=cell.stack_id,
-                        stop_reason="vram_cap_exceeded",
-                        max_total_device_used_mib=limits.max_total_device_used_mib,
-                        observed_mem_used_mib=tel.mem_used_mib,
-                        observed_mem_free_mib=tel.mem_free_mib,
-                        telemetry_error="",
-                        elapsed_wall_s=time.monotonic() - t0,
-                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                        exit_code=rc,
-                        stdout_log_rel=f"logs/{stdout_p.name}",
-                        stderr_log_rel=f"logs/{stderr_p.name}",
+                    return _emit_vram_stop(
+                        _terminate_process_group(proc), "vram_cap_exceeded", tel.mem_used_mib, tel.mem_free_mib, "",
                     )
-                    (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
-                        v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-                    )
-                    return rc, None, v_receipt
-
-                sleep_s = min(poll_interval_s, max(0.01, effective_deadline - time.monotonic()))
-                time.sleep(sleep_s)
+                time.sleep(min(poll_interval_s, max(0.01, effective_deadline - time.monotonic())))
         finally:
             if proc.poll() is None:
                 _terminate_process_group(proc)
@@ -501,18 +429,28 @@ def run_host_matrix(
             )
             completed_records[cell.cell_id] = rec
             loaded_traces[cell.cell_id] = loaded
-            if rec.cache_run_id != cache_run_id or (rec.xdg_cache_pre_sha256, rec.cuda_cache_pre_sha256) != (pre_x_sha, pre_c_sha):
+            if rec.cache_run_id != cache_run_id or (
+                rec.xdg_cache_init_entries, rec.xdg_cache_pre_sha256, rec.cuda_cache_init_entries, rec.cuda_cache_pre_sha256
+            ) != (pre_x_n, pre_x_sha, pre_c_n, pre_c_sha):
                 raise RuntimeError(f"Worker pre-cache state disagreed with orchestrator snapshot on {cell.cell_id}")
-            post_x_n, post_x_sha = snapshot_cache_dir_leaves(c_base / "xdg")
-            post_c_n, post_c_sha = snapshot_cache_dir_leaves(c_base / "cuda")
-            cohort_post_exit_sha[cell.cache_cohort_id] = (post_x_sha, post_c_sha)
+            post_x_rec = persist_cache_snapshot(
+                cache_dir=c_base / "xdg", out_dir=out_dir,
+                manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_xdg_leaves.tsv",
+            )
+            post_c_rec = persist_cache_snapshot(
+                cache_dir=c_base / "cuda", out_dir=out_dir,
+                manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_cuda_leaves.tsv",
+            )
+            cohort_post_exit_sha[cell.cache_cohort_id] = (post_x_rec.tree_sha256, post_c_rec.tree_sha256)
             cache_chain_rows.append({
                 "execution_order": cell.execution_order, "cell_id": cell.cell_id, "cache_run_id": cache_run_id,
                 "cache_cohort_id": cell.cache_cohort_id, "cache_role": cell.cache_role,
-                "pre_xdg_entries": pre_x_n, "pre_xdg_sha256": pre_x_sha,
-                "pre_cuda_entries": pre_c_n, "pre_cuda_sha256": pre_c_sha,
-                "post_exit_xdg_entries": post_x_n, "post_exit_xdg_sha256": post_x_sha,
-                "post_exit_cuda_entries": post_c_n, "post_exit_cuda_sha256": post_c_sha,
+                "pre_xdg_entries": pre_x_n, "pre_xdg_sha256": pre_x_sha, "pre_xdg_manifest_rel": rec.xdg_cache_pre_manifest_rel,
+                "pre_cuda_entries": pre_c_n, "pre_cuda_sha256": pre_c_sha, "pre_cuda_manifest_rel": rec.cuda_cache_pre_manifest_rel,
+                "post_exit_xdg_entries": post_x_rec.entries, "post_exit_xdg_sha256": post_x_rec.tree_sha256,
+                "post_exit_xdg_manifest_rel": post_x_rec.manifest_rel,
+                "post_exit_cuda_entries": post_c_rec.entries, "post_exit_cuda_sha256": post_c_rec.tree_sha256,
+                "post_exit_cuda_manifest_rel": post_c_rec.manifest_rel,
             })
             (out_dir / f"host_cache_chain_{host}.json").write_text(json.dumps(cache_chain_rows, indent=2) + "\n", encoding="utf-8")
 

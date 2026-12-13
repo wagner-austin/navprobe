@@ -410,10 +410,14 @@ class Stage4CellRecord(StrictStage4Model):
     cuda_cache_init_entries: int = Field(ge=0)
     xdg_cache_pre_sha256: str = Field(min_length=64, max_length=64)
     cuda_cache_pre_sha256: str = Field(min_length=64, max_length=64)
+    xdg_cache_pre_manifest_rel: str = Field(min_length=1)
+    cuda_cache_pre_manifest_rel: str = Field(min_length=1)
     xdg_cache_post_entries: int = Field(ge=0)
     cuda_cache_post_entries: int = Field(ge=0)
     xdg_cache_post_sha256: str = Field(min_length=64, max_length=64)
     cuda_cache_post_sha256: str = Field(min_length=64, max_length=64)
+    xdg_cache_post_manifest_rel: str = Field(min_length=1)
+    cuda_cache_post_manifest_rel: str = Field(min_length=1)
     trace_npz_rel: str
     trace_npz_sha256: str
     t0_state_npz_rel: str

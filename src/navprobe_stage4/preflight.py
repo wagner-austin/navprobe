@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from navprobe_stage4.cache_audit import verify_persisted_cache_manifest
 from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
 from navprobe_stage4.schema import (
     CONTINUATION_ELEVEN_FIELDS,
@@ -432,6 +433,14 @@ def verify_live_cell_record_and_artifacts(
         or record.cuda_cache_pre_sha256 != EMPTY_CACHE_TREE_SHA256
     ):
         raise ValueError(f"cohort_first_empty cell {cell.cell_id} did not start with empty XDG/CUDA caches")
+    # Verify all 4 worker-persisted canonical cache leaf manifests AND referenced content-addressed blobs on disk!
+    for m_rel, exp_n, exp_sha in (
+        (record.xdg_cache_pre_manifest_rel, record.xdg_cache_init_entries, record.xdg_cache_pre_sha256),
+        (record.cuda_cache_pre_manifest_rel, record.cuda_cache_init_entries, record.cuda_cache_pre_sha256),
+        (record.xdg_cache_post_manifest_rel, record.xdg_cache_post_entries, record.xdg_cache_post_sha256),
+        (record.cuda_cache_post_manifest_rel, record.cuda_cache_post_entries, record.cuda_cache_post_sha256),
+    ):
+        verify_persisted_cache_manifest(out_dir=cell_dir, manifest_rel=m_rel, expected_entries=exp_n, expected_sha256=exp_sha)
 
     # Verify sealed preflight receipt against authoritative contract/source/ExpectedStackPins!
     pre_p = cell_dir / record.preflight_receipt_rel

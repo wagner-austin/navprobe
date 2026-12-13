@@ -17,12 +17,12 @@ import uuid
 
 import numpy as np
 
+from navprobe_stage4.cache_audit import persist_cache_snapshot
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
     limits_for_host,
-    snapshot_cache_dir_leaves,
     verify_isolated_cell_caches,
 )
 from navprobe_stage4.overlay import OverlayPRSession, PureWheelObserver, WarpArrayLike
@@ -101,8 +101,7 @@ def _restore_eleven_fields(d: object, state: dict[str, Float32Array]) -> None:
 
     for fname in CONTINUATION_ELEVEN_FIELDS:
         dst = getattr(d, fname)
-        dst_dtype = getattr(dst, "dtype", wp.float32)
-        dst.assign(wp.array(state[fname], dtype=dst_dtype))
+        dst.assign(wp.array(state[fname], dtype=getattr(dst, "dtype", wp.float32)))
     getattr(d, "overflow").zero_()
 
 
@@ -122,30 +121,17 @@ def _extract_effective_model_options(
     opt = getattr(mjm, "opt")
     grav = [float(x) for x in np.asarray(getattr(opt, "gravity"), dtype=np.float64).tolist()]
     info: dict[str, str | int | float | bool] = {
-        "timestep": float(getattr(opt, "timestep")),
-        "gravity_x": grav[0],
-        "gravity_y": grav[1],
-        "gravity_z": grav[2],
-        "iterations": int(getattr(opt, "iterations")),
-        "ls_iterations": int(getattr(opt, "ls_iterations")),
-        "tolerance": float(getattr(opt, "tolerance")),
-        "ls_tolerance": float(getattr(opt, "ls_tolerance")),
-        "cone": int(getattr(opt, "cone")),
-        "solver": int(getattr(opt, "solver")),
-        "integrator": int(getattr(opt, "integrator")),
-        "jacobian": int(getattr(opt, "jacobian")),
-        "nq": int(getattr(mjm, "nq")),
-        "nv": int(getattr(mjm, "nv")),
-        "nu": int(getattr(mjm, "nu")),
-        "nbody": int(getattr(mjm, "nbody")),
-        "ngeom": int(getattr(mjm, "ngeom")),
-        "nsensordata": int(getattr(mjm, "nsensordata")),
-        "nconmax": int(nconmax),
-        "njmax": int(njmax),
+        "timestep": float(getattr(opt, "timestep")), "gravity_x": grav[0], "gravity_y": grav[1], "gravity_z": grav[2],
+        "iterations": int(getattr(opt, "iterations")), "ls_iterations": int(getattr(opt, "ls_iterations")),
+        "tolerance": float(getattr(opt, "tolerance")), "ls_tolerance": float(getattr(opt, "ls_tolerance")),
+        "cone": int(getattr(opt, "cone")), "solver": int(getattr(opt, "solver")),
+        "integrator": int(getattr(opt, "integrator")), "jacobian": int(getattr(opt, "jacobian")),
+        "nq": int(getattr(mjm, "nq")), "nv": int(getattr(mjm, "nv")), "nu": int(getattr(mjm, "nu")),
+        "nbody": int(getattr(mjm, "nbody")), "ngeom": int(getattr(mjm, "ngeom")),
+        "nsensordata": int(getattr(mjm, "nsensordata")), "nconmax": int(nconmax), "njmax": int(njmax),
         "deterministic_mode": det_mode_str,
     }
-    raw = json.dumps(info, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return info, hashlib.sha256(raw).hexdigest()
+    return info, hashlib.sha256(json.dumps(info, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def run_single_cell_live(
@@ -200,6 +186,16 @@ def run_single_cell_live(
             expected_cohort_id=cell.cache_cohort_id,
             cache_role=cell.cache_role,
         )
+        xdg_pre_rec = persist_cache_snapshot(
+            cache_dir=xdg_p, out_dir=out_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_xdg_leaves.tsv"
+        )
+        cuda_pre_rec = persist_cache_snapshot(
+            cache_dir=cuda_p, out_dir=out_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_cuda_leaves.tsv"
+        )
+        if (xdg_pre_rec.entries, xdg_pre_rec.tree_sha256) != (xdg_init, xdg_pre_sha) or (
+            cuda_pre_rec.entries, cuda_pre_rec.tree_sha256
+        ) != (cuda_init, cuda_pre_sha):
+            raise RuntimeError(f"Pre-init cache mutated during snapshot on {cell.cell_id}")
 
         # 2. Verify 194-file scene closure and frozen input bundle
         scenes_root = assets_root / "scenes_root"
@@ -510,8 +506,12 @@ def run_single_cell_live(
         if not vram_post.passed:
             fail_reasons.append(f"vram_post_failed:{vram_post.reasons}")
 
-        xdg_post_n, xdg_post_sha = snapshot_cache_dir_leaves(xdg_p)
-        cuda_post_n, cuda_post_sha = snapshot_cache_dir_leaves(cuda_p)
+        xdg_post_rec = persist_cache_snapshot(
+            cache_dir=xdg_p, out_dir=out_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_xdg_leaves.tsv"
+        )
+        cuda_post_rec = persist_cache_snapshot(
+            cache_dir=cuda_p, out_dir=out_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_cuda_leaves.tsv"
+        )
         end_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
         record = Stage4CellRecord(
             cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
@@ -527,8 +527,10 @@ def run_single_cell_live(
             xdg_cache_home=str(xdg_p), cuda_cache_path=str(cuda_p),
             xdg_cache_init_entries=xdg_init, cuda_cache_init_entries=cuda_init,
             xdg_cache_pre_sha256=xdg_pre_sha, cuda_cache_pre_sha256=cuda_pre_sha,
-            xdg_cache_post_entries=xdg_post_n, cuda_cache_post_entries=cuda_post_n,
-            xdg_cache_post_sha256=xdg_post_sha, cuda_cache_post_sha256=cuda_post_sha,
+            xdg_cache_pre_manifest_rel=xdg_pre_rec.manifest_rel, cuda_cache_pre_manifest_rel=cuda_pre_rec.manifest_rel,
+            xdg_cache_post_entries=xdg_post_rec.entries, cuda_cache_post_entries=cuda_post_rec.entries,
+            xdg_cache_post_sha256=xdg_post_rec.tree_sha256, cuda_cache_post_sha256=cuda_post_rec.tree_sha256,
+            xdg_cache_post_manifest_rel=xdg_post_rec.manifest_rel, cuda_cache_post_manifest_rel=cuda_post_rec.manifest_rel,
             trace_npz_rel=trace_path.name, trace_npz_sha256=trace_sha,
             t0_state_npz_rel=t0_path.name, t0_state_npz_sha256=t0_sha,
             t0_pre_capture_eleven_field_sha256=t0_pre_sha, t0_post_restore_eleven_field_sha256=t0_post_sha,

@@ -6,6 +6,7 @@ import argparse
 import json
 import pathlib
 
+from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.guards import validate_schedule_and_edges
 from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
 from navprobe_stage4.preflight import (
@@ -75,33 +76,20 @@ def evaluate_full_matrix(
         records[c.cell_id] = rec
         loaded_live[c.cell_id] = loaded
 
-    # Enforce strict per-host run_id uniqueness (zero prior-run reuse) and orchestrator post-exit cache chain if present
+    # Enforce MANDATORY host preflight receipt + host cache chain + blob integrity + distinct cache_run_id per host!
+    hosts_present = sorted({c.host for c in cells})
     host_run_ids: dict[str, str] = {}
-    for c in cells:
-        rid = records[c.cell_id].cache_run_id
-        if c.host in host_run_ids and host_run_ids[c.host] != rid:
-            raise ValueError(f"Mixed cache_run_id on host {c.host}: {host_run_ids[c.host]} vs {rid} ({c.cell_id})")
-        host_run_ids[c.host] = rid
+    for host_name in hosts_present:
+        host_cells = [c for c in cells if c.host == host_name]
+        host_run_ids[host_name] = verify_host_cache_chain(
+            host_name=host_name,
+            host_cells=host_cells,
+            records=records,
+            host_dir=run_artifacts_dir / host_name,
+            expected_contract_sha256=expected_contract_sha256,
+        )
     if len(set(host_run_ids.values())) != len(host_run_ids):
         raise ValueError(f"Duplicate cache_run_id across hosts: {host_run_ids}")
-
-    for host_name in sorted(host_run_ids):
-        chain_p = run_artifacts_dir / host_name / f"host_cache_chain_{host_name}.json"
-        if chain_p.is_file():
-            rows = json.loads(chain_p.read_text(encoding="utf-8"))
-            host_cells = [c for c in cells if c.host == host_name]
-            if not isinstance(rows, list) or len(rows) != len(host_cells):
-                raise ValueError(f"host_cache_chain_{host_name}.json length mismatch")
-            prev_post: dict[str, tuple[str, str]] = {}
-            for c, row in zip(host_cells, rows, strict=True):
-                rec = records[c.cell_id]
-                if row["cell_id"] != c.cell_id or row["cache_cohort_id"] != c.cache_cohort_id or row["cache_run_id"] != rec.cache_run_id:
-                    raise ValueError(f"Cache chain identity mismatch on {c.cell_id}")
-                if (row["pre_xdg_sha256"], row["pre_cuda_sha256"]) != (rec.xdg_cache_pre_sha256, rec.cuda_cache_pre_sha256):
-                    raise ValueError(f"Cache chain pre-hash disagrees with worker record on {c.cell_id}")
-                if c.cache_role == "cohort_reuse" and prev_post.get(c.cache_cohort_id) != (row["pre_xdg_sha256"], row["pre_cuda_sha256"]):
-                    raise ValueError(f"Broken cohort cache chain before {c.cell_id}")
-                prev_post[c.cache_cohort_id] = (str(row["post_exit_xdg_sha256"]), str(row["post_exit_cuda_sha256"]))
 
     verdicts: list[Stage4EdgeVerdict] = []
     stratum_counts: dict[str, dict[str, int]] = {}
