@@ -51,6 +51,7 @@ def evaluate_stage5_archive(
     contract_path: pathlib.Path,
     out_dir: pathlib.Path,
     assets_root: pathlib.Path | None = None,
+    summary_out_path: pathlib.Path | None = None,
     verify_cache_chains: bool = True,
     verify_preflight_receipts: bool = True,
     check_gpu_runtime_pins: bool = True,
@@ -489,7 +490,9 @@ def evaluate_stage5_archive(
         overhead_all_pr_over_none_w_loop_train=s_pr.median_loop_train_wall_s / max(s_none.median_loop_train_wall_s, 1e-9),
         pairwise_comparisons=tuple(comparisons),
     )
-    (out_dir / "stage5_verdicts.json").write_text(summary.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    target_summary = summary_out_path if summary_out_path is not None else (out_dir / "stage5_verdicts.json")
+    target_summary.parent.mkdir(parents=True, exist_ok=True)
+    target_summary.write_text(summary.model_dump_json(indent=2) + "\n", encoding="utf-8")
     return summary
 
 
@@ -498,10 +501,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--contract", type=pathlib.Path, required=True)
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
     ap.add_argument("--assets-root", type=pathlib.Path, default=None)
+    ap.add_argument("--summary-out", type=pathlib.Path, default=None)
     args = ap.parse_args(argv)
 
     summary = evaluate_stage5_archive(
-        contract_path=args.contract, out_dir=args.out_dir, assets_root=args.assets_root
+        contract_path=args.contract,
+        out_dir=args.out_dir,
+        assets_root=args.assets_root,
+        summary_out_path=args.summary_out,
     )
     print(
         f"STAGE5_EVAL_V2 passed={summary.required_exactness_all_passed} "

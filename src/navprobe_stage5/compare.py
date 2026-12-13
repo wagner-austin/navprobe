@@ -32,8 +32,14 @@ def compare_array_sets(
     arrays_b: Mapping[str, NDArray[np.generic]],
     *,
     key_order: Sequence[str] | None = None,
+    allow_ragged_axis0_keys: frozenset[str] = frozenset(),
 ) -> ArraySetComparison:
-    """Compare two mappings of contiguous raw arrays bit-for-bit; same-NaN/Inf tensors NEVER pass exact_match."""
+    """Compare two mappings of contiguous raw arrays bit-for-bit; same-NaN/Inf tensors NEVER pass exact_match.
+
+    When allow_ragged_axis0_keys is non-empty (used exclusively for non-required diverged NONE_W CSR
+    contact buffers), an axis-0 length mismatch on a whitelisted key with identical dtype and trailing
+    dimensions is recorded as ragged_shape_mismatches and forces exact_match=False instead of raising.
+    """
     keys_a = set(arrays_a.keys())
     keys_b = set(arrays_b.keys())
     if keys_a != keys_b:
@@ -53,6 +59,7 @@ def compare_array_sets(
     sum_sq_diff_f64 = 0.0
     max_ulp = 0
     first_div: FirstArrayDivergence | None = None
+    ragged_mismatches: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {}
 
     for key in ordered_keys:
         a = np.ascontiguousarray(arrays_a[key])
@@ -60,6 +67,20 @@ def compare_array_sets(
         if a.dtype != b.dtype:
             raise ValueError(f"Dtype mismatch for {key}: {a.dtype} != {b.dtype}")
         if a.shape != b.shape:
+            if (
+                key in allow_ragged_axis0_keys
+                and a.ndim >= 1
+                and a.ndim == b.ndim
+                and a.shape[1:] == b.shape[1:]
+            ):
+                if np.issubdtype(a.dtype, np.floating):
+                    nonfin_a_total += int(np.count_nonzero(~np.isfinite(a)))
+                    nonfin_b_total += int(np.count_nonzero(~np.isfinite(b)))
+                ragged_mismatches[key] = (
+                    tuple(int(d) for d in a.shape),
+                    tuple(int(d) for d in b.shape),
+                )
+                continue
             raise ValueError(f"Shape mismatch for {key}: {a.shape} != {b.shape}")
 
         total_words += int(a.size)
@@ -161,8 +182,13 @@ def compare_array_sets(
                     )
 
     return ArraySetComparison(
-        exact_match=(unequal_words == 0 and nonfin_a_total == 0 and nonfin_b_total == 0),
-        compared_arrays=len(ordered_keys),
+        exact_match=(
+            unequal_words == 0
+            and nonfin_a_total == 0
+            and nonfin_b_total == 0
+            and not ragged_mismatches
+        ),
+        compared_arrays=len(ordered_keys) - len(ragged_mismatches),
         compared_words=total_words,
         unequal_words=unequal_words,
         signed_zero_diff_count=signed_zero_diffs,
@@ -172,6 +198,7 @@ def compare_array_sets(
         l2_diff_f64=math.sqrt(sum_sq_diff_f64),
         max_ulp_distance=max_ulp,
         first_divergence=first_div,
+        ragged_shape_mismatches=ragged_mismatches,
     )
 
 

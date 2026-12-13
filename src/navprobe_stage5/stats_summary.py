@@ -18,6 +18,9 @@ from navprobe_stage5.schema import (
 )
 
 
+_RAGGED_CSR_CONTACT_KEYS: frozenset[str] = frozenset({"contact_geom_flat", "contact_worldid_flat"})
+
+
 def find_eval_record(
     eval_records: dict[str, EvalRunRecord],
     source_run_id: str,
@@ -54,6 +57,11 @@ def compare_train_eval_pair(
     final_upd: int,
     expect_exact: bool,
 ) -> PairwiseRlComparison:
+    allow_ragged_csr = (
+        _RAGGED_CSR_CONTACT_KEYS
+        if (not expect_exact and category == "within_seed_repeat_NONE_W")
+        else frozenset()
+    )
     ckpt_cmps: dict[str, ArraySetComparison] = {}
     for u in checkpoint_updates:
         tag = f"u{u:02d}"
@@ -64,6 +72,7 @@ def compare_train_eval_pair(
     roll_cmp = compare_array_sets(
         load_npz_arrays(str(out_dir / rec_a.rollouts_npz_rel)),
         load_npz_arrays(str(out_dir / rec_b.rollouts_npz_rel)),
+        allow_ragged_axis0_keys=allow_ragged_csr,
     )
     eval_cmps: dict[str, ArraySetComparison] = {}
     for eu in eval_updates:
@@ -74,6 +83,7 @@ def compare_train_eval_pair(
         eval_cmps[f"u{eu:02d}"] = compare_array_sets(
             load_npz_arrays(str(out_dir / ea.eval_trace_npz_rel)),
             load_npz_arrays(str(out_dir / eb.eval_trace_npz_rel)),
+            allow_ragged_axis0_keys=allow_ragged_csr,
         )
     ea_final = find_eval_record(eval_records, rec_a.run_id, final_upd)
     eb_final = find_eval_record(eval_records, rec_b.run_id, final_upd)

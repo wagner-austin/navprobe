@@ -477,6 +477,9 @@ class ArraySetComparison(StrictModel):
     l2_diff_f64: float
     max_ulp_distance: int
     first_divergence: FirstArrayDivergence | None
+    ragged_shape_mismatches: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = Field(
+        default_factory=dict
+    )
 
 
 class OnlineStopVerdict(StrictModel):
