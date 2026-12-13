@@ -188,7 +188,8 @@ def test_07_schedule_invariant_enforces_r2_drift_after_interventions() -> None:
         scene_key="g1_n9_s0_100", scene="unitree_g1_with_hands", window="s0_100",
         nworld=9, steps=100, nconmax=128, njmax=512, variant="ALL_W", repeat="r0",
         witness_scope="floor_com_and_contact", input_bundle_rel="frozen_inputs/g1.npz",
-        input_bundle_sha256=sha, watchdog_timeout_s=300,
+        input_bundle_sha256=sha, watchdog_timeout_s=600,
+        cache_cohort_id="S0_BASE", cache_role="cohort_first_empty",
     )
     c_int = Stage4CellSpec(
         execution_order=1, execution_phase="phase1b_diphtheria_interventions",
@@ -196,7 +197,8 @@ def test_07_schedule_invariant_enforces_r2_drift_after_interventions() -> None:
         scene_key="g1_n9_s0_100", scene="unitree_g1_with_hands", window="s0_100",
         nworld=9, steps=100, nconmax=128, njmax=512, variant="ALL_W", repeat="r0",
         witness_scope="floor_com_and_contact", input_bundle_rel="frozen_inputs/g1.npz",
-        input_bundle_sha256=sha, watchdog_timeout_s=300,
+        input_bundle_sha256=sha, watchdog_timeout_s=600,
+        cache_cohort_id="S2_WARP119", cache_role="cohort_first_empty",
     )
     c_drift = Stage4CellSpec(
         execution_order=2, execution_phase="phase1c_diphtheria_post_intervention_drift_screen",
@@ -204,7 +206,8 @@ def test_07_schedule_invariant_enforces_r2_drift_after_interventions() -> None:
         scene_key="g1_n9_s0_100", scene="unitree_g1_with_hands", window="s0_100",
         nworld=9, steps=100, nconmax=128, njmax=512, variant="ALL_W", repeat="r2_drift",
         witness_scope="floor_com_and_contact", input_bundle_rel="frozen_inputs/g1.npz",
-        input_bundle_sha256=sha, watchdog_timeout_s=300,
+        input_bundle_sha256=sha, watchdog_timeout_s=600,
+        cache_cohort_id="S0_BASE_r2_drift", cache_role="cohort_first_empty",
     )
     e_drift = Stage4EdgeSpec(
         edge_id="baseline_drift__S0_BASE__g1_n9_s0_100__ALL_W__r0_vs_r2",
@@ -348,15 +351,27 @@ def test_11_dual_vram_guard_gpu_lock_and_cache_isolation(tmp_path: pathlib.Path)
             with exclusive_gpu_lock(tmp_path / "locks", dem_lim.gpu_uuid):
                 pass
 
-    # Isolated cache check requires empty dirs under scratch_root
-    xdg = tmp_path / "c" / "xdg"
-    cuda = tmp_path / "c" / "cuda"
+    # Isolated cache check requires run+host+cohort layout under scratch_root/caches and empty start on cohort_first_empty
+    xdg = tmp_path / "caches" / "run1" / "demure" / "OBS_DEMURE_S0" / "xdg"
+    cuda = tmp_path / "caches" / "run1" / "demure" / "OBS_DEMURE_S0" / "cuda"
     xdg.mkdir(parents=True)
     cuda.mkdir(parents=True)
-    verify_isolated_cell_caches({"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)}, scratch_root=tmp_path)
+    verify_isolated_cell_caches(
+        {"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)},
+        scratch_root=tmp_path, expected_host="demure", expected_cohort_id="OBS_DEMURE_S0", cache_role="cohort_first_empty",
+    )
     (xdg / "stale.bin").write_bytes(b"1")
     with pytest.raises(ValueError, match="must start empty"):
-        verify_isolated_cell_caches({"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)}, scratch_root=tmp_path)
+        verify_isolated_cell_caches(
+            {"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)},
+            scratch_root=tmp_path, expected_host="demure", expected_cohort_id="OBS_DEMURE_S0", cache_role="cohort_first_empty",
+        )
+    # cohort_reuse accepts populated cohort dir and returns leaf count + canonical SHA-256
+    _, _, xn, cn, xsha, _csha, rid = verify_isolated_cell_caches(
+        {"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)},
+        scratch_root=tmp_path, expected_host="demure", expected_cohort_id="OBS_DEMURE_S0", cache_role="cohort_reuse",
+    )
+    assert xn == 1 and cn == 0 and len(xsha) == 64 and rid == "run1"
 
 
 def test_12_zero_gpu_or_warp_modules_imported_during_cpu_tests() -> None:
@@ -399,21 +414,28 @@ def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
     assert "mujoco_warp" not in sys.modules
 
 
-def test_14_contract_v4_json_validates_strictly_if_present() -> None:
-    """Validate the generated Stage 4 Contract v4 JSON against all strict Pydantic cell/edge/DAG/stack-pin invariants."""
+def test_14_contract_v5_json_validates_strictly_if_present() -> None:
+    """Validate the generated Stage 4 Contract v5 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
     import json
 
     from navprobe_stage4.preflight import extract_expected_stack_pins
 
-    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v4.json")
+    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5.json")
     if not cpath.is_file():
-        pytest.skip("stage4_contract_v4.json not staged on this host")
+        pytest.skip("stage4_contract_v5.json not staged on this host")
     raw = json.loads(cpath.read_text(encoding="utf-8"))
     cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
     assert len(cells) == 112
     assert len(edges) == 119
     validate_schedule_and_edges(cells, edges)
+    cohorts = {c.cache_cohort_id for c in cells}
+    assert cohorts == {
+        "S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201", "S4_MJW401", "S0_BASE_r2_drift",
+        "OBS_DEMURE_S0", "OBS_LAVENDER_S0",
+    }
+    assert all(c.watchdog_timeout_s == 600 for c in cells if c.scene_key == "g1_n9_s0_100")
+    assert sum(1 for c in cells if c.cache_role == "cohort_first_empty") == 8
     for sid in ("S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201", "S4_MJW401", "OBS_DEMURE_S0", "OBS_LAVENDER_S0"):
         pins = extract_expected_stack_pins(raw, sid)
         assert pins.stack_id == sid
@@ -484,7 +506,8 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
         scene_key="g1_n9_s0_100", scene="unitree_g1_with_hands", window="s0_100",
         nworld=9, steps=100, nconmax=128, njmax=512, variant="ALL_W", repeat="r0",
         witness_scope="floor_com_and_contact", input_bundle_rel="frozen_inputs/g1.npz",
-        input_bundle_sha256=sha, watchdog_timeout_s=300,
+        input_bundle_sha256=sha, watchdog_timeout_s=600,
+        cache_cohort_id="OBS_DEMURE_S0", cache_role="cohort_first_empty",
     )
     limits = limits_for_host("demure")
     ok_tel = GpuTelemetrySnapshot(
@@ -499,6 +522,7 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
         harness_root=tmp_path, harness_manifest_path=tmp_path / "m.txt",
         expected_harness_manifest_sha256="c" * 64,
         scratch_root=tmp_path / "scratch1", assets_root=tmp_path, out_dir=out1,
+        cache_run_id="run_test16_a",
         host_deadline_monotonic=time.monotonic() + 0.4,
         poll_interval_s=0.05,
         telemetry_fn=lambda _u, _t: ok_tel,
@@ -518,6 +542,7 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
         harness_root=tmp_path, harness_manifest_path=tmp_path / "m.txt",
         expected_harness_manifest_sha256="c" * 64,
         scratch_root=tmp_path / "scratch2", assets_root=tmp_path, out_dir=out2,
+        cache_run_id="run_test16_b",
         host_deadline_monotonic=time.monotonic() + 30.0,
         poll_interval_s=0.05,
         telemetry_fn=lambda _u, _t: breach_tel,
@@ -637,7 +662,9 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
     from navprobe_stage4.eval_matrix import main as eval_main
     from navprobe_stage4.preflight import extract_expected_stack_pins, verify_live_cell_record_and_artifacts
     from navprobe_stage4.schema import (
+        EMPTY_CACHE_TREE_SHA256,
         PINNED_SCENE_CLOSURE_SHA256,
+        CacheRoleId,
         ExecutionPhaseId,
         GpuTelemetrySnapshot,
         PhysicalWitnessVerdict,
@@ -666,20 +693,23 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
         logical_env_ids=tuple(range(nworld)), bundle_sha256=bundle_sha,
     )
 
-    def _make_cell(order: int, phase: ExecutionPhaseId, cid: str, sid: StackId, rep: RepeatId) -> Stage4CellSpec:
+    def _make_cell(
+        order: int, phase: ExecutionPhaseId, cid: str, sid: StackId, rep: RepeatId, cohort: str, role: CacheRoleId
+    ) -> Stage4CellSpec:
         return Stage4CellSpec(
             execution_order=order, execution_phase=phase,
             cell_id=cid, stack_id=sid,
             host="diphtheria", scene_key="g1_n9_s0_100", scene="unitree_g1_with_hands", window="s0_100",
             nworld=nworld, steps=steps, nconmax=128, njmax=512, variant="ALL_W", repeat=rep,
             witness_scope="floor_com_and_contact", input_bundle_rel="frozen_inputs/g1.npz",
-            input_bundle_sha256=bundle_sha, watchdog_timeout_s=300,
+            input_bundle_sha256=bundle_sha, watchdog_timeout_s=600,
+            cache_cohort_id=cohort, cache_role=role,
         )
 
-    c0 = _make_cell(0, "phase1a_diphtheria_baseline", "S0_BASE__g1_n9_s0_100__ALL_W__r0", "S0_BASE", "r0")
-    c1 = _make_cell(1, "phase1a_diphtheria_baseline", "S0_BASE__g1_n9_s0_100__ALL_W__r1", "S0_BASE", "r1")
-    c2 = _make_cell(2, "phase1b_diphtheria_interventions", "S2_WARP119__g1_n9_s0_100__ALL_W__r0", "S2_WARP119", "r0")
-    c3 = _make_cell(3, "phase1c_diphtheria_post_intervention_drift_screen", "S0_BASE__g1_n9_s0_100__ALL_W__r2_drift", "S0_BASE", "r2_drift")
+    c0 = _make_cell(0, "phase1a_diphtheria_baseline", "S0_BASE__g1_n9_s0_100__ALL_W__r0", "S0_BASE", "r0", "S0_BASE", "cohort_first_empty")
+    c1 = _make_cell(1, "phase1a_diphtheria_baseline", "S0_BASE__g1_n9_s0_100__ALL_W__r1", "S0_BASE", "r1", "S0_BASE", "cohort_reuse")
+    c2 = _make_cell(2, "phase1b_diphtheria_interventions", "S2_WARP119__g1_n9_s0_100__ALL_W__r0", "S2_WARP119", "r0", "S2_WARP119", "cohort_first_empty")
+    c3 = _make_cell(3, "phase1c_diphtheria_post_intervention_drift_screen", "S0_BASE__g1_n9_s0_100__ALL_W__r2_drift", "S0_BASE", "r2_drift", "S0_BASE_r2_drift", "cohort_first_empty")
     edge_rep = Stage4EdgeSpec(
         edge_id="within_rep__S0_BASE__g1_n9_s0_100__ALL_W__r0_vs_r1",
         stratum="within_stack_repeatability", cell_a=c0.cell_id, cell_b=c1.cell_id,
@@ -780,7 +810,13 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             input_bundle_sha256=bundle_sha, scene_closure_sha256=PINNED_SCENE_CLOSURE_SHA256,
             contract_sha256=c_sha, harness_source_manifest_sha256=m_sha,
             preflight_receipt_rel=pre_p.name, preflight_receipt_sha256=hashlib.sha256(pre_p.read_bytes()).hexdigest(),
-            xdg_cache_home="/x", cuda_cache_path="/c", xdg_cache_init_entries=0, cuda_cache_init_entries=0,
+            cache_run_id="run_diphtheria_test19", cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
+            xdg_cache_home=f"/scratch/caches/run_diphtheria_test19/{cell.host}/{cell.cache_cohort_id}/xdg",
+            cuda_cache_path=f"/scratch/caches/run_diphtheria_test19/{cell.host}/{cell.cache_cohort_id}/cuda",
+            xdg_cache_init_entries=0, cuda_cache_init_entries=0,
+            xdg_cache_pre_sha256=EMPTY_CACHE_TREE_SHA256, cuda_cache_pre_sha256=EMPTY_CACHE_TREE_SHA256,
+            xdg_cache_post_entries=1, cuda_cache_post_entries=1,
+            xdg_cache_post_sha256="3" * 64, cuda_cache_post_sha256="4" * 64,
             trace_npz_rel=tr_p.name, trace_npz_sha256=hashlib.sha256(tr_p.read_bytes()).hexdigest(),
             t0_state_npz_rel=t0_p.name, t0_state_npz_sha256=hashlib.sha256(t0_p.read_bytes()).hexdigest(),
             t0_pre_capture_eleven_field_sha256=t0_sha11, t0_post_restore_eleven_field_sha256=t0_sha11,
