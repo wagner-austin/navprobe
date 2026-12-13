@@ -26,8 +26,8 @@ def evaluate_full_matrix(
 ) -> tuple[list[Stage4EdgeVerdict], dict[str, dict[str, int]]]:
     """Evaluate all 119 planned edges (live + archived A30 job 60524975) from frozen on-disk NPZs."""
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    cells = [Stage4CellSpec.model_validate(c) for c in raw["planned_cells"]]
-    edges = [Stage4EdgeSpec.model_validate(e) for e in raw["planned_edges"]]
+    cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
+    edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
     validate_schedule_and_edges(cells, edges)
     cell_by_id = {c.cell_id: c for c in cells}
 

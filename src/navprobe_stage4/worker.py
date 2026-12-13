@@ -546,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
     cell_raw = next((c for c in raw["planned_cells"] if c["cell_id"] == args.cell_id), None)
     if cell_raw is None:
         raise ValueError(f"Unknown cell_id {args.cell_id!r} in {args.contract}")
-    cell = Stage4CellSpec.model_validate(cell_raw)
+    cell = Stage4CellSpec.model_validate_json(json.dumps(cell_raw))
     stack_raw = next(s for s in raw["stacks"] if s["stack_id"] == cell.stack_id)
     overlay_rel = stack_raw.get("overlay_so_staged_rel")
     overlay_sha = stack_raw.get("overlay_so_sha256")

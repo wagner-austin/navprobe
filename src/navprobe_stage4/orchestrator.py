@@ -210,8 +210,8 @@ def run_host_matrix(
 ) -> int:
     """Execute all planned Stage 4 cells for host in strict execution_order with fail-closed gates."""
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    all_cells = [Stage4CellSpec.model_validate(c) for c in raw["planned_cells"]]
-    all_edges = [Stage4EdgeSpec.model_validate(e) for e in raw["planned_edges"]]
+    all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
+    all_edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
     validate_schedule_and_edges(all_cells, all_edges)
 
     host_cells = [c for c in all_cells if c.host == host]
