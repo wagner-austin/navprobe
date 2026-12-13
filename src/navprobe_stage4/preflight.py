@@ -8,6 +8,7 @@ import importlib.metadata
 import json
 import pathlib
 import platform
+import re
 import sys
 from dataclasses import dataclass
 
@@ -63,6 +64,11 @@ def verify_staged_harness_manifest(
     return manifest_sha
 
 
+def _normalize_dist_name(name: str) -> str:
+    """PEP 503 canonical distribution name normalization (hyphens/underscores/dots -> single hyphen, lowercase)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def compute_live_venv_tree_sha256() -> tuple[str, int, dict[str, str]]:
     """Recompute canonical installed_tree_sha256 over all non-pyc RECORD leaves in the active Python environment."""
     file_hashes: dict[str, str] = {}
@@ -71,7 +77,7 @@ def compute_live_venv_tree_sha256() -> tuple[str, int, dict[str, str]]:
         name = dist.metadata["Name"]
         if not name:
             continue
-        dists[name.lower()] = dist.version
+        dists[_normalize_dist_name(name)] = dist.version
         rec_text = dist.read_text("RECORD") or ""
         for line in rec_text.splitlines():
             if not line.strip():
@@ -134,7 +140,7 @@ def verify_expected_stack_preflight(
 
     # Recompute exact canonical installed_tree_sha256 over every RECORD leaf + distribution versions (zero GPU import!)
     live_tree_sha, dist_cnt, installed = compute_live_venv_tree_sha256()
-    expected_lower = {k.lower(): v for k, v in pins.expected_distributions.items()}
+    expected_lower = {_normalize_dist_name(k): v for k, v in pins.expected_distributions.items()}
     if installed != expected_lower:
         missing = sorted(set(expected_lower) - set(installed))
         extra = sorted(set(installed) - set(expected_lower))
