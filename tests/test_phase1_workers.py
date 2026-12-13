@@ -281,20 +281,65 @@ def test_v6_1_real_track2_worker_prelaunch_abort_unavailable_pool_and_overflow(
 def test_v6_1_real_prewarm_per_unit_guard_and_track1_prelaunch_abort(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """V6-1: Prewarm stops immediately on unit 1 unavailable pool (never touches units 2..7); Track 1 stops before sim."""
+    """V6-1: Isolated prewarm stops immediately on unit 1 unavailable pool (never touches units 2..7); Track 1 stops before sim."""
+    import json as _json
+    import os as _os
+    import subprocess as _subprocess
+    import sys as _sys
+
     ctx = _setup_job_env(tmp_path, monkeypatch)
-    units_called: list[tuple[int, TimingVariantId]] = []
+    log_p = tmp_path / "units_called.log"
+    helper_p = tmp_path / "unit_pool_fail_child.py"
+    helper_p.write_text(
+        """
+import json, pathlib, sys
+from navprobe_stage3b.phase1_exec_track2_job import Track2PrewarmHooks
+from navprobe_stage3b.phase1_prewarm_isolated import _build_unit_parser, _parse_variant, run_track3b2_prewarm_unit_live
+from test_phase1_runtime import make_healthy_telemetry
 
-    def _run_u(_sc: SceneId, nw: int, tv: TimingVariantId, _ip: pathlib.Path, _sha: str) -> None:
-        units_called.append((nw, tv))
+log_p = pathlib.Path(sys.argv[1])
+args = _build_unit_parser().parse_args(sys.argv[2:])
+idx = int(args.unit_index)
 
-    pool_calls = 0
+def _run_u(_sc, nw, tv, _ip, _sha):
+    with log_p.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps([nw, tv]) + "\\n")
 
-    def _pool_fail_second() -> tuple[float, str]:
-        nonlocal pool_calls
-        pool_calls += 1
-        # Calls 1..2 cover unit 0 (pre + post); call 3 is unit 1 pre-guard -> unavailable!
-        return (128.0, "wp.get_mempool_used_mem_high") if pool_calls <= 2 else (0.0, "unavailable")
+rec = run_track3b2_prewarm_unit_live(
+    contract_path=pathlib.Path(args.frozen_contract_json),
+    expected_contract_sha256=str(args.expected_contract_sha256),
+    job_id_logical=str(args.job_id_logical),
+    unit_index=idx,
+    nworld=int(args.nworld),
+    timing_variant=_parse_variant(str(args.timing_variant)),
+    expected_unit_spec_id=str(args.unit_spec_id),
+    job_provenance_path=pathlib.Path(args.job_provenance_json),
+    expected_job_provenance_sha256=str(args.expected_job_provenance_sha256),
+    input_manifest_path=pathlib.Path(args.input_manifest),
+    expected_input_manifest_sha256=str(args.expected_input_manifest_sha256),
+    local_scenes_dir=pathlib.Path(args.local_scenes_dir),
+    overlay_so_path=pathlib.Path(args.overlay_so),
+    stage3a_t350_ckpt_path=pathlib.Path(args.stage3a_t350_ckpt),
+    artifacts_root=pathlib.Path(args.artifacts_root),
+    out_path=pathlib.Path(args.out),
+    require_slurm=(not bool(args.no_require_slurm)),
+    hooks=Track2PrewarmHooks(
+        init_gpu_uuid=lambda: "GPU-fixture",
+        query_telemetry=lambda u: make_healthy_telemetry(u, free_mib=15000.0, total_mib=16384.0),
+        query_pool_highwater=lambda: (128.0, "wp.get_mempool_used_mem_high") if idx == 0 else (0.0, "unavailable"),
+        run_prewarm_unit=_run_u,
+    ),
+)
+raise SystemExit(0 if rec.passed else 2)
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    def _exec_unit(cmd: list[str]) -> int:
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        env = dict(_os.environ)
+        env["PYTHONPATH"] = f"{repo_root / 'src'}:{repo_root / 'tests'}"
+        return int(_subprocess.run([_sys.executable, str(helper_p), str(log_p), *cmd[3:]], check=False, env=env).returncode)
 
     w_out = tmp_path / "warmup_stop.json"
     wrec = run_track3b2_prewarm_subprocess_live(
@@ -303,14 +348,9 @@ def test_v6_1_real_prewarm_per_unit_guard_and_track1_prelaunch_abort(
         expected_job_provenance_sha256=str(ctx["prov_sha"]), input_manifest_path=pathlib.Path(ctx["man_p"]),
         expected_input_manifest_sha256=str(ctx["man_sha"]), local_scenes_dir=pathlib.Path(ctx["scenes_d"]),
         overlay_so_path=pathlib.Path(ctx["so_p"]), stage3a_t350_ckpt_path=pathlib.Path(ctx["t350_p"]),
-        artifacts_root=tmp_path, out_path=w_out, require_slurm=True,
-        hooks=Track2PrewarmHooks(
-            init_gpu_uuid=lambda: "GPU-fixture",
-            query_telemetry=lambda u: make_healthy_telemetry(u, free_mib=15000.0, total_mib=16384.0),
-            query_pool_highwater=_pool_fail_second,
-            run_prewarm_unit=_run_u,
-        ),
+        artifacts_root=tmp_path, out_path=w_out, require_slurm=True, subprocess_exec=_exec_unit,
     )
+    units_called = [_json.loads(line) for line in log_p.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert wrec.passed is False and wrec.completed_unit_count == 1 and len(units_called) == 1
     assert "wp_pool_highwater_unavailable" in wrec.failure_reason
 

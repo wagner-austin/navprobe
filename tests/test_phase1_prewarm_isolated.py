@@ -12,9 +12,9 @@ import sys
 import pytest
 
 from navprobe_stage3b.phase1_exec_track2_job import (
-    Track2PrewarmHooks,
     run_track3b2_prewarm_subprocess_live,
 )
+from navprobe_stage3b.phase1_preflight import load_and_verify_frozen_contract
 from navprobe_stage3b.phase1_prewarm_isolated import (
     SubprocessExecFn,
     orchestrate_track3b2_prewarm_isolated,
@@ -22,13 +22,13 @@ from navprobe_stage3b.phase1_prewarm_isolated import (
 from navprobe_stage3b.phase1_prewarm_schema import (
     Phase1CacheWarmupIsolationManifest,
     Phase1CacheWarmupUnitReceipt,
+    build_frozen_prewarm_unit_sequence,
 )
 from navprobe_stage3b.phase1_prior_cert import (
     ReviewedImageBridge,
     image_pair_explicitly_bridged,
 )
-from navprobe_stage3b.phase1_schema import Phase1GpuTelemetrySnapshot, SceneId, TimingVariantId
-from test_phase1_runtime import make_healthy_telemetry
+from navprobe_stage3b.phase1_runner import evaluate_phase1_vram_guard, select_vram_profile_for_node
 from test_phase1_workers import _setup_job_env
 
 
@@ -231,44 +231,31 @@ def test_real_subprocess_isolated_prewarm_8_units_cache_continuity_and_max_pool(
 def test_v100_retained_allocation_regression_old_shared_process_fails_new_isolated_passes(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression reproducing 60550261: shared-process prewarm fails at unit 6 (11571 < 12288); isolated passes 8/8."""
+    """Regression reproducing 60550261: legacy single-process model fails at unit 6; production isolated passes 8/8."""
     ctx = _setup_job_env(tmp_path, monkeypatch)
-    # 1. Old single-process path accumulates per-process retained VRAM across units -> fails before unit 6 (n128_ALL_U).
+    contract, _ = load_and_verify_frozen_contract(pathlib.Path(ctx["c_path"]), str(ctx["c_sha"]))
+    job = next(j for j in contract.track3b2_jobs if j.job_id_logical == str(ctx["job_id"]))
+    v100_prof = select_vram_profile_for_node("V100", 16128.0, contract.vram_guard_profiles)
+    seq = build_frozen_prewarm_unit_sequence(job.scene, job.nworlds, job.prewarm_specs)
+
+    # 1. Test-local model of the removed v3-a4 shared-process loop: retained per-process VRAM accumulates across units.
     retained_mib = 328.0  # starts at 15800 free on 16128 MiB V100
-
-    def _old_tel(u: str) -> Phase1GpuTelemetrySnapshot:
-        return make_healthy_telemetry(u, free_mib=16128.0 - retained_mib, total_mib=16128.0)
-
-    def _old_run(_sc: SceneId, nw: int, _tv: TimingVariantId, _ip: pathlib.Path, _sha: str) -> None:
-        nonlocal retained_mib
+    old_completed = 0
+    old_failure = ""
+    for _idx, nw, tv, _spec in seq:
+        pre_v = evaluate_phase1_vram_guard(
+            profile=v100_prof, phase="prelaunch", free_mib=(16128.0 - retained_mib),
+            pool_highwater_mib=3825.0, pool_highwater_source="wp.get_mempool_used_mem_high",
+        )
+        if not pre_v.passed:
+            old_failure = f"prewarm_pre_guard_failed:n{nw}_{tv}:{';'.join(pre_v.reasons)}"
+            break
         retained_mib += 300.0 if nw == 64 else 1514.5  # after 4*300 + 2*1514.5 = 4229 -> retained 4557 -> free 11571!
+        old_completed += 1
+    assert old_completed == 6
+    assert "prewarm_pre_guard_failed:n128_ALL_U:preflight_free_11571.0<12288.0" in old_failure
 
-    old_rec = run_track3b2_prewarm_subprocess_live(
-        contract_path=pathlib.Path(ctx["c_path"]),
-        expected_contract_sha256=str(ctx["c_sha"]),
-        job_id_logical=str(ctx["job_id"]),
-        job_provenance_path=pathlib.Path(ctx["prov_p"]),
-        expected_job_provenance_sha256=str(ctx["prov_sha"]),
-        input_manifest_path=pathlib.Path(ctx["man_p"]),
-        expected_input_manifest_sha256=str(ctx["man_sha"]),
-        local_scenes_dir=pathlib.Path(ctx["scenes_d"]),
-        overlay_so_path=pathlib.Path(ctx["so_p"]),
-        stage3a_t350_ckpt_path=pathlib.Path(ctx["t350_p"]),
-        artifacts_root=tmp_path,
-        out_path=tmp_path / "old_shared_warmup.json",
-        require_slurm=True,
-        hooks=Track2PrewarmHooks(
-            init_gpu_uuid=lambda: "GPU-fixture",
-            query_telemetry=_old_tel,
-            query_pool_highwater=lambda: (3825.0, "wp.get_mempool_used_mem_high"),
-            run_prewarm_unit=_old_run,
-        ),
-    )
-    assert old_rec.passed is False
-    assert old_rec.completed_unit_count == 6
-    assert "prewarm_pre_guard_failed:n128_ALL_U:preflight_free_11571.0<12288.0" in old_rec.failure_reason
-
-    # 2. New isolated fresh-subprocess path starts every child at clean 15800 MiB free -> passes all 8/8!
+    # 2. Production run_track3b2_prewarm_subprocess_live uses isolated fresh children -> passes all 8/8!
     scenario_p = tmp_path / "scenario_isolated_v100.json"
     scenario_p.write_text(
         json.dumps({"units": {str(i): {"pre_free_mib": 15800.0, "post_free_mib": 11571.0, "post_pool_mib": 3825.0} for i in range(8)}}),
@@ -303,10 +290,10 @@ def test_v100_retained_allocation_regression_old_shared_process_fails_new_isolat
     ("case_name", "unit_override", "expected_completed", "expected_spawned", "expected_substr"),
     [
         ("pre_guard_fail", {"2": {"pre_free_mib": 11571.0}}, 2, 3, "prewarm_pre_guard_failed"),
-        ("post_guard_fail", {"1": {"post_free_mib": 4000.0}}, 1, 2, "prewarm_post_guard_failed"),
+        ("post_guard_fail", {"1": {"post_free_mib": 4000.0, "post_pool_mib": 6500.0}}, 2, 2, "prewarm_post_guard_failed"),
         ("pool_unavailable", {"1": {"pre_pool_src": "unavailable"}}, 1, 2, "wp_pool_highwater_unavailable"),
         ("telemetry_unavailable", {"0": {"pre_tel_ok": False}}, 0, 1, "prewarm_pre_telemetry_failed"),
-        ("child_nonzero_exit", {"1": {"force_rc": 17}}, 1, 2, "prewarm_child_nonzero_exit"),
+        ("child_nonzero_exit", {"1": {"force_rc": 17}}, 2, 2, "prewarm_child_nonzero_exit"),
         ("missing_receipt", {"1": {"skip_write_exit": 1}}, 1, 2, "prewarm_child_missing_receipt"),
         ("malformed_receipt", {"1": {"write_malformed": True}}, 1, 2, "prewarm_child_malformed_receipt"),
         ("wrong_unit_spec", {"1": {"tamper": {"unit_spec_id": "unitree_g1_with_hands__n64__ALL_PR"}}}, 1, 2, "child_unit_identity_mismatch"),
@@ -357,6 +344,11 @@ def test_isolated_prewarm_fail_closed_counterexamples(
     if case_name == "pre_guard_fail":
         # Verify failed prelaunch executed ZERO simulation unit!
         assert manifest.units[-1].unit_executed is False
+    if case_name == "post_guard_fail":
+        # Verify failed post-cell unit STILL counts as executed and exposes its failing pool highwater (never hidden)!
+        assert manifest.units[-1].unit_executed is True
+        assert wrec.max_wp_pool_highwater_mib == pytest.approx(6500.0)
+        assert manifest.max_wp_pool_highwater_mib == pytest.approx(6500.0)
 
 
 def test_multi_source_reviewed_image_bridge_v3_a3_v3_a4_to_v3_a5() -> None:
