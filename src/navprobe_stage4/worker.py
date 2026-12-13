@@ -31,17 +31,27 @@ from navprobe_stage4.preflight import (
     verify_imported_module_under_root,
     verify_live_runtime_assertions,
 )
+from navprobe_stage4.rollout_io import (
+    RawRolloutBundle,
+    build_partial_bundle,
+    persist_and_finalize_rollout,
+    save_complete_trace_npz,
+    save_t0_state_npz,
+    write_failure_receipt,
+)
 from navprobe_stage4.schema import (
     CONTINUATION_ELEVEN_FIELDS,
     TRACKED_SEVEN_FIELDS,
     ExpectedStackPins,
+    GpuTelemetrySnapshot,
     RuntimeProvenanceRecord,
     Stage4CellRecord,
     Stage4CellSpec,
-    Stage4FailureReceipt,
+    VramGuardVerdict,
 )
 from navprobe_stage4.witness import (
     SCENE_XML_REL,
+    KinematicWitnessArrays,
     compute_cpu_kinematic_witnesses,
     compute_final_seven_field_sha256,
     evaluate_physical_witness,
@@ -142,9 +152,10 @@ def run_single_cell_live(
     cell: Stage4CellSpec,
     pins: ExpectedStackPins,
     contract_path: pathlib.Path,
-    expected_contract_sha256: str | None,
+    expected_contract_sha256: str,
     harness_root: pathlib.Path,
     harness_manifest_path: pathlib.Path,
+    expected_harness_manifest_sha256: str,
     scratch_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
@@ -162,6 +173,7 @@ def run_single_cell_live(
     completed_steps: int = 0
     raw_rollout_rel: str | None = None
     t0_rel_saved: str | None = None
+    boundary_receipt_written = False
 
     try:
         # 1. Strict pre-init stack, staged harness, module-origin, tree-hash, contract, and cache checks
@@ -173,6 +185,7 @@ def run_single_cell_live(
             expected_contract_sha256=expected_contract_sha256,
             harness_root=harness_root,
             harness_manifest_path=harness_manifest_path,
+            expected_harness_manifest_sha256=expected_harness_manifest_sha256,
         )
         preflight_path = out_dir / f"{cell.cell_id}_preflight_receipt.json"
         preflight_bytes = (preflight_rec.model_dump_json(indent=2) + "\n").encode("utf-8")
@@ -311,19 +324,7 @@ def run_single_cell_live(
 
             post_state = _capture_eleven_fields(d)
             t0_path = out_dir / f"{cell.cell_id}_t0_state.npz"
-            np.savez(
-                str(t0_path),
-                pre_qpos=pre_state["qpos"], pre_qvel=pre_state["qvel"], pre_qacc=pre_state["qacc"],
-                pre_qfrc_smooth=pre_state["qfrc_smooth"], pre_qfrc_constraint=pre_state["qfrc_constraint"],
-                pre_qacc_warmstart=pre_state["qacc_warmstart"], pre_ctrl=pre_state["ctrl"],
-                pre_time=pre_state["time"], pre_qfrc_applied=pre_state["qfrc_applied"],
-                pre_xfrc_applied=pre_state["xfrc_applied"], pre_sensordata=pre_state["sensordata"],
-                post_qpos=post_state["qpos"], post_qvel=post_state["qvel"], post_qacc=post_state["qacc"],
-                post_qfrc_smooth=post_state["qfrc_smooth"], post_qfrc_constraint=post_state["qfrc_constraint"],
-                post_qacc_warmstart=post_state["qacc_warmstart"], post_ctrl=post_state["ctrl"],
-                post_time=post_state["time"], post_qfrc_applied=post_state["qfrc_applied"],
-                post_xfrc_applied=post_state["xfrc_applied"], post_sensordata=post_state["sensordata"],
-            )
+            save_t0_state_npz(t0_path, pre_state, post_state)
             t0_rel_saved = t0_path.name
 
             t0_matched, t0_pre_sha, t0_post_sha, t0_diff = verify_eleven_field_restore_exact(
@@ -338,13 +339,8 @@ def run_single_cell_live(
                 d_mj_hist.zero_()
                 d_wp_hist.zero_()
 
-            # 7. Graph replay rollout recording raw native arrays
-            phase = "rollout"
-            t_roll0 = time.monotonic()
+            # 7-10. Graph replay rollout -> immediate durable raw_rollout.npz -> post-cell telemetry -> CPU witness
             trace_lists: dict[str, list[Float32Array]] = {f: [] for f in TRACKED_SEVEN_FIELDS}
-            for f, arr in _snapshot_seven_fields(d).items():
-                trace_lists[f].append(arr)
-
             applied_ctrls: list[Float32Array] = []
             contact_offsets: list[int] = [0]
             contact_wids: list[Int32Array] = []
@@ -353,140 +349,149 @@ def run_single_cell_live(
             nacon_per_step = np.zeros((cell.steps,), dtype=np.dtype("<i4"))
             mj_host = np.zeros((cell.steps,), dtype=np.dtype("<i4"))
             wp_host = np.zeros((cell.steps,), dtype=np.dtype("<i4"))
+            lids_arr = np.asarray(inputs_bundle.logical_env_ids, dtype=np.dtype("<i4"))
+            t_roll_s = 0.0
+            step_cur = cell.steps
 
-            for s_idx in range(cell.steps):
-                d.ctrl.assign(wp.array(inputs_bundle.ctrl_seq[s_idx], dtype=wp.float32))
-                ctrl_now = np.ascontiguousarray(d.ctrl.numpy())
-                if ctrl_now.dtype != np.dtype("<f4"):
-                    raise ValueError(f"d.ctrl dtype {ctrl_now.dtype} != <f4")
-                applied_ctrls.append(ctrl_now.copy())
-                d.overflow.zero_()
-                if pure_obs is not None:
-                    pure_obs.reset_step_error()
-                wp.capture_launch(graph)
-                wp.synchronize()
-
+            def _run_rollout() -> tuple[RawRolloutBundle, int]:
+                nonlocal completed_steps, t_roll_s, step_cur
+                t_roll0 = time.monotonic()
                 for f, arr in _snapshot_seven_fields(d).items():
                     trace_lists[f].append(arr)
-                nacon = int(d.nacon.numpy()[0])
-                nacon_per_step[s_idx] = nacon
-                nefc_per_step[s_idx] = np.asarray(d.nefc.numpy(), dtype=np.dtype("<i4"))
-                contact_wids.append(np.asarray(d.contact.worldid.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
-                contact_geoms.append(np.asarray(d.contact.geom.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
-                contact_offsets.append(contact_offsets[-1] + nacon)
-                mj_host[s_idx] = int(np.bitwise_or.reduce(np.asarray(d.overflow.numpy(), dtype=np.int32)))
-                if pure_obs is not None:
-                    wp_host[s_idx] = pure_obs.read_warp_error_union()
-                completed_steps = s_idx + 1
+                for s_idx in range(cell.steps):
+                    d.ctrl.assign(wp.array(inputs_bundle.ctrl_seq[s_idx], dtype=wp.float32))
+                    ctrl_now = np.ascontiguousarray(d.ctrl.numpy())
+                    if ctrl_now.dtype != np.dtype("<f4"):
+                        raise ValueError(f"d.ctrl dtype {ctrl_now.dtype} != <f4")
+                    applied_ctrls.append(ctrl_now.copy())
+                    d.overflow.zero_()
+                    if pure_obs is not None:
+                        pure_obs.reset_step_error()
+                    wp.capture_launch(graph)
+                    wp.synchronize()
 
-            t_roll_s = time.monotonic() - t_roll0
-            mj_per_step: Int32Array = (
-                np.asarray(d_mj_hist.numpy(), dtype=np.dtype("<i4")).copy() if d_mj_hist is not None else mj_host
-            )
-            wp_per_step: Int32Array = (
-                np.asarray(d_wp_hist.numpy(), dtype=np.dtype("<i4")).copy() if d_wp_hist is not None else wp_host
-            )
-            step_cur = int(d_step_cur.numpy()[0]) if d_step_cur is not None else cell.steps
+                    for f, arr in _snapshot_seven_fields(d).items():
+                        trace_lists[f].append(arr)
+                    nacon = int(d.nacon.numpy()[0])
+                    nacon_per_step[s_idx] = nacon
+                    nefc_per_step[s_idx] = np.asarray(d.nefc.numpy(), dtype=np.dtype("<i4"))
+                    contact_wids.append(np.asarray(d.contact.worldid.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
+                    contact_geoms.append(np.asarray(d.contact.geom.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
+                    contact_offsets.append(contact_offsets[-1] + nacon)
+                    mj_host[s_idx] = int(np.bitwise_or.reduce(np.asarray(d.overflow.numpy(), dtype=np.int32)))
+                    if pure_obs is not None:
+                        wp_host[s_idx] = pure_obs.read_warp_error_union()
+                    completed_steps = s_idx + 1
+
+                t_roll_s = time.monotonic() - t_roll0
+                mj_ps: Int32Array = (
+                    np.asarray(d_mj_hist.numpy(), dtype=np.dtype("<i4")).copy() if d_mj_hist is not None else mj_host
+                )
+                wp_ps: Int32Array = (
+                    np.asarray(d_wp_hist.numpy(), dtype=np.dtype("<i4")).copy() if d_wp_hist is not None else wp_host
+                )
+                step_cur = int(d_step_cur.numpy()[0]) if d_step_cur is not None else cell.steps
+                bundle = RawRolloutBundle(
+                    trace_np={f: np.stack(trace_lists[f], axis=0) for f in TRACKED_SEVEN_FIELDS},
+                    logical_env_ids=lids_arr,
+                    applied_ctrl_seq=np.stack(applied_ctrls, axis=0),
+                    mj_overflow_per_step=mj_ps,
+                    warp_error_per_step=wp_ps,
+                    nefc_per_step=nefc_per_step,
+                    nacon_per_step=nacon_per_step,
+                    contact_offsets=np.asarray(contact_offsets, dtype=np.dtype("<i4")),
+                    contact_worldid_flat=(
+                        np.concatenate(contact_wids, axis=0) if contact_wids else np.zeros((0,), dtype=np.dtype("<i4"))
+                    ),
+                    contact_geom_flat=(
+                        np.concatenate(contact_geoms, axis=0)
+                        if contact_geoms
+                        else np.zeros((0, 2), dtype=np.dtype("<i4"))
+                    ),
+                )
+                return bundle, completed_steps
+
+            def _build_partial() -> tuple[RawRolloutBundle | None, int]:
+                if completed_steps <= 0:
+                    return None, 0
+                return (
+                    build_partial_bundle(
+                        completed_steps=completed_steps, trace_lists=trace_lists, applied_ctrls=applied_ctrls,
+                        mj_host=mj_host, wp_host=wp_host, nefc_per_step=nefc_per_step, nacon_per_step=nacon_per_step,
+                        contact_offsets=contact_offsets, contact_wids=contact_wids, contact_geoms=contact_geoms,
+                        lids_arr=lids_arr,
+                    ),
+                    completed_steps,
+                )
+
+            def _post_telemetry() -> tuple[GpuTelemetrySnapshot, VramGuardVerdict, RuntimeProvenanceRecord]:
+                pool_mib = 0.0
+                pool_src = "unavailable"
+                if hasattr(wp, "get_mempool_used_mem_high"):
+                    pool_mib = float(int(wp.get_mempool_used_mem_high(dev))) / (1024.0 * 1024.0)
+                    pool_src = "wp.get_mempool_used_mem_high"
+                t_post = capture_gpu_telemetry(pins.gpu_uuid)
+                v_post = evaluate_dual_vram_guard(
+                    limits=limits, phase="post_cell", telemetry=t_post,
+                    wp_pool_highwater_mib=pool_mib, wp_pool_highwater_source=pool_src,
+                )
+                prov = RuntimeProvenanceRecord(
+                    python_executable=sys.executable, python_version=sys.version.splitlines()[0],
+                    hostname=platform.node(), gpu_uuid=live_uuid, gpu_name=gpu_name, gpu_arch=gpu_arch,
+                    driver_version=live_drv, warp_version=importlib.metadata.version("warp-lang"),
+                    warp_cuda_toolkit_version=tk_int, warp_nvrtc_version=nvrtc_ver,
+                    warp_config_mode=str(wp.config.mode),
+                    warp_config_enable_backward=bool(wp.config.enable_backward),
+                    warp_config_verify_cuda=bool(wp.config.verify_cuda),
+                    mujoco_version=importlib.metadata.version("mujoco"),
+                    mujoco_warp_version=importlib.metadata.version("mujoco-warp"),
+                    numpy_version=importlib.metadata.version("numpy"),
+                    loaded_cuda_nvrtc_maps=_read_loaded_cuda_nvrtc_maps(),
+                    overlay_so_sha256=overlay_sha_actual, overlay_abi_version=overlay_abi,
+                    effective_model_options_sha256=eff_opts_sha, effective_model_options=eff_opts,
+                )
+                return t_post, v_post, prov
+
+            def _cpu_witness(b: RawRolloutBundle) -> KinematicWitnessArrays:
+                return compute_cpu_kinematic_witnesses(scenes_root, cell.scene, b.trace_np["qpos"])
+
+            try:
+                bundle, (tel_post, vram_post, rt_prov), kin, raw_path = persist_and_finalize_rollout(
+                    cell=cell, out_dir=out_dir, t0_rel_saved=t0_rel_saved,
+                    rollout_fn=_run_rollout, partial_builder_fn=_build_partial,
+                    post_telemetry_fn=_post_telemetry, cpu_witness_fn=_cpu_witness,
+                )
+            except Exception:
+                boundary_receipt_written = True
+                raise
+            raw_rollout_rel = raw_path.name
         finally:
             if sess is not None:
                 sess.uninstall()
             if pure_obs is not None:
                 pure_obs.uninstall()
 
-        # 8. Post-cell Warp pool highwater + telemetry + runtime maps
-        pool_mib = 0.0
-        pool_src = "unavailable"
-        if hasattr(wp, "get_mempool_used_mem_high"):
-            pool_mib = float(int(wp.get_mempool_used_mem_high(dev))) / (1024.0 * 1024.0)
-            pool_src = "wp.get_mempool_used_mem_high"
-        tel_post = capture_gpu_telemetry(pins.gpu_uuid)
-        vram_post = evaluate_dual_vram_guard(
-            limits=limits, phase="post_cell", telemetry=tel_post,
-            wp_pool_highwater_mib=pool_mib, wp_pool_highwater_source=pool_src,
-        )
-
-        rt_prov = RuntimeProvenanceRecord(
-            python_executable=sys.executable, python_version=sys.version.splitlines()[0], hostname=platform.node(),
-            gpu_uuid=live_uuid, gpu_name=gpu_name, gpu_arch=gpu_arch, driver_version=live_drv,
-            warp_version=importlib.metadata.version("warp-lang"), warp_cuda_toolkit_version=tk_int,
-            warp_nvrtc_version=nvrtc_ver, warp_config_mode=str(wp.config.mode),
-            warp_config_enable_backward=bool(wp.config.enable_backward),
-            warp_config_verify_cuda=bool(wp.config.verify_cuda),
-            mujoco_version=importlib.metadata.version("mujoco"),
-            mujoco_warp_version=importlib.metadata.version("mujoco-warp"),
-            numpy_version=importlib.metadata.version("numpy"),
-            loaded_cuda_nvrtc_maps=_read_loaded_cuda_nvrtc_maps(),
-            overlay_so_sha256=overlay_sha_actual, overlay_abi_version=overlay_abi,
-            effective_model_options_sha256=eff_opts_sha, effective_model_options=eff_opts,
-        )
-
-        # 9. DURABLY SAVE raw rollout arrays BEFORE CPU kinematics can raise!
-        trace_np: dict[str, Float32Array] = {f: np.stack(trace_lists[f], axis=0) for f in TRACKED_SEVEN_FIELDS}
-        wflat = np.concatenate(contact_wids, axis=0) if contact_wids else np.zeros((0,), dtype=np.dtype("<i4"))
-        gflat = np.concatenate(contact_geoms, axis=0) if contact_geoms else np.zeros((0, 2), dtype=np.dtype("<i4"))
-        offs = np.asarray(contact_offsets, dtype=np.dtype("<i4"))
-        applied_ctrl_arr = np.stack(applied_ctrls, axis=0)
-        lids_arr = np.asarray(inputs_bundle.logical_env_ids, dtype=np.dtype("<i4"))
-
-        raw_path = out_dir / f"{cell.cell_id}_raw_rollout.npz"
-        np.savez(
-            str(raw_path),
-            qpos=trace_np["qpos"], qvel=trace_np["qvel"], qacc=trace_np["qacc"],
-            qfrc_smooth=trace_np["qfrc_smooth"], qfrc_constraint=trace_np["qfrc_constraint"],
-            qacc_warmstart=trace_np["qacc_warmstart"], sensordata=trace_np["sensordata"],
-            logical_env_ids=lids_arr, applied_ctrl_seq=applied_ctrl_arr,
-            mj_overflow_per_step=mj_per_step, warp_error_per_step=wp_per_step,
-            nefc_per_step=nefc_per_step, nacon_per_step=nacon_per_step,
-            contact_offsets=offs, contact_worldid_flat=wflat, contact_geom_flat=gflat,
-        )
-        raw_rollout_rel = raw_path.name
-
-        # 10. CPU MuJoCo 4.1.0 kinematic + tactile witness evaluation
+        # 11. Physical witness verdict + complete trace.npz + record.json
         phase = "cpu_witness"
-        min_world_cum = min(int(np.count_nonzero(wflat == w)) for w in range(cell.nworld))
-        kin = compute_cpu_kinematic_witnesses(scenes_root, cell.scene, trace_np["qpos"])
+        min_world_cum = min(int(np.count_nonzero(bundle.contact_worldid_flat == w)) for w in range(cell.nworld))
         phys_verdict = evaluate_physical_witness(
             scene=cell.scene, witness_scope=cell.witness_scope, logical_env_ids=inputs_bundle.logical_env_ids,
-            fields=trace_np, saved_bcom=kin.body_com_z_kin, saved_mgeom=kin.min_moving_coll_geom_z_tw,
+            fields=bundle.trace_np, saved_bcom=kin.body_com_z_kin, saved_mgeom=kin.min_moving_coll_geom_z_tw,
             saved_mug_z=kin.mug_bottom_z_kin, recomputed=kin, min_world_cum_contacts=min_world_cum,
         )
 
-        # 11. Write complete trace.npz + record.json (and remove temporary raw_rollout only after trace.npz is durable)
         phase = "save_record"
         trace_path = out_dir / f"{cell.cell_id}_trace.npz"
         rec_path = out_dir / f"{cell.cell_id}_record.json"
-        if kin.mug_bottom_z_kin is not None:
-            np.savez(
-                str(trace_path),
-                qpos=trace_np["qpos"], qvel=trace_np["qvel"], qacc=trace_np["qacc"],
-                qfrc_smooth=trace_np["qfrc_smooth"], qfrc_constraint=trace_np["qfrc_constraint"],
-                qacc_warmstart=trace_np["qacc_warmstart"], sensordata=trace_np["sensordata"],
-                logical_env_ids=lids_arr, applied_ctrl_seq=applied_ctrl_arr,
-                mj_overflow_per_step=mj_per_step, warp_error_per_step=wp_per_step,
-                nefc_per_step=nefc_per_step, nacon_per_step=nacon_per_step,
-                contact_offsets=offs, contact_worldid_flat=wflat, contact_geom_flat=gflat,
-                body_com_z_kin=kin.body_com_z_kin, min_moving_coll_geom_z_tw=kin.min_moving_coll_geom_z_tw,
-                mug_bottom_z_kin=kin.mug_bottom_z_kin,
-            )
-        else:
-            np.savez(
-                str(trace_path),
-                qpos=trace_np["qpos"], qvel=trace_np["qvel"], qacc=trace_np["qacc"],
-                qfrc_smooth=trace_np["qfrc_smooth"], qfrc_constraint=trace_np["qfrc_constraint"],
-                qacc_warmstart=trace_np["qacc_warmstart"], sensordata=trace_np["sensordata"],
-                logical_env_ids=lids_arr, applied_ctrl_seq=applied_ctrl_arr,
-                mj_overflow_per_step=mj_per_step, warp_error_per_step=wp_per_step,
-                nefc_per_step=nefc_per_step, nacon_per_step=nacon_per_step,
-                contact_offsets=offs, contact_worldid_flat=wflat, contact_geom_flat=gflat,
-                body_com_z_kin=kin.body_com_z_kin, min_moving_coll_geom_z_tw=kin.min_moving_coll_geom_z_tw,
-            )
+        save_complete_trace_npz(trace_path, bundle, kin)
         raw_path.unlink(missing_ok=True)
+        raw_rollout_rel = None
 
         trace_sha = hashlib.sha256(trace_path.read_bytes()).hexdigest()
         t0_sha = hashlib.sha256(t0_path.read_bytes()).hexdigest()
-        final_seven_sha = compute_final_seven_field_sha256(trace_np)
-        mj_union = int(np.bitwise_or.reduce(mj_per_step)) if mj_per_step.size > 0 else 0
-        wp_union = int(np.bitwise_or.reduce(wp_per_step)) if wp_per_step.size > 0 else 0
+        final_seven_sha = compute_final_seven_field_sha256(bundle.trace_np)
+        mj_union = int(np.bitwise_or.reduce(bundle.mj_overflow_per_step)) if bundle.mj_overflow_per_step.size > 0 else 0
+        wp_union = int(np.bitwise_or.reduce(bundle.warp_error_per_step)) if bundle.warp_error_per_step.size > 0 else 0
 
         fail_reasons: list[str] = []
         if step_cur != cell.steps:
@@ -525,32 +530,21 @@ def run_single_cell_live(
         rec_path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
         return record
     except Exception as exc:
-        f_phase = phase if phase in ("preflight", "gpu_init", "capture_restore", "rollout", "cpu_witness", "save_record") else "preflight"
-        f_rec = Stage4FailureReceipt.model_validate_json(json.dumps({
-            "cell_id": cell.cell_id,
-            "execution_order": cell.execution_order,
-            "host": cell.host,
-            "stack_id": cell.stack_id,
-            "failed_phase": f_phase,
-            "completed_steps": completed_steps,
-            "raw_rollout_npz_rel": raw_rollout_rel,
-            "t0_state_npz_rel": t0_rel_saved,
-            "error_type": type(exc).__name__,
-            "error_message": str(exc),
-            "failed_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-        }))
-        (out_dir / f"{cell.cell_id}_failure_receipt.json").write_text(
-            f_rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
-        )
+        if not boundary_receipt_written:
+            write_failure_receipt(
+                out_dir=out_dir, cell=cell, failed_phase=phase, completed_steps=completed_steps,
+                raw_rollout_npz_rel=raw_rollout_rel, t0_state_npz_rel=t0_rel_saved, exc=exc,
+            )
         raise
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Execute one Stage 4 fresh-process GPU cell.")
     ap.add_argument("--contract", type=pathlib.Path, required=True)
-    ap.add_argument("--expected-contract-sha256", type=str, default=None)
+    ap.add_argument("--expected-contract-sha256", type=str, required=True)
     ap.add_argument("--harness-root", type=pathlib.Path, required=True)
     ap.add_argument("--harness-manifest", type=pathlib.Path, required=True)
+    ap.add_argument("--expected-harness-manifest-sha256", type=str, required=True)
     ap.add_argument("--cell-id", type=str, required=True)
     ap.add_argument("--scratch-root", type=pathlib.Path, required=True)
     ap.add_argument("--assets-root", type=pathlib.Path, required=True)
@@ -568,6 +562,7 @@ def main(argv: list[str] | None = None) -> int:
         cell=cell, pins=pins, contract_path=args.contract,
         expected_contract_sha256=args.expected_contract_sha256,
         harness_root=args.harness_root, harness_manifest_path=args.harness_manifest,
+        expected_harness_manifest_sha256=args.expected_harness_manifest_sha256,
         scratch_root=args.scratch_root, assets_root=args.assets_root, out_dir=args.out_dir,
     )
     print(

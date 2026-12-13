@@ -1,4 +1,4 @@
-"""Cross-host Stage 4 119-edge matrix evaluator enforcing strict raw schema, hash bindings, and fail-closed exit."""
+"""Cross-host Stage 4 119-edge matrix evaluator enforcing authoritative contract/source/stack pins and fail-closed exit."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from navprobe_stage4.guards import validate_schedule_and_edges
 from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
 from navprobe_stage4.preflight import (
     StrictLoadedTrace,
+    extract_expected_stack_pins,
     load_trace_npz_strict,
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
@@ -26,27 +27,33 @@ from navprobe_stage4.witness import verify_and_load_frozen_input_bundle
 def evaluate_full_matrix(
     *,
     contract_path: pathlib.Path,
+    expected_contract_sha256: str,
+    expected_harness_manifest_sha256: str,
     run_artifacts_dir: pathlib.Path,
     archives_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_path: pathlib.Path,
 ) -> tuple[list[Stage4EdgeVerdict], dict[str, dict[str, int]], bool]:
-    """Verify all live cell records/raw NPZs and evaluate all 119 edges; return (verdicts, summary, all_ok)."""
+    """Verify all live cell records/raw NPZs against authoritative pins and evaluate all edges; return (verdicts, summary, all_ok)."""
+    got_csha = sha256_file_bytes(contract_path)
+    if got_csha != expected_contract_sha256:
+        raise ValueError(f"Authoritative contract SHA-256 mismatch: {got_csha} != {expected_contract_sha256}")
+
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
     cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
     validate_schedule_and_edges(cells, edges)
     cell_by_id = {c.cell_id: c for c in cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in cells}
 
-    # Pre-verify frozen input bundles so applied_ctrl_seq is checked bit-for-bit on every cell
-    ctrl_by_sha = {}
+    # Pre-verify frozen input bundles so qpos0, qvel0, logical_env_ids, and applied_ctrl_seq are checked bit-for-bit
+    inputs_by_sha = {}
     for c in cells:
-        if c.input_bundle_sha256 not in ctrl_by_sha:
-            loaded_in = verify_and_load_frozen_input_bundle(
+        if c.input_bundle_sha256 not in inputs_by_sha:
+            inputs_by_sha[c.input_bundle_sha256] = verify_and_load_frozen_input_bundle(
                 assets_root / c.input_bundle_rel, c.input_bundle_sha256,
                 scene=c.scene, nworld=c.nworld, steps=c.steps,
             )
-            ctrl_by_sha[c.input_bundle_sha256] = loaded_in.ctrl_seq
 
     records: dict[str, Stage4CellRecord] = {}
     loaded_live: dict[str, StrictLoadedTrace] = {}
@@ -57,7 +64,13 @@ def evaluate_full_matrix(
             raise FileNotFoundError(f"Missing cell record for {c.cell_id}: {rp}")
         rec = Stage4CellRecord.model_validate_json(rp.read_text(encoding="utf-8"))
         loaded = verify_live_cell_record_and_artifacts(
-            cell=c, record=rec, cell_dir=host_dir, expected_ctrl_seq=ctrl_by_sha[c.input_bundle_sha256]
+            cell=c,
+            pins=pins_by_stack[c.stack_id],
+            expected_contract_sha256=expected_contract_sha256,
+            expected_harness_manifest_sha256=expected_harness_manifest_sha256,
+            record=rec,
+            cell_dir=host_dir,
+            expected_inputs=inputs_by_sha[c.input_bundle_sha256],
         )
         records[c.cell_id] = rec
         loaded_live[c.cell_id] = loaded
@@ -95,13 +108,8 @@ def evaluate_full_matrix(
             t0_b = str(rec_b_obj.get("t0_post_restore_sha256", "")) or None
 
         ev = evaluate_edge_from_loaded(
-            edge=e,
-            cell_a=ca,
-            loaded_a=la,
-            loaded_b=lb,
-            cell_b_label=b_label,
-            t0_sha_a=ra.t0_post_restore_eleven_field_sha256,
-            t0_sha_b=t0_b,
+            edge=e, cell_a=ca, loaded_a=la, loaded_b=lb, cell_b_label=b_label,
+            t0_sha_a=ra.t0_post_restore_eleven_field_sha256, t0_sha_b=t0_b,
         )
         verdicts.append(ev)
         if not ev.edge_passed or ev.stop_triggered:
@@ -122,6 +130,8 @@ def evaluate_full_matrix(
     all_ok = not any_failure
     payload = {
         "schema_version": "stage4_edge_verdicts_v1",
+        "expected_contract_sha256": expected_contract_sha256,
+        "expected_harness_manifest_sha256": expected_harness_manifest_sha256,
         "evaluated_edge_count": len(verdicts),
         "all_passed": all_ok,
         "stratum_summary": stratum_counts,
@@ -135,6 +145,8 @@ def evaluate_full_matrix(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Evaluate all 119 Stage 4 edges from frozen raw traces.")
     ap.add_argument("--contract", type=pathlib.Path, required=True)
+    ap.add_argument("--expected-contract-sha256", type=str, required=True)
+    ap.add_argument("--expected-harness-manifest-sha256", type=str, required=True)
     ap.add_argument("--run-artifacts-dir", type=pathlib.Path, required=True)
     ap.add_argument("--archives-root", type=pathlib.Path, default=pathlib.Path("/home/corvis/archives"))
     ap.add_argument("--assets-root", type=pathlib.Path, required=True)
@@ -142,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     _verdicts, summary, all_ok = evaluate_full_matrix(
         contract_path=args.contract,
+        expected_contract_sha256=args.expected_contract_sha256,
+        expected_harness_manifest_sha256=args.expected_harness_manifest_sha256,
         run_artifacts_dir=args.run_artifacts_dir,
         archives_root=args.archives_root,
         assets_root=args.assets_root,

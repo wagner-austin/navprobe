@@ -28,6 +28,7 @@ from navprobe_stage4.schema import (
     Stage4PreflightReceipt,
 )
 from navprobe_stage4.witness import (
+    LoadedFrozenInputs,
     compute_eleven_field_state_sha256,
     compute_final_seven_field_sha256,
     expected_eleven_field_shapes,
@@ -104,20 +105,25 @@ def verify_expected_stack_preflight(
     pins: ExpectedStackPins,
     assets_root: pathlib.Path,
     contract_path: pathlib.Path,
-    expected_contract_sha256: str | None,
+    expected_contract_sha256: str,
     harness_root: pathlib.Path,
     harness_manifest_path: pathlib.Path,
+    expected_harness_manifest_sha256: str,
 ) -> Stage4PreflightReceipt:
-    """Verify contract, staged harness, module origin, Python, installed tree SHA-256, warp .so, and overlay BEFORE wp.init()."""
+    """Verify authoritative contract, staged harness, module origin, Python, installed tree SHA-256, warp .so, and overlay BEFORE wp.init()."""
     import navprobe_stage4
 
     contract_sha = sha256_file_bytes(contract_path)
-    if expected_contract_sha256 is not None and contract_sha != expected_contract_sha256:
+    if contract_sha != expected_contract_sha256:
         raise RuntimeError(f"Contract SHA-256 mismatch: {contract_sha} != {expected_contract_sha256}")
 
     source_manifest_sha = verify_staged_harness_manifest(
         harness_root=harness_root, manifest_path=harness_manifest_path
     )
+    if source_manifest_sha != expected_harness_manifest_sha256:
+        raise RuntimeError(
+            f"Harness manifest SHA-256 mismatch: {source_manifest_sha} != {expected_harness_manifest_sha256}"
+        )
     mod_p = verify_imported_module_under_root(
         getattr(navprobe_stage4, "__file__", None), harness_root / "src", "navprobe_stage4"
     )
@@ -323,14 +329,6 @@ def load_trace_npz_strict(
             if ma.dtype != np.dtype("<i4") or ma.shape != (expected_steps,):
                 raise ValueError(f"{trace_path.name}.{mk} bad dtype/shape: {ma.dtype} {ma.shape}")
 
-        if require_stage4_nefc_nacon:
-            nefc = np.ascontiguousarray(z["nefc_per_step"])
-            nacon = np.ascontiguousarray(z["nacon_per_step"])
-            if nefc.dtype != np.dtype("<i4") or nefc.shape != (expected_steps, expected_nworld):
-                raise ValueError(f"{trace_path.name}.nefc_per_step bad dtype/shape: {nefc.dtype} {nefc.shape}")
-            if nacon.dtype != np.dtype("<i4") or nacon.shape != (expected_steps,):
-                raise ValueError(f"{trace_path.name}.nacon_per_step bad dtype/shape: {nacon.dtype} {nacon.shape}")
-
         offs = np.ascontiguousarray(z["contact_offsets"])
         wflat = np.ascontiguousarray(z["contact_worldid_flat"])
         gflat = np.ascontiguousarray(z["contact_geom_flat"])
@@ -338,6 +336,21 @@ def load_trace_npz_strict(
             label=trace_path.name, scene=scene, offsets=offs, worldid_flat=wflat, geom_flat=gflat,
             steps=expected_steps, nworld=expected_nworld,
         )
+        if require_stage4_nefc_nacon:
+            nefc = np.ascontiguousarray(z["nefc_per_step"])
+            nacon = np.ascontiguousarray(z["nacon_per_step"])
+            if nefc.dtype != np.dtype("<i4") or nefc.shape != (expected_steps, expected_nworld):
+                raise ValueError(f"{trace_path.name}.nefc_per_step bad dtype/shape: {nefc.dtype} {nefc.shape}")
+            if nacon.dtype != np.dtype("<i4") or nacon.shape != (expected_steps,):
+                raise ValueError(f"{trace_path.name}.nacon_per_step bad dtype/shape: {nacon.dtype} {nacon.shape}")
+            if bool(np.any(nefc < 0)) or bool(np.any(nefc > dims["njmax"])):
+                raise ValueError(f"{trace_path.name}.nefc_per_step out of [0, {dims['njmax']}]")
+            max_nacon = dims["nconmax"] * expected_nworld
+            if bool(np.any(nacon < 0)) or bool(np.any(nacon > max_nacon)):
+                raise ValueError(f"{trace_path.name}.nacon_per_step out of [0, {max_nacon}]")
+            csr_diffs = np.diff(offs)
+            if not bool(np.array_equal(nacon, csr_diffs)):
+                raise ValueError(f"{trace_path.name}.nacon_per_step disagrees with np.diff(contact_offsets)")
 
         bcom = np.ascontiguousarray(z["body_com_z_kin"])
         mgeom = np.ascontiguousarray(z["min_moving_coll_geom_z_tw"])
@@ -366,32 +379,73 @@ def load_trace_npz_strict(
 def verify_live_cell_record_and_artifacts(
     *,
     cell: Stage4CellSpec,
+    pins: ExpectedStackPins,
+    expected_contract_sha256: str,
+    expected_harness_manifest_sha256: str,
     record: Stage4CellRecord,
     cell_dir: pathlib.Path,
-    expected_ctrl_seq: Float32Array | None = None,
+    expected_inputs: LoadedFrozenInputs,
 ) -> StrictLoadedTrace:
-    """Strictly verify record-vs-cell bindings, raw file SHA-256s, raw trace schema, controls, masks, and t0 pre/post NPZ."""
+    """Strictly verify authoritative contract/source/stack pins, raw file SHA-256s, inputs/frame-0/t0 bindings, masks, and health."""
     if record.cell_id != cell.cell_id or record.stack_id != cell.stack_id or record.host != cell.host:
         raise ValueError(f"Record identity mismatch for {cell.cell_id}: {record.cell_id}/{record.stack_id}/{record.host}")
     if record.scene != cell.scene or record.nworld != cell.nworld or record.steps != cell.steps or record.variant != cell.variant:
         raise ValueError(f"Record dimensions/variant mismatch for {cell.cell_id}")
-    if record.input_bundle_sha256 != cell.input_bundle_sha256:
+    if record.input_bundle_sha256 != cell.input_bundle_sha256 or record.input_bundle_sha256 != expected_inputs.bundle_sha256:
         raise ValueError(f"Record input_bundle_sha256 mismatch for {cell.cell_id}")
     if record.scene_closure_sha256 != PINNED_SCENE_CLOSURE_SHA256:
         raise ValueError(f"Record scene_closure_sha256 mismatch for {cell.cell_id}")
+    if record.contract_sha256 != expected_contract_sha256:
+        raise ValueError(f"Record contract_sha256 mismatch for {cell.cell_id}: {record.contract_sha256} != {expected_contract_sha256}")
+    if record.harness_source_manifest_sha256 != expected_harness_manifest_sha256:
+        raise ValueError(
+            f"Record harness_source_manifest_sha256 mismatch for {cell.cell_id}: "
+            f"{record.harness_source_manifest_sha256} != {expected_harness_manifest_sha256}"
+        )
     if not record.t0_restore_matched or record.t0_pre_capture_eleven_field_sha256 != record.t0_post_restore_eleven_field_sha256:
         raise ValueError(f"Record t0 restore failed for {cell.cell_id}")
     if record.step_cursor != cell.steps:
         raise ValueError(f"Record step_cursor {record.step_cursor} != {cell.steps} for {cell.cell_id}")
 
+    # Verify sealed preflight receipt against authoritative contract/source/ExpectedStackPins!
     pre_p = cell_dir / record.preflight_receipt_rel
     if sha256_file_bytes(pre_p) != record.preflight_receipt_sha256:
         raise ValueError(f"Preflight receipt SHA-256 mismatch on disk for {cell.cell_id}")
     pre_rec = Stage4PreflightReceipt.model_validate_json(pre_p.read_text(encoding="utf-8"))
-    if pre_rec.cell_id != cell.cell_id or pre_rec.stack_id != cell.stack_id or pre_rec.host != cell.host:
-        raise ValueError(f"Preflight receipt binding mismatch for {cell.cell_id}")
-    if pre_rec.contract_sha256 != record.contract_sha256 or pre_rec.harness_source_manifest_sha256 != record.harness_source_manifest_sha256:
-        raise ValueError(f"Preflight receipt contract/source SHA mismatch for {cell.cell_id}")
+    if pre_rec.cell_id != cell.cell_id or pre_rec.stack_id != pins.stack_id or pre_rec.host != pins.host:
+        raise ValueError(f"Preflight receipt identity mismatch for {cell.cell_id}")
+    if pre_rec.contract_sha256 != expected_contract_sha256 or pre_rec.harness_source_manifest_sha256 != expected_harness_manifest_sha256:
+        raise ValueError(f"Preflight receipt authoritative contract/source SHA mismatch for {cell.cell_id}")
+    if pre_rec.python_version != pins.python_version:
+        raise ValueError(f"Preflight python_version {pre_rec.python_version} != {pins.python_version}")
+    if pre_rec.installed_tree_sha256 != pins.expected_installed_tree_sha256:
+        raise ValueError(f"Preflight installed_tree_sha256 {pre_rec.installed_tree_sha256} != {pins.expected_installed_tree_sha256}")
+    if pre_rec.installed_distribution_count != len(pins.expected_distributions):
+        raise ValueError(f"Preflight dist count {pre_rec.installed_distribution_count} != {len(pins.expected_distributions)}")
+    if pre_rec.warp_so_sha256 != pins.warp_so_sha256 or pre_rec.warp_clang_so_sha256 != pins.warp_clang_so_sha256:
+        raise ValueError(f"Preflight warp .so SHA mismatch for {cell.cell_id}")
+    if pre_rec.overlay_so_sha256 != pins.overlay_so_sha256:
+        raise ValueError(f"Preflight overlay_so_sha256 {pre_rec.overlay_so_sha256} != {pins.overlay_so_sha256}")
+
+    # Verify live RuntimeProvenanceRecord against ExpectedStackPins!
+    rt = record.runtime_provenance
+    verify_live_runtime_assertions(
+        pins=pins,
+        live_gpu_uuid=rt.gpu_uuid,
+        live_gpu_arch=rt.gpu_arch,
+        live_driver_version=rt.driver_version,
+        live_toolkit_version=rt.warp_cuda_toolkit_version,
+        live_nvrtc_version=rt.warp_nvrtc_version,
+        loaded_maps=rt.loaded_cuda_nvrtc_maps,
+    )
+    if rt.warp_version != pins.warp_version or rt.mujoco_warp_version != pins.mujoco_warp_version:
+        raise ValueError(f"Runtime warp/mjw version mismatch for {cell.cell_id}")
+    if rt.mujoco_version != pins.mujoco_version or rt.numpy_version != pins.numpy_version:
+        raise ValueError(f"Runtime mujoco/numpy version mismatch for {cell.cell_id}")
+    if cell.variant == "ALL_PR" and (rt.overlay_so_sha256 != pins.overlay_so_sha256 or rt.overlay_abi_version != 2):
+        raise ValueError(f"Runtime PR overlay mismatch for {cell.cell_id}")
+    if cell.variant != "ALL_PR" and (rt.overlay_so_sha256 is not None or rt.overlay_abi_version is not None):
+        raise ValueError(f"Unexpected overlay loaded on non-PR cell {cell.cell_id}")
 
     trace_p = cell_dir / record.trace_npz_rel
     t0_p = cell_dir / record.t0_state_npz_rel
@@ -406,18 +460,23 @@ def verify_live_cell_record_and_artifacts(
     if compute_final_seven_field_sha256(loaded.fields) != record.final_seven_field_sha256:
         raise ValueError(f"final_seven_field_sha256 mismatch vs raw trace for {cell.cell_id}")
 
+    # Recompute finiteness directly over all 7 raw trace arrays!
+    raw_all_finite = all(bool(np.all(np.isfinite(loaded.fields[f]))) for f in TRACKED_SEVEN_FIELDS)
+    if not raw_all_finite or not record.all_finite:
+        raise ValueError(f"Non-finite values detected in raw trace for {cell.cell_id}")
+
     mj_u = int(np.bitwise_or.reduce(loaded.mj_overflow_per_step)) if loaded.mj_overflow_per_step.size > 0 else 0
     wp_u = int(np.bitwise_or.reduce(loaded.warp_error_per_step)) if loaded.warp_error_per_step.size > 0 else 0
     if mj_u != record.mj_overflow_union or wp_u != record.warp_error_union:
         raise ValueError(f"Mask union mismatch vs raw trace for {cell.cell_id}: ({mj_u},{wp_u}) != ({record.mj_overflow_union},{record.warp_error_union})")
 
-    if expected_ctrl_seq is not None:
-        if expected_ctrl_seq.dtype != np.dtype("<f4") or expected_ctrl_seq.shape != loaded.applied_ctrl_seq.shape:
-            raise ValueError(f"expected_ctrl_seq shape/dtype mismatch for {cell.cell_id}")
-        if not bool(np.array_equal(loaded.applied_ctrl_seq.view(np.uint32), expected_ctrl_seq.view(np.uint32))):
-            raise ValueError(f"applied_ctrl_seq raw bits mismatch frozen input bundle for {cell.cell_id}")
+    # Bind raw logical_env_ids and applied_ctrl_seq to frozen input bundle!
+    if loaded.logical_env_ids != expected_inputs.logical_env_ids:
+        raise ValueError(f"Trace logical_env_ids {loaded.logical_env_ids} != frozen {expected_inputs.logical_env_ids}")
+    if not bool(np.array_equal(loaded.applied_ctrl_seq.view(np.uint32), expected_inputs.ctrl_seq.view(np.uint32))):
+        raise ValueError(f"applied_ctrl_seq raw bits mismatch frozen input bundle for {cell.cell_id}")
 
-    # Verify raw t0_state.npz contains BOTH pre_<f> and post_<f> for all 11 fields matching record hashes
+    # Verify raw t0_state.npz pre_/post_ 11 fields, bind post_qpos/post_qvel to frozen qpos0/qvel0, and bind post_ 7 fields to trace frame 0!
     exp_shapes = expected_eleven_field_shapes(cell.scene, cell.nworld)
     with np.load(str(t0_p), allow_pickle=False) as tz:
         pre_map: dict[str, Float32Array] = {}
@@ -430,13 +489,30 @@ def verify_live_cell_record_and_artifacts(
                 arr = np.ascontiguousarray(tz[key])
                 if arr.dtype != np.dtype("<f4") or arr.shape != exp_shapes[fname]:
                     raise ValueError(f"{t0_p.name}.{key}: bad dtype/shape {arr.dtype} {arr.shape}")
+                if not bool(np.all(np.isfinite(arr))):
+                    raise ValueError(f"{t0_p.name}.{key}: non-finite values in t0 state")
                 bucket[fname] = arr
     if compute_eleven_field_state_sha256(pre_map, scene=cell.scene, nworld=cell.nworld) != record.t0_pre_capture_eleven_field_sha256:
         raise ValueError(f"t0_state.npz pre_ SHA-256 mismatch for {cell.cell_id}")
     if compute_eleven_field_state_sha256(post_map, scene=cell.scene, nworld=cell.nworld) != record.t0_post_restore_eleven_field_sha256:
         raise ValueError(f"t0_state.npz post_ SHA-256 mismatch for {cell.cell_id}")
+    if not bool(np.array_equal(post_map["qpos"].view(np.uint32), expected_inputs.qpos0.view(np.uint32))):
+        raise ValueError(f"t0 post_qpos raw bits mismatch frozen qpos0 for {cell.cell_id}")
+    if not bool(np.array_equal(post_map["qvel"].view(np.uint32), expected_inputs.qvel0.view(np.uint32))):
+        raise ValueError(f"t0 post_qvel raw bits mismatch frozen qvel0 for {cell.cell_id}")
+    for fname in TRACKED_SEVEN_FIELDS:
+        if not bool(np.array_equal(loaded.fields[fname][0].view(np.uint32), post_map[fname].view(np.uint32))):
+            raise ValueError(f"Trace frame 0 {fname} raw bits mismatch t0_state post_{fname} for {cell.cell_id}")
 
-    if cell.variant != "NONE_W" and (not record.passed or mj_u != 0 or wp_u != 0 or not record.all_finite or not record.physical_witness.passed):
-        raise ValueError(f"Deterministic cell {cell.cell_id} failed gate checks: passed={record.passed}, fail={record.failure_reason}")
+    # Enforce valid execution health for ALL cells (BOTH ALL and NONE: NONE permits divergence, NEVER corrupt execution!)
+    if (
+        not record.passed
+        or mj_u != 0
+        or wp_u != 0
+        or not record.vram_pre.passed
+        or not record.vram_post.passed
+        or not record.physical_witness.passed
+    ):
+        raise ValueError(f"Cell {cell.cell_id} failed execution health gate: passed={record.passed}, fail={record.failure_reason}")
 
     return loaded

@@ -103,15 +103,24 @@ def parse_nvidia_smi_csv(csv_line: str, expected_gpu_uuid: str, captured_utc_iso
     )
 
 
-def capture_gpu_telemetry(expected_gpu_uuid: str) -> GpuTelemetrySnapshot:
-    """Query nvidia-smi for point-in-time GPU telemetry on expected_gpu_uuid."""
+def capture_gpu_telemetry(expected_gpu_uuid: str, *, timeout_s: float = 5.0) -> GpuTelemetrySnapshot:
+    """Query nvidia-smi for point-in-time GPU telemetry on expected_gpu_uuid with bounded timeout."""
     now_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
     cmd = [
         "nvidia-smi", f"--id={expected_gpu_uuid}",
         "--query-gpu=uuid,clocks.current.sm,clocks.current.memory,temperature.gpu,power.draw,utilization.gpu,memory.used,memory.free,memory.total",
         "--format=csv,noheader,nounits",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+    bounded_t = max(0.2, float(timeout_s))
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=bounded_t, check=False)
+    except (subprocess.TimeoutExpired, OSError, subprocess.SubprocessError) as exc:
+        return GpuTelemetrySnapshot(
+            captured_utc_iso=now_iso, gpu_uuid="", sm_clock_mhz=None, mem_clock_mhz=None,
+            temp_c=None, power_w=None, gpu_util_pct=None, mem_used_mib=None, mem_free_mib=None,
+            mem_total_mib=None, telemetry_ok=False, unavailable_fields=("all",),
+            error=f"nvidia_smi_exception:{type(exc).__name__}:{exc}",
+        )
     if proc.returncode != 0 or not proc.stdout.strip():
         return GpuTelemetrySnapshot(
             captured_utc_iso=now_iso, gpu_uuid="", sm_clock_mhz=None, mem_clock_mhz=None,

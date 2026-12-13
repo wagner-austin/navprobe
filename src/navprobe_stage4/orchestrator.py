@@ -27,6 +27,7 @@ from navprobe_stage4.guards import (
 )
 from navprobe_stage4.preflight import (
     StrictLoadedTrace,
+    extract_expected_stack_pins,
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
     verify_staged_harness_manifest,
@@ -120,15 +121,16 @@ def run_cell_with_guards(
     limits: HostVramLimits,
     venv_python: pathlib.Path,
     contract_path: pathlib.Path,
-    contract_sha256: str,
+    expected_contract_sha256: str,
     harness_root: pathlib.Path,
     harness_manifest_path: pathlib.Path,
+    expected_harness_manifest_sha256: str,
     scratch_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
     host_deadline_monotonic: float,
     poll_interval_s: float = 1.0,
-    telemetry_fn: Callable[[str], GpuTelemetrySnapshot] = capture_gpu_telemetry,
+    telemetry_fn: Callable[[str, float], GpuTelemetrySnapshot] | None = None,
     cmd_override: list[str] | None = None,
 ) -> tuple[int, Stage4TimeoutReceipt | None, Stage4VramStopReceipt | None]:
     """Run fresh-process worker enforcing BOTH shared host wall-clock deadline AND in-flight total-device VRAM cap."""
@@ -164,9 +166,10 @@ def run_cell_with_guards(
             "nice", "-n", "10",
             str(venv_python), "-m", "navprobe_stage4.worker",
             "--contract", str(contract_path),
-            "--expected-contract-sha256", contract_sha256,
+            "--expected-contract-sha256", expected_contract_sha256,
             "--harness-root", str(harness_root),
             "--harness-manifest", str(harness_manifest_path),
+            "--expected-harness-manifest-sha256", expected_harness_manifest_sha256,
             "--cell-id", cell.cell_id,
             "--scratch-root", str(scratch_root),
             "--assets-root", str(assets_root),
@@ -189,73 +192,160 @@ def run_cell_with_guards(
 
     with stdout_p.open("w", encoding="utf-8") as fout, stderr_p.open("w", encoding="utf-8") as ferr:
         proc = subprocess.Popen(cmd, env=env, stdout=fout, stderr=ferr, start_new_session=True)
-        while True:
-            rc_opt = proc.poll()
-            if rc_opt is not None:
-                return rc_opt, None, None
+        try:
+            while True:
+                rc_opt = proc.poll()
+                if rc_opt is not None:
+                    return rc_opt, None, None
 
-            now = time.monotonic()
-            if now >= effective_deadline:
-                rc = _terminate_process_group(proc)
-                receipt = Stage4TimeoutReceipt(
-                    cell_id=cell.cell_id,
-                    execution_order=cell.execution_order,
-                    host=cell.host,
-                    stack_id=cell.stack_id,
-                    watchdog_timeout_s=cell.watchdog_timeout_s,
-                    effective_timeout_s=effective_timeout_s,
-                    timeout_reason=timeout_reason,
-                    elapsed_wall_s=time.monotonic() - t0,
-                    terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                    exit_code=rc,
-                    stdout_log_rel=f"logs/{stdout_p.name}",
-                    stderr_log_rel=f"logs/{stderr_p.name}",
-                )
-                (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(
-                    receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-                )
-                return rc, receipt, None
+                now = time.monotonic()
+                if now >= effective_deadline:
+                    rc = _terminate_process_group(proc)
+                    receipt = Stage4TimeoutReceipt(
+                        cell_id=cell.cell_id,
+                        execution_order=cell.execution_order,
+                        host=cell.host,
+                        stack_id=cell.stack_id,
+                        watchdog_timeout_s=cell.watchdog_timeout_s,
+                        effective_timeout_s=effective_timeout_s,
+                        timeout_reason=timeout_reason,
+                        elapsed_wall_s=time.monotonic() - t0,
+                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                        exit_code=rc,
+                        stdout_log_rel=f"logs/{stdout_p.name}",
+                        stderr_log_rel=f"logs/{stderr_p.name}",
+                    )
+                    (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(
+                        receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+                    )
+                    return rc, receipt, None
 
-            # In-flight total-device VRAM monitor enforcing hard cap while child is running
-            tel = telemetry_fn(limits.gpu_uuid)
-            if tel.telemetry_ok and tel.mem_used_mib is not None and tel.mem_used_mib > limits.max_total_device_used_mib:
-                rc = _terminate_process_group(proc)
-                v_receipt = Stage4VramStopReceipt(
-                    cell_id=cell.cell_id,
-                    execution_order=cell.execution_order,
-                    host=cell.host,
-                    stack_id=cell.stack_id,
-                    max_total_device_used_mib=limits.max_total_device_used_mib,
-                    observed_mem_used_mib=tel.mem_used_mib,
-                    observed_mem_free_mib=tel.mem_free_mib,
-                    elapsed_wall_s=time.monotonic() - t0,
-                    terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                    exit_code=rc,
-                    stdout_log_rel=f"logs/{stdout_p.name}",
-                    stderr_log_rel=f"logs/{stderr_p.name}",
-                )
-                (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
-                    v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-                )
-                return rc, None, v_receipt
+                # Bounded in-flight total-device VRAM monitor: fails closed on exception, unhealthy telemetry, slow overrun, or cap breach!
+                tel_timeout = min(5.0, max(0.2, effective_deadline - time.monotonic()))
+                try:
+                    if telemetry_fn is not None:
+                        tel = telemetry_fn(limits.gpu_uuid, tel_timeout)
+                    else:
+                        tel = capture_gpu_telemetry(limits.gpu_uuid, timeout_s=tel_timeout)
+                except Exception as exc:
+                    rc = _terminate_process_group(proc)
+                    v_receipt = Stage4VramStopReceipt(
+                        cell_id=cell.cell_id,
+                        execution_order=cell.execution_order,
+                        host=cell.host,
+                        stack_id=cell.stack_id,
+                        stop_reason="telemetry_exception",
+                        max_total_device_used_mib=limits.max_total_device_used_mib,
+                        observed_mem_used_mib=None,
+                        observed_mem_free_mib=None,
+                        telemetry_error=f"{type(exc).__name__}:{exc}",
+                        elapsed_wall_s=time.monotonic() - t0,
+                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                        exit_code=rc,
+                        stdout_log_rel=f"logs/{stdout_p.name}",
+                        stderr_log_rel=f"logs/{stderr_p.name}",
+                    )
+                    (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
+                        v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+                    )
+                    return rc, None, v_receipt
 
-            sleep_s = min(poll_interval_s, max(0.01, effective_deadline - time.monotonic()))
-            time.sleep(sleep_s)
+                # Re-check deadline right after synchronous telemetry in case slow telemetry crossed the deadline!
+                if time.monotonic() >= effective_deadline:
+                    rc = _terminate_process_group(proc)
+                    receipt = Stage4TimeoutReceipt(
+                        cell_id=cell.cell_id,
+                        execution_order=cell.execution_order,
+                        host=cell.host,
+                        stack_id=cell.stack_id,
+                        watchdog_timeout_s=cell.watchdog_timeout_s,
+                        effective_timeout_s=effective_timeout_s,
+                        timeout_reason=timeout_reason,
+                        elapsed_wall_s=time.monotonic() - t0,
+                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                        exit_code=rc,
+                        stdout_log_rel=f"logs/{stdout_p.name}",
+                        stderr_log_rel=f"logs/{stderr_p.name}",
+                    )
+                    (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(
+                        receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+                    )
+                    return rc, receipt, None
+
+                if not tel.telemetry_ok or tel.mem_used_mib is None:
+                    rc = _terminate_process_group(proc)
+                    v_receipt = Stage4VramStopReceipt(
+                        cell_id=cell.cell_id,
+                        execution_order=cell.execution_order,
+                        host=cell.host,
+                        stack_id=cell.stack_id,
+                        stop_reason="telemetry_unhealthy",
+                        max_total_device_used_mib=limits.max_total_device_used_mib,
+                        observed_mem_used_mib=tel.mem_used_mib,
+                        observed_mem_free_mib=tel.mem_free_mib,
+                        telemetry_error=tel.error or "unhealthy_telemetry_or_missing_vram",
+                        elapsed_wall_s=time.monotonic() - t0,
+                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                        exit_code=rc,
+                        stdout_log_rel=f"logs/{stdout_p.name}",
+                        stderr_log_rel=f"logs/{stderr_p.name}",
+                    )
+                    (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
+                        v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+                    )
+                    return rc, None, v_receipt
+
+                if tel.mem_used_mib > limits.max_total_device_used_mib:
+                    rc = _terminate_process_group(proc)
+                    v_receipt = Stage4VramStopReceipt(
+                        cell_id=cell.cell_id,
+                        execution_order=cell.execution_order,
+                        host=cell.host,
+                        stack_id=cell.stack_id,
+                        stop_reason="vram_cap_exceeded",
+                        max_total_device_used_mib=limits.max_total_device_used_mib,
+                        observed_mem_used_mib=tel.mem_used_mib,
+                        observed_mem_free_mib=tel.mem_free_mib,
+                        telemetry_error="",
+                        elapsed_wall_s=time.monotonic() - t0,
+                        terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                        exit_code=rc,
+                        stdout_log_rel=f"logs/{stdout_p.name}",
+                        stderr_log_rel=f"logs/{stderr_p.name}",
+                    )
+                    (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
+                        v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+                    )
+                    return rc, None, v_receipt
+
+                sleep_s = min(poll_interval_s, max(0.01, effective_deadline - time.monotonic()))
+                time.sleep(sleep_s)
+        finally:
+            if proc.poll() is None:
+                _terminate_process_group(proc)
 
 
 def run_host_matrix(
     *,
     contract_path: pathlib.Path,
+    expected_contract_sha256: str,
     harness_root: pathlib.Path,
     harness_manifest_path: pathlib.Path,
+    expected_harness_manifest_sha256: str,
     host: HostId,
     scratch_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
 ) -> int:
-    """Execute all planned Stage 4 cells for host in strict execution_order with fail-closed gates."""
+    """Execute all planned Stage 4 cells for host in strict execution_order with authoritative hash bindings and fail-closed gates."""
     contract_sha = sha256_file_bytes(contract_path)
-    verify_staged_harness_manifest(harness_root=harness_root, manifest_path=harness_manifest_path)
+    if contract_sha != expected_contract_sha256:
+        raise RuntimeError(f"Authoritative contract SHA-256 mismatch: {contract_sha} != {expected_contract_sha256}")
+    manifest_sha = verify_staged_harness_manifest(harness_root=harness_root, manifest_path=harness_manifest_path)
+    if manifest_sha != expected_harness_manifest_sha256:
+        raise RuntimeError(
+            f"Authoritative harness manifest SHA-256 mismatch: {manifest_sha} != {expected_harness_manifest_sha256}"
+        )
 
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
     all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
@@ -266,18 +356,18 @@ def run_host_matrix(
     if not host_cells:
         raise ValueError(f"No cells planned for host {host}")
     cell_by_id = {c.cell_id: c for c in host_cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in host_cells}
     limits = limits_for_host(host)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Pre-verify frozen input bundles for all host cells
-    ctrl_by_bundle_sha = {}
+    inputs_by_bundle_sha = {}
     for c in host_cells:
-        if c.input_bundle_sha256 not in ctrl_by_bundle_sha:
-            loaded_in = verify_and_load_frozen_input_bundle(
+        if c.input_bundle_sha256 not in inputs_by_bundle_sha:
+            inputs_by_bundle_sha[c.input_bundle_sha256] = verify_and_load_frozen_input_bundle(
                 assets_root / c.input_bundle_rel, c.input_bundle_sha256,
                 scene=c.scene, nworld=c.nworld, steps=c.steps,
             )
-            ctrl_by_bundle_sha[c.input_bundle_sha256] = loaded_in.ctrl_seq
 
     # Live resident compute-app + VRAM preflight gate (fail-closed!)
     apps = query_resident_compute_apps(limits.gpu_uuid)
@@ -350,9 +440,10 @@ def run_host_matrix(
                 limits=limits,
                 venv_python=venv_py,
                 contract_path=contract_path,
-                contract_sha256=contract_sha,
+                expected_contract_sha256=expected_contract_sha256,
                 harness_root=harness_root,
                 harness_manifest_path=harness_manifest_path,
+                expected_harness_manifest_sha256=expected_harness_manifest_sha256,
                 scratch_root=scratch_root,
                 assets_root=assets_root,
                 out_dir=out_dir,
@@ -363,8 +454,8 @@ def run_host_matrix(
                 return 3
             if vram_rec is not None:
                 print(
-                    f"[{host}] STOP: In-flight VRAM cap exceeded on {cell.cell_id}: "
-                    f"{vram_rec.observed_mem_used_mib:.1f} > {vram_rec.max_total_device_used_mib:.1f} MiB",
+                    f"[{host}] STOP: In-flight VRAM guard ({vram_rec.stop_reason}) on {cell.cell_id}: "
+                    f"used={vram_rec.observed_mem_used_mib} limit={vram_rec.max_total_device_used_mib:.1f} MiB err={vram_rec.telemetry_error}",
                     flush=True,
                 )
                 return 5
@@ -377,9 +468,12 @@ def run_host_matrix(
             rec = Stage4CellRecord.model_validate_json(rec_path.read_text(encoding="utf-8"))
             loaded = verify_live_cell_record_and_artifacts(
                 cell=cell,
+                pins=pins_by_stack[cell.stack_id],
+                expected_contract_sha256=expected_contract_sha256,
+                expected_harness_manifest_sha256=expected_harness_manifest_sha256,
                 record=rec,
                 cell_dir=out_dir,
-                expected_ctrl_seq=ctrl_by_bundle_sha[cell.input_bundle_sha256],
+                expected_inputs=inputs_by_bundle_sha[cell.input_bundle_sha256],
             )
             completed_records[cell.cell_id] = rec
             loaded_traces[cell.cell_id] = loaded
@@ -435,8 +529,10 @@ def run_host_matrix(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run Stage 4 host benchmark matrix in strict execution order.")
     ap.add_argument("--contract", type=pathlib.Path, required=True)
+    ap.add_argument("--expected-contract-sha256", type=str, required=True)
     ap.add_argument("--harness-root", type=pathlib.Path, required=True)
     ap.add_argument("--harness-manifest", type=pathlib.Path, required=True)
+    ap.add_argument("--expected-harness-manifest-sha256", type=str, required=True)
     ap.add_argument("--host", type=str, choices=("diphtheria", "demure", "lavender"), required=True)
     ap.add_argument("--scratch-root", type=pathlib.Path, required=True)
     ap.add_argument("--assets-root", type=pathlib.Path, required=True)
@@ -445,8 +541,10 @@ def main(argv: list[str] | None = None) -> int:
     host_lit: HostId = args.host
     return run_host_matrix(
         contract_path=args.contract,
+        expected_contract_sha256=args.expected_contract_sha256,
         harness_root=args.harness_root,
         harness_manifest_path=args.harness_manifest,
+        expected_harness_manifest_sha256=args.expected_harness_manifest_sha256,
         host=host_lit,
         scratch_root=args.scratch_root,
         assets_root=args.assets_root,

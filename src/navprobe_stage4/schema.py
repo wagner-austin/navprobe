@@ -473,7 +473,7 @@ class Stage4FailureReceipt(StrictStage4Model):
     execution_order: int = Field(ge=0)
     host: HostId
     stack_id: StackId
-    failed_phase: Literal["preflight", "gpu_init", "capture_restore", "rollout", "cpu_witness", "save_record"]
+    failed_phase: Literal["preflight", "gpu_init", "capture_restore", "rollout", "post_telemetry", "cpu_witness", "save_record"]
     completed_steps: int = Field(ge=0)
     raw_rollout_npz_rel: str | None
     t0_state_npz_rel: str | None
@@ -483,16 +483,18 @@ class Stage4FailureReceipt(StrictStage4Model):
 
 
 class Stage4VramStopReceipt(StrictStage4Model):
-    """Explicit receipt written when the in-flight VRAM monitor terminates a worker exceeding host cap."""
+    """Explicit receipt written when the in-flight VRAM monitor stops a worker on cap breach or unhealthy telemetry."""
 
     schema_version: Literal["stage4_vram_stop_receipt_v1"] = "stage4_vram_stop_receipt_v1"
     cell_id: str
     execution_order: int = Field(ge=0)
     host: HostId
     stack_id: StackId
+    stop_reason: Literal["vram_cap_exceeded", "telemetry_unhealthy", "telemetry_exception"]
     max_total_device_used_mib: float = Field(gt=0.0)
-    observed_mem_used_mib: float
+    observed_mem_used_mib: float | None
     observed_mem_free_mib: float | None
+    telemetry_error: str = ""
     elapsed_wall_s: float = Field(ge=0.0)
     terminated_utc_iso: str
     exit_code: int | None
