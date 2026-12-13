@@ -605,11 +605,11 @@ def test_22_delivered_raw_preservation_boundary_without_gpu(tmp_path: pathlib.Pa
 def test_23_real_venv_preflight_passes_cpu_only_all_diphtheria_stacks() -> None:
     """Exercise verify_expected_stack_preflight directly inside all 5 staged diphtheria venvs under CUDA_VISIBLE_DEVICES='' (ZERO GPU)."""
     scratch = pathlib.Path("/home/corvis/scratch/navprobe-stage4")
-    cpath = scratch / "assets" / "stage4_contract_v5_2.json"
+    cpath = scratch / "assets" / "stage4_contract_v5_2_1.json"
     mpath = scratch / "assets" / "harness_source_SHA256SUMS.txt"
     hroot = scratch / "src_navprobe_stage4"
     if not (cpath.is_file() and mpath.is_file() and (scratch / "venvs/S0_BASE/bin/python").is_file()):
-        pytest.skip("Staged diphtheria venvs/v5.2 assets not present on this host")
+        pytest.skip("Staged diphtheria venvs/v5.2.1 assets not present on this host")
 
     c_sha = hashlib.sha256(cpath.read_bytes()).hexdigest()
     m_sha = hashlib.sha256(mpath.read_bytes()).hexdigest()
