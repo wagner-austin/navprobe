@@ -1,0 +1,436 @@
+"""Fresh-process Stage 5 live GPU worker CLI (training and held-out ALL_W evaluation)."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import os
+import pathlib
+import uuid
+
+import numpy as np
+
+from navprobe_stage5.cache_audit import persist_cache_snapshot
+from navprobe_stage5.guards import (
+    capture_gpu_telemetry,
+    evaluate_dual_vram_guard,
+    verify_isolated_caches,
+)
+from navprobe_stage5.loops import (
+    execute_eval_loop,
+    execute_train_loop,
+    sha256_file,
+    verify_harness_source_manifest,
+)
+from navprobe_stage5.schema import (
+    EvalRunRecord,
+    PlannedEvalRun,
+    PlannedTrainRun,
+    Stage5Contract,
+    TrainRunRecord,
+)
+from navprobe_stage5.sim_backend import GpuMujocoWarpBackend
+
+
+def _run_train_live(
+    *,
+    contract: Stage5Contract,
+    contract_sha: str,
+    harness_sha: str,
+    preflight_rel: str,
+    preflight_sha: str,
+    plan: PlannedTrainRun,
+    scratch_root: pathlib.Path,
+    assets_root: pathlib.Path,
+    out_dir: pathlib.Path,
+) -> TrainRunRecord:
+    start_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    limits = contract.host_limits
+    xdg_p, cuda_p, xdg_init, cuda_init, xdg_pre_sha, cuda_pre_sha, cache_run_id = (
+        verify_isolated_caches(
+            os.environ,
+            scratch_root=scratch_root,
+            expected_host=limits.host,
+            expected_cohort_id=plan.cache_cohort_id,
+            cache_role=plan.cache_role,
+        )
+    )
+    xdg_pre_rec = persist_cache_snapshot(
+        cache_dir=xdg_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.run_id}_worker_pre_xdg_leaves.tsv",
+    )
+    cuda_pre_rec = persist_cache_snapshot(
+        cache_dir=cuda_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.run_id}_worker_pre_cuda_leaves.tsv",
+    )
+    tel_pre = capture_gpu_telemetry(limits.gpu_uuid, tolerance_mib=limits.mem_accounting_tolerance_mib)
+    vram_pre = evaluate_dual_vram_guard(
+        limits=limits,
+        phase="prelaunch",
+        telemetry=tel_pre,
+        wp_pool_highwater_mib=0.0,
+        wp_pool_highwater_source="prelaunch_zero",
+    )
+    if not vram_pre.passed:
+        raise RuntimeError(f"Prelaunch VRAM guard failed: {vram_pre.reasons}")
+
+    backend = GpuMujocoWarpBackend(
+        env_cfg=contract.env,
+        variant=plan.variant,
+        nworld=contract.env.nworld,
+        expected_gpu_uuid=limits.gpu_uuid,
+        expected_gpu_arch=limits.gpu_arch,
+        expected_driver_version=limits.driver_version,
+        overlay_so_path=(assets_root / contract.overlay_so_rel)
+        if plan.variant == "ALL_PR"
+        else None,
+        overlay_so_sha256=contract.overlay_so_sha256 if plan.variant == "ALL_PR" else None,
+    )
+    try:
+        res = execute_train_loop(
+            backend=backend,
+            run_id=plan.run_id,
+            seed=plan.seed,
+            env_cfg=contract.env,
+            reward_cfg=contract.reward,
+            ppo_cfg=contract.ppo,
+            out_dir=out_dir,
+        )
+        pool_mib, pool_src = backend.wp_pool_highwater_mib()
+        prov = backend.runtime_provenance(contract.ppo)
+    finally:
+        backend.close()
+
+    tel_post = capture_gpu_telemetry(
+        limits.gpu_uuid, tolerance_mib=limits.mem_accounting_tolerance_mib
+    )
+    vram_post = evaluate_dual_vram_guard(
+        limits=limits,
+        phase="post_run",
+        telemetry=tel_post,
+        wp_pool_highwater_mib=pool_mib,
+        wp_pool_highwater_source=pool_src,
+    )
+    xdg_post_rec = persist_cache_snapshot(
+        cache_dir=xdg_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.run_id}_worker_post_xdg_leaves.tsv",
+    )
+    cuda_post_rec = persist_cache_snapshot(
+        cache_dir=cuda_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.run_id}_worker_post_cuda_leaves.tsv",
+    )
+    fails: list[str] = []
+    if res.mj_overflow_union != 0:
+        fails.append(f"mj_overflow_union={res.mj_overflow_union}")
+    if res.warp_error_union != 0:
+        fails.append(f"warp_error_union={res.warp_error_union}")
+    if not res.all_finite:
+        fails.append("nonfinite_sim_state")
+    if not vram_post.passed:
+        fails.append(f"vram_post_failed:{vram_post.reasons}")
+
+    record = TrainRunRecord(
+        run_id=plan.run_id,
+        run_order=plan.run_order,
+        segment=plan.segment,
+        variant=plan.variant,
+        seed=plan.seed,
+        repeat=plan.repeat,
+        process_uuid=str(uuid.uuid4()),
+        pid=os.getpid(),
+        start_utc_iso=start_iso,
+        end_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        contract_sha256=contract_sha,
+        harness_source_manifest_sha256=harness_sha,
+        preflight_receipt_rel=preflight_rel,
+        preflight_receipt_sha256=preflight_sha,
+        cache_run_id=cache_run_id,
+        cache_cohort_id=plan.cache_cohort_id,
+        cache_role=plan.cache_role,
+        xdg_cache_init_entries=xdg_init,
+        cuda_cache_init_entries=cuda_init,
+        xdg_cache_pre_sha256=xdg_pre_sha,
+        cuda_cache_pre_sha256=cuda_pre_sha,
+        xdg_cache_pre_manifest_rel=xdg_pre_rec.manifest_rel,
+        cuda_cache_pre_manifest_rel=cuda_pre_rec.manifest_rel,
+        xdg_cache_post_entries=xdg_post_rec.entries,
+        cuda_cache_post_entries=cuda_post_rec.entries,
+        xdg_cache_post_sha256=xdg_post_rec.tree_sha256,
+        cuda_cache_post_sha256=cuda_post_rec.tree_sha256,
+        xdg_cache_post_manifest_rel=xdg_post_rec.manifest_rel,
+        cuda_cache_post_manifest_rel=cuda_post_rec.manifest_rel,
+        rollouts_npz_rel=res.rollouts_npz_rel,
+        rollouts_npz_sha256=res.rollouts_npz_sha256,
+        metrics_npz_rel=res.metrics_npz_rel,
+        metrics_npz_sha256=res.metrics_npz_sha256,
+        checkpoint_rels=res.checkpoint_rels,
+        checkpoint_sha256s=res.checkpoint_sha256s,
+        mj_overflow_union=res.mj_overflow_union,
+        warp_error_union=res.warp_error_union,
+        all_finite=res.all_finite,
+        total_resets=res.total_resets,
+        final_episode_indices=res.final_episode_indices,
+        timing=res.timing,
+        update_summaries=res.update_summaries,
+        runtime_provenance=prov,
+        telemetry_pre=tel_pre,
+        telemetry_post=tel_post,
+        vram_guard_post=vram_post,
+        wp_pool_highwater_mib=pool_mib,
+        passed=(len(fails) == 0),
+        failure_reason=";".join(fails) if fails else None,
+    )
+    rec_path = out_dir / "runs" / plan.run_id / "run_record.json"
+    rec_path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return record
+
+
+def _run_eval_live(
+    *,
+    contract: Stage5Contract,
+    contract_sha: str,
+    harness_sha: str,
+    preflight_rel: str,
+    preflight_sha: str,
+    plan: PlannedEvalRun,
+    scratch_root: pathlib.Path,
+    assets_root: pathlib.Path,
+    out_dir: pathlib.Path,
+) -> EvalRunRecord:
+    start_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    limits = contract.host_limits
+    xdg_p, cuda_p, xdg_init, cuda_init, xdg_pre_sha, cuda_pre_sha, cache_run_id = (
+        verify_isolated_caches(
+            os.environ,
+            scratch_root=scratch_root,
+            expected_host=limits.host,
+            expected_cohort_id=plan.cache_cohort_id,
+            cache_role=plan.cache_role,
+        )
+    )
+    xdg_pre_rec = persist_cache_snapshot(
+        cache_dir=xdg_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.eval_id}_worker_pre_xdg_leaves.tsv",
+    )
+    cuda_pre_rec = persist_cache_snapshot(
+        cache_dir=cuda_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.eval_id}_worker_pre_cuda_leaves.tsv",
+    )
+    init_path = assets_root / contract.env.eval_frozen_init_rel
+    init_sha = sha256_file(init_path)
+    if init_sha != contract.env.eval_frozen_init_sha256:
+        raise ValueError(
+            f"Eval frozen init SHA-256 mismatch: {init_sha} != {contract.env.eval_frozen_init_sha256}"
+        )
+    with np.load(init_path, allow_pickle=False) as zf:
+        init_qpos = np.ascontiguousarray(zf["qpos"], dtype=np.float32)
+        init_qvel = np.ascontiguousarray(zf["qvel"], dtype=np.float32)
+
+    ckpt_tag = f"u{plan.checkpoint_update:02d}"
+    ckpt_path = out_dir / "runs" / plan.source_run_id / f"ckpt_{ckpt_tag}.npz"
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"Missing checkpoint for eval {plan.eval_id}: {ckpt_path}")
+    ckpt_sha = sha256_file(ckpt_path)
+
+    tel_pre = capture_gpu_telemetry(limits.gpu_uuid, tolerance_mib=limits.mem_accounting_tolerance_mib)
+    vram_pre = evaluate_dual_vram_guard(
+        limits=limits,
+        phase="prelaunch",
+        telemetry=tel_pre,
+        wp_pool_highwater_mib=0.0,
+        wp_pool_highwater_source="prelaunch_zero",
+    )
+    if not vram_pre.passed:
+        raise RuntimeError(f"Prelaunch VRAM guard failed for eval: {vram_pre.reasons}")
+
+    backend = GpuMujocoWarpBackend(
+        env_cfg=contract.env,
+        variant="ALL_W",
+        nworld=contract.env.eval_nworld,
+        expected_gpu_uuid=limits.gpu_uuid,
+        expected_gpu_arch=limits.gpu_arch,
+        expected_driver_version=limits.driver_version,
+        overlay_so_path=None,
+        overlay_so_sha256=None,
+    )
+    try:
+        res = execute_eval_loop(
+            backend=backend,
+            eval_id=plan.eval_id,
+            checkpoint_path=ckpt_path,
+            init_qpos=init_qpos,
+            init_qvel=init_qvel,
+            env_cfg=contract.env,
+            reward_cfg=contract.reward,
+            ppo_cfg=contract.ppo,
+            out_dir=out_dir,
+        )
+        pool_mib, pool_src = backend.wp_pool_highwater_mib()
+        prov = backend.runtime_provenance(contract.ppo)
+    finally:
+        backend.close()
+
+    tel_post = capture_gpu_telemetry(
+        limits.gpu_uuid, tolerance_mib=limits.mem_accounting_tolerance_mib
+    )
+    vram_post = evaluate_dual_vram_guard(
+        limits=limits,
+        phase="post_run",
+        telemetry=tel_post,
+        wp_pool_highwater_mib=pool_mib,
+        wp_pool_highwater_source=pool_src,
+    )
+    xdg_post_rec = persist_cache_snapshot(
+        cache_dir=xdg_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.eval_id}_worker_post_xdg_leaves.tsv",
+    )
+    cuda_post_rec = persist_cache_snapshot(
+        cache_dir=cuda_p,
+        out_dir=out_dir,
+        manifest_rel=f"cache_manifests/{plan.eval_id}_worker_post_cuda_leaves.tsv",
+    )
+    fails: list[str] = []
+    if res.mj_overflow_union != 0:
+        fails.append(f"mj_overflow_union={res.mj_overflow_union}")
+    if res.warp_error_union != 0:
+        fails.append(f"warp_error_union={res.warp_error_union}")
+    if not res.all_finite:
+        fails.append("nonfinite_eval_state")
+    if not vram_post.passed:
+        fails.append(f"vram_post_failed:{vram_post.reasons}")
+
+    record = EvalRunRecord(
+        eval_id=plan.eval_id,
+        eval_order=plan.eval_order,
+        source_run_id=plan.source_run_id,
+        source_variant=plan.source_variant,
+        source_seed=plan.source_seed,
+        source_repeat=plan.source_repeat,
+        checkpoint_update=plan.checkpoint_update,
+        checkpoint_sha256=ckpt_sha,
+        process_uuid=str(uuid.uuid4()),
+        pid=os.getpid(),
+        start_utc_iso=start_iso,
+        end_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        contract_sha256=contract_sha,
+        harness_source_manifest_sha256=harness_sha,
+        preflight_receipt_rel=preflight_rel,
+        preflight_receipt_sha256=preflight_sha,
+        eval_frozen_init_sha256=init_sha,
+        cache_run_id=cache_run_id,
+        cache_cohort_id=plan.cache_cohort_id,
+        cache_role=plan.cache_role,
+        xdg_cache_init_entries=xdg_init,
+        cuda_cache_init_entries=cuda_init,
+        xdg_cache_pre_sha256=xdg_pre_sha,
+        cuda_cache_pre_sha256=cuda_pre_sha,
+        xdg_cache_pre_manifest_rel=xdg_pre_rec.manifest_rel,
+        cuda_cache_pre_manifest_rel=cuda_pre_rec.manifest_rel,
+        xdg_cache_post_entries=xdg_post_rec.entries,
+        cuda_cache_post_entries=cuda_post_rec.entries,
+        xdg_cache_post_sha256=xdg_post_rec.tree_sha256,
+        cuda_cache_post_sha256=cuda_post_rec.tree_sha256,
+        xdg_cache_post_manifest_rel=xdg_post_rec.manifest_rel,
+        cuda_cache_post_manifest_rel=cuda_post_rec.manifest_rel,
+        eval_trace_npz_rel=res.eval_trace_npz_rel,
+        eval_trace_npz_sha256=res.eval_trace_npz_sha256,
+        mj_overflow_union=res.mj_overflow_union,
+        warp_error_union=res.warp_error_union,
+        all_finite=res.all_finite,
+        mean_return=res.mean_return,
+        median_return=res.median_return,
+        std_return=res.std_return,
+        mean_episode_length=res.mean_episode_length,
+        terminated_fraction=res.terminated_fraction,
+        eval_wall_s=res.eval_wall_s,
+        runtime_provenance=prov,
+        telemetry_pre=tel_pre,
+        telemetry_post=tel_post,
+        vram_guard_post=vram_post,
+        wp_pool_highwater_mib=pool_mib,
+        passed=(len(fails) == 0),
+        failure_reason=";".join(fails) if fails else None,
+    )
+    rec_path = out_dir / "evals" / plan.eval_id / "eval_record.json"
+    rec_path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return record
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Execute one Stage 5 fresh-process train or eval run.")
+    ap.add_argument("--mode", choices=("train", "eval"), required=True)
+    ap.add_argument("--contract", type=pathlib.Path, required=True)
+    ap.add_argument("--expected-contract-sha256", type=str, required=True)
+    ap.add_argument("--harness-root", type=pathlib.Path, required=True)
+    ap.add_argument("--harness-manifest", type=pathlib.Path, required=True)
+    ap.add_argument("--expected-harness-manifest-sha256", type=str, required=True)
+    ap.add_argument("--preflight-receipt-rel", type=str, required=True)
+    ap.add_argument("--preflight-receipt-sha256", type=str, required=True)
+    ap.add_argument("--item-id", type=str, required=True)
+    ap.add_argument("--scratch-root", type=pathlib.Path, required=True)
+    ap.add_argument("--assets-root", type=pathlib.Path, required=True)
+    ap.add_argument("--out-dir", type=pathlib.Path, required=True)
+    args = ap.parse_args(argv)
+
+    contract_sha = sha256_file(args.contract)
+    if contract_sha != args.expected_contract_sha256:
+        raise ValueError(
+            f"Contract SHA-256 mismatch: {contract_sha} != {args.expected_contract_sha256}"
+        )
+    harness_sha = verify_harness_source_manifest(
+        args.harness_root, args.harness_manifest, args.expected_harness_manifest_sha256
+    )
+    contract = Stage5Contract.model_validate_json(args.contract.read_text(encoding="utf-8"))
+
+    if args.mode == "train":
+        plan_t = next((r for r in contract.planned_train_runs if r.run_id == args.item_id), None)
+        if plan_t is None:
+            raise ValueError(f"Unknown train run_id {args.item_id!r}")
+        rec_t = _run_train_live(
+            contract=contract,
+            contract_sha=contract_sha,
+            harness_sha=harness_sha,
+            preflight_rel=args.preflight_receipt_rel,
+            preflight_sha=args.preflight_receipt_sha256,
+            plan=plan_t,
+            scratch_root=args.scratch_root,
+            assets_root=args.assets_root,
+            out_dir=args.out_dir,
+        )
+        print(
+            f"TRAIN_DONE {rec_t.run_id} passed={rec_t.passed} wall={rec_t.timing.total_train_wall_s:.2f}s "
+            f"sim={rec_t.timing.sim_step_wall_s:.2f}s ppo={rec_t.timing.ppo_update_wall_s:.2f}s "
+            f"fail={rec_t.failure_reason or 'none'}"
+        )
+        return 0 if rec_t.passed else 2
+
+    plan_e = next((r for r in contract.planned_eval_runs if r.eval_id == args.item_id), None)
+    if plan_e is None:
+        raise ValueError(f"Unknown eval_id {args.item_id!r}")
+    rec_e = _run_eval_live(
+        contract=contract,
+        contract_sha=contract_sha,
+        harness_sha=harness_sha,
+        preflight_rel=args.preflight_receipt_rel,
+        preflight_sha=args.preflight_receipt_sha256,
+        plan=plan_e,
+        scratch_root=args.scratch_root,
+        assets_root=args.assets_root,
+        out_dir=args.out_dir,
+    )
+    print(
+        f"EVAL_DONE {rec_e.eval_id} passed={rec_e.passed} mean_ret={rec_e.mean_return:.3f} "
+        f"wall={rec_e.eval_wall_s:.2f}s fail={rec_e.failure_reason or 'none'}"
+    )
+    return 0 if rec_e.passed else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
