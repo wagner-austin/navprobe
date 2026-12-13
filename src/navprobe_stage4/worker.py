@@ -22,6 +22,7 @@ from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
     limits_for_host,
+    snapshot_cache_dir_leaves,
     verify_isolated_cell_caches,
 )
 from navprobe_stage4.overlay import OverlayPRSession, PureWheelObserver, WarpArrayLike
@@ -192,8 +193,12 @@ def run_single_cell_live(
         preflight_path.write_bytes(preflight_bytes)
         preflight_sha = hashlib.sha256(preflight_bytes).hexdigest()
 
-        xdg_p, cuda_p, xdg_init, cuda_init = verify_isolated_cell_caches(
-            os.environ, scratch_root=scratch_root, require_initial_empty=True
+        xdg_p, cuda_p, xdg_init, cuda_init, xdg_pre_sha, cuda_pre_sha, cache_run_id = verify_isolated_cell_caches(
+            os.environ,
+            scratch_root=scratch_root,
+            expected_host=cell.host,
+            expected_cohort_id=cell.cache_cohort_id,
+            cache_role=cell.cache_role,
         )
 
         # 2. Verify 194-file scene closure and frozen input bundle
@@ -505,6 +510,8 @@ def run_single_cell_live(
         if not vram_post.passed:
             fail_reasons.append(f"vram_post_failed:{vram_post.reasons}")
 
+        xdg_post_n, xdg_post_sha = snapshot_cache_dir_leaves(xdg_p)
+        cuda_post_n, cuda_post_sha = snapshot_cache_dir_leaves(cuda_p)
         end_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
         record = Stage4CellRecord(
             cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
@@ -516,8 +523,12 @@ def run_single_cell_live(
             contract_sha256=preflight_rec.contract_sha256,
             harness_source_manifest_sha256=preflight_rec.harness_source_manifest_sha256,
             preflight_receipt_rel=preflight_path.name, preflight_receipt_sha256=preflight_sha,
+            cache_run_id=cache_run_id, cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
             xdg_cache_home=str(xdg_p), cuda_cache_path=str(cuda_p),
             xdg_cache_init_entries=xdg_init, cuda_cache_init_entries=cuda_init,
+            xdg_cache_pre_sha256=xdg_pre_sha, cuda_cache_pre_sha256=cuda_pre_sha,
+            xdg_cache_post_entries=xdg_post_n, cuda_cache_post_entries=cuda_post_n,
+            xdg_cache_post_sha256=xdg_post_sha, cuda_cache_post_sha256=cuda_post_sha,
             trace_npz_rel=trace_path.name, trace_npz_sha256=trace_sha,
             t0_state_npz_rel=t0_path.name, t0_state_npz_sha256=t0_sha,
             t0_pre_capture_eleven_field_sha256=t0_pre_sha, t0_post_restore_eleven_field_sha256=t0_post_sha,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import math
 import pathlib
 import subprocess
@@ -12,7 +13,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Literal
 
 from navprobe_stage4.schema import (
+    EMPTY_CACHE_TREE_SHA256,
     HOST_VRAM_LIMITS,
+    CacheRoleId,
     GpuTelemetrySnapshot,
     HostId,
     HostVramLimits,
@@ -201,29 +204,65 @@ def evaluate_dual_vram_guard(
     )
 
 
+def snapshot_cache_dir_leaves(cache_dir: pathlib.Path) -> tuple[int, str]:
+    """Return (leaf_file_count, canonical_sha256) over all regular files under cache_dir sorted by POSIX relpath."""
+    root = cache_dir.resolve()
+    if not root.is_dir():
+        raise ValueError(f"Cache directory does not exist: {root}")
+    leaves: list[tuple[str, str]] = []
+    for p in sorted(root.rglob("*")):
+        if p.is_symlink():
+            raise ValueError(f"Unexpected symlink inside isolated cache dir: {p}")
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            leaves.append((rel, hashlib.sha256(p.read_bytes()).hexdigest()))
+    leaves.sort(key=lambda pair: pair[0])
+    h = hashlib.sha256()
+    for rel, digest in leaves:
+        h.update(f"{rel}\t{digest}\n".encode("utf-8"))
+    return len(leaves), h.hexdigest()
+
+
 def verify_isolated_cell_caches(
     env: Mapping[str, str],
     *,
     scratch_root: pathlib.Path,
-    require_initial_empty: bool = True,
-) -> tuple[pathlib.Path, pathlib.Path, int, int]:
-    """Verify XDG_CACHE_HOME and CUDA_CACHE_PATH exist inside scratch_root and start empty."""
+    expected_host: HostId,
+    expected_cohort_id: str,
+    cache_role: CacheRoleId,
+) -> tuple[pathlib.Path, pathlib.Path, int, int, str, str, str]:
+    """Verify run+host+cohort isolated XDG/CUDA caches under scratch_root/caches and return leaf counts, hashes, and run_id."""
     raw_xdg = env.get("XDG_CACHE_HOME", "").strip()
     raw_cuda = env.get("CUDA_CACHE_PATH", "").strip()
     if not raw_xdg or not raw_cuda:
         raise ValueError(f"Missing XDG_CACHE_HOME={raw_xdg!r} or CUDA_CACHE_PATH={raw_cuda!r}")
-    root_res = scratch_root.resolve()
+    caches_root = (scratch_root / "caches").resolve()
     xdg_p = pathlib.Path(raw_xdg).resolve()
     cuda_p = pathlib.Path(raw_cuda).resolve()
-    if not xdg_p.is_relative_to(root_res) or not cuda_p.is_relative_to(root_res):
-        raise ValueError(f"Cache dirs must reside under {root_res}: xdg={xdg_p}, cuda={cuda_p}")
+    if not xdg_p.is_relative_to(caches_root) or not cuda_p.is_relative_to(caches_root):
+        raise ValueError(f"Cache dirs must reside under {caches_root}: xdg={xdg_p}, cuda={cuda_p}")
+    xdg_rel = xdg_p.relative_to(caches_root).parts
+    cuda_rel = cuda_p.relative_to(caches_root).parts
+    if len(xdg_rel) != 4 or len(cuda_rel) != 4:
+        raise ValueError(f"Cache paths must match caches/<run_id>/<host>/<cohort>/(xdg|cuda): {xdg_rel}, {cuda_rel}")
+    if xdg_rel[:3] != cuda_rel[:3] or xdg_rel[3] != "xdg" or cuda_rel[3] != "cuda":
+        raise ValueError(f"Mismatched XDG/CUDA cache cohort paths: {xdg_rel} vs {cuda_rel}")
+    run_id, path_host, path_cohort = xdg_rel[0], xdg_rel[1], xdg_rel[2]
+    if not run_id or path_host != expected_host or path_cohort != expected_cohort_id:
+        raise ValueError(
+            f"Cache cohort mismatch: got ({run_id}, {path_host}, {path_cohort}) != expected (*, {expected_host}, {expected_cohort_id})"
+        )
     if not xdg_p.is_dir() or not cuda_p.is_dir():
         raise ValueError(f"Cache dirs must exist: xdg={xdg_p}, cuda={cuda_p}")
-    xdg_n = len(list(xdg_p.iterdir()))
-    cuda_n = len(list(cuda_p.iterdir()))
-    if require_initial_empty and (xdg_n != 0 or cuda_n != 0):
-        raise ValueError(f"Cache dirs must start empty: xdg={xdg_n}, cuda={cuda_n}")
-    return xdg_p, cuda_p, xdg_n, cuda_n
+    xdg_n, xdg_sha = snapshot_cache_dir_leaves(xdg_p)
+    cuda_n, cuda_sha = snapshot_cache_dir_leaves(cuda_p)
+    if cache_role == "cohort_first_empty" and (
+        xdg_n != 0 or cuda_n != 0 or xdg_sha != EMPTY_CACHE_TREE_SHA256 or cuda_sha != EMPTY_CACHE_TREE_SHA256
+    ):
+        raise ValueError(
+            f"cohort_first_empty caches must start empty: xdg=({xdg_n},{xdg_sha[:12]}), cuda=({cuda_n},{cuda_sha[:12]})"
+        )
+    return xdg_p, cuda_p, xdg_n, cuda_n, xdg_sha, cuda_sha, run_id
 
 
 @contextlib.contextmanager
@@ -272,9 +311,13 @@ def validate_schedule_and_edges(
     if max(p1b) >= min(p1c):
         raise ValueError(f"phase1b interventions ({max(p1b)}) must complete strictly before phase1c r2_drift ({min(p1c)})")
 
-    # Enforce every stack executes contiguously on its host (finish correctness/repeats before advancing)
+    # Enforce every stack executes contiguously and cache cohorts never cross stacks, hosts, or phase1a/phase1c!
     seen_stacks: set[str] = set()
     prev_stack: str | None = None
+    cohort_owner: dict[str, tuple[str, str, bool]] = {}
+    cohort_seen_count: dict[str, int] = {}
+    closed_cohorts: set[str] = set()
+    prev_cohort: str | None = None
     for c in cells:
         key = f"{c.execution_phase}:{c.stack_id}"
         if key != prev_stack:
@@ -282,6 +325,29 @@ def validate_schedule_and_edges(
                 raise ValueError(f"Non-contiguous stack execution in schedule for {key}")
             seen_stacks.add(key)
             prev_stack = key
+
+        is_p1c = c.execution_phase == "phase1c_diphtheria_post_intervention_drift_screen"
+        owner = (c.host, c.stack_id, is_p1c)
+        if c.cache_cohort_id in cohort_owner and cohort_owner[c.cache_cohort_id] != owner:
+            raise ValueError(
+                f"Cross-stack/host/phase cache cohort reuse forbidden: {c.cache_cohort_id} "
+                f"owned by {cohort_owner[c.cache_cohort_id]} vs {owner} on {c.cell_id}"
+            )
+        cohort_owner[c.cache_cohort_id] = owner
+        if c.cache_cohort_id != prev_cohort:
+            if c.cache_cohort_id in closed_cohorts:
+                raise ValueError(f"Non-contiguous cache cohort {c.cache_cohort_id} on {c.cell_id}")
+            if prev_cohort is not None:
+                closed_cohorts.add(prev_cohort)
+            prev_cohort = c.cache_cohort_id
+        idx_in_cohort = cohort_seen_count.get(c.cache_cohort_id, 0)
+        expected_role: CacheRoleId = "cohort_first_empty" if idx_in_cohort == 0 else "cohort_reuse"
+        if c.cache_role != expected_role:
+            raise ValueError(
+                f"Cache role mismatch for {c.cell_id} (cohort {c.cache_cohort_id} idx={idx_in_cohort}): "
+                f"got {c.cache_role!r}, expected {expected_role!r}"
+            )
+        cohort_seen_count[c.cache_cohort_id] = idx_in_cohort + 1
 
     # Validate all edge IDs & endpoints
     seen_edges: set[str] = set()

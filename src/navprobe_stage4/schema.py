@@ -20,6 +20,8 @@ StackId = Literal[
 ]
 VariantId = Literal["ALL_W", "ALL_PR", "NONE_W"]
 RepeatId = Literal["r0", "r1", "r2_drift"]
+CacheRoleId = Literal["cohort_first_empty", "cohort_reuse"]
+EMPTY_CACHE_TREE_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 WitnessScopeId = Literal["full_grasp_lift_and_taxels", "floor_com_and_contact"]
 ExecutionPhaseId = Literal[
     "phase1a_diphtheria_baseline",
@@ -255,6 +257,8 @@ class Stage4CellSpec(StrictStage4Model):
     input_bundle_rel: str = Field(min_length=1)
     input_bundle_sha256: str = Field(min_length=64, max_length=64)
     watchdog_timeout_s: int = Field(gt=0)
+    cache_cohort_id: str = Field(min_length=1)
+    cache_role: CacheRoleId
 
     @model_validator(mode="after")
     def _check_cell_invariants(self) -> Stage4CellSpec:
@@ -397,10 +401,19 @@ class Stage4CellRecord(StrictStage4Model):
     harness_source_manifest_sha256: str = Field(min_length=64, max_length=64)
     preflight_receipt_rel: str
     preflight_receipt_sha256: str = Field(min_length=64, max_length=64)
+    cache_run_id: str = Field(min_length=1)
+    cache_cohort_id: str = Field(min_length=1)
+    cache_role: CacheRoleId
     xdg_cache_home: str
     cuda_cache_path: str
     xdg_cache_init_entries: int = Field(ge=0)
     cuda_cache_init_entries: int = Field(ge=0)
+    xdg_cache_pre_sha256: str = Field(min_length=64, max_length=64)
+    cuda_cache_pre_sha256: str = Field(min_length=64, max_length=64)
+    xdg_cache_post_entries: int = Field(ge=0)
+    cuda_cache_post_entries: int = Field(ge=0)
+    xdg_cache_post_sha256: str = Field(min_length=64, max_length=64)
+    cuda_cache_post_sha256: str = Field(min_length=64, max_length=64)
     trace_npz_rel: str
     trace_npz_sha256: str
     t0_state_npz_rel: str

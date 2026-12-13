@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import time
+import uuid
 from collections.abc import Callable
 from typing import Literal
 
@@ -23,6 +24,7 @@ from navprobe_stage4.guards import (
     exclusive_gpu_lock,
     limits_for_host,
     query_resident_compute_apps,
+    snapshot_cache_dir_leaves,
     validate_schedule_and_edges,
 )
 from navprobe_stage4.preflight import (
@@ -128,19 +130,23 @@ def run_cell_with_guards(
     scratch_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
+    cache_run_id: str,
     host_deadline_monotonic: float,
     poll_interval_s: float = 1.0,
     telemetry_fn: Callable[[str, float], GpuTelemetrySnapshot] | None = None,
     cmd_override: list[str] | None = None,
 ) -> tuple[int, Stage4TimeoutReceipt | None, Stage4VramStopReceipt | None]:
-    """Run fresh-process worker enforcing BOTH shared host wall-clock deadline AND in-flight total-device VRAM cap."""
-    cache_base = scratch_root / "caches" / cell.stack_id / cell.cell_id
-    if cache_base.exists():
-        shutil.rmtree(cache_base)
+    """Run fresh-process worker enforcing shared host wall-clock deadline, in-flight VRAM cap, and run+host+cohort cache isolation."""
+    cache_base = scratch_root / "caches" / cache_run_id / cell.host / cell.cache_cohort_id
     xdg_dir = cache_base / "xdg"
     cuda_dir = cache_base / "cuda"
-    xdg_dir.mkdir(parents=True, exist_ok=True)
-    cuda_dir.mkdir(parents=True, exist_ok=True)
+    if cell.cache_role == "cohort_first_empty":
+        if cache_base.exists():
+            shutil.rmtree(cache_base)
+        xdg_dir.mkdir(parents=True, exist_ok=True)
+        cuda_dir.mkdir(parents=True, exist_ok=True)
+    elif not (xdg_dir.is_dir() and cuda_dir.is_dir()):
+        raise RuntimeError(f"Missing prior cohort cache dir for cohort_reuse cell {cell.cell_id}: {cache_base}")
 
     logs_dir = out_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
@@ -370,11 +376,13 @@ def run_host_matrix(
             )
 
     # Live resident compute-app + VRAM preflight gate (fail-closed!)
+    cache_run_id = f"v5_{host}_{datetime.datetime.now(tz=datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
     apps = query_resident_compute_apps(limits.gpu_uuid)
     pre_tel = capture_gpu_telemetry(limits.gpu_uuid)
     preflight_obj = {
         "host": host,
         "gpu_uuid": limits.gpu_uuid,
+        "cache_run_id": cache_run_id,
         "contract_sha256": contract_sha,
         "captured_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
         "resident_compute_apps": [a.model_dump() for a in apps],
@@ -383,7 +391,8 @@ def run_host_matrix(
         "host_wall_cap_minutes": limits.host_wall_cap_minutes,
         "max_total_device_used_mib": limits.max_total_device_used_mib,
         "vram_poll_interval_s": 1.0,
-        "vram_monitor_scope_note": "1 Hz discrete in-flight total-device VRAM sampling + termination guard; does not prove absence of sub-second transient spikes.",
+        "vram_monitor_scope_note": "Nominal 1.0s sleep + synchronous nvidia-smi query (up to 5.0s) + up to 0.2s floor + 5.0s teardown grace; not strict 1 Hz or instantaneous VRAM guarantee.",
+        "cache_policy": "run+host+cohort isolated caches wiped empty once per cohort (separate fresh cohort for S0_BASE phase1c r2_drift); fresh Python/CUDA process per cell.",
         "max_retries": 0,
     }
     (out_dir / f"host_preflight_{host}.json").write_text(json.dumps(preflight_obj, indent=2) + "\n", encoding="utf-8")
@@ -405,6 +414,8 @@ def run_host_matrix(
     loaded_traces: dict[str, StrictLoadedTrace] = {}
     within_verdicts: list[Stage4EdgeVerdict] = []
     evaluated_edges: set[str] = set()
+    cohort_post_exit_sha: dict[str, tuple[str, str]] = {}
+    cache_chain_rows: list[dict[str, object]] = []
 
     with exclusive_gpu_lock(scratch_root / "gpu_locks", limits.gpu_uuid):
         for cell in host_cells:
@@ -433,8 +444,20 @@ def run_host_matrix(
             if not venv_py.is_file():
                 raise FileNotFoundError(f"Missing isolated venv python: {venv_py}")
 
+            c_base = scratch_root / "caches" / cache_run_id / cell.host / cell.cache_cohort_id
+            if cell.cache_role == "cohort_reuse":
+                pre_x_n, pre_x_sha = snapshot_cache_dir_leaves(c_base / "xdg")
+                pre_c_n, pre_c_sha = snapshot_cache_dir_leaves(c_base / "cuda")
+                if cohort_post_exit_sha.get(cell.cache_cohort_id) != (pre_x_sha, pre_c_sha):
+                    raise RuntimeError(
+                        f"Cache chain broken before {cell.cell_id}: expected {cohort_post_exit_sha.get(cell.cache_cohort_id)}, got {(pre_x_sha, pre_c_sha)}"
+                    )
+            else:
+                pre_x_n, pre_x_sha = 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                pre_c_n, pre_c_sha = 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
             eff_s = min(float(cell.watchdog_timeout_s), remaining_s)
-            print(f"[{host}] ({cell.execution_order}) Running {cell.cell_id} (eff_timeout={eff_s:.1f}s) ...", flush=True)
+            print(f"[{host}] ({cell.execution_order}) Running {cell.cell_id} (cohort={cell.cache_cohort_id}/{cell.cache_role}, eff_timeout={eff_s:.1f}s) ...", flush=True)
             rc, timeout_rec, vram_rec = run_cell_with_guards(
                 cell=cell,
                 limits=limits,
@@ -447,6 +470,7 @@ def run_host_matrix(
                 scratch_root=scratch_root,
                 assets_root=assets_root,
                 out_dir=out_dir,
+                cache_run_id=cache_run_id,
                 host_deadline_monotonic=host_deadline,
             )
             if timeout_rec is not None:
@@ -477,6 +501,20 @@ def run_host_matrix(
             )
             completed_records[cell.cell_id] = rec
             loaded_traces[cell.cell_id] = loaded
+            if rec.cache_run_id != cache_run_id or (rec.xdg_cache_pre_sha256, rec.cuda_cache_pre_sha256) != (pre_x_sha, pre_c_sha):
+                raise RuntimeError(f"Worker pre-cache state disagreed with orchestrator snapshot on {cell.cell_id}")
+            post_x_n, post_x_sha = snapshot_cache_dir_leaves(c_base / "xdg")
+            post_c_n, post_c_sha = snapshot_cache_dir_leaves(c_base / "cuda")
+            cohort_post_exit_sha[cell.cache_cohort_id] = (post_x_sha, post_c_sha)
+            cache_chain_rows.append({
+                "execution_order": cell.execution_order, "cell_id": cell.cell_id, "cache_run_id": cache_run_id,
+                "cache_cohort_id": cell.cache_cohort_id, "cache_role": cell.cache_role,
+                "pre_xdg_entries": pre_x_n, "pre_xdg_sha256": pre_x_sha,
+                "pre_cuda_entries": pre_c_n, "pre_cuda_sha256": pre_c_sha,
+                "post_exit_xdg_entries": post_x_n, "post_exit_xdg_sha256": post_x_sha,
+                "post_exit_cuda_entries": post_c_n, "post_exit_cuda_sha256": post_c_sha,
+            })
+            (out_dir / f"host_cache_chain_{host}.json").write_text(json.dumps(cache_chain_rows, indent=2) + "\n", encoding="utf-8")
 
             # Immediately evaluate any ready triggers_stop_on_diff edge BEFORE advancing to next cell/stack!
             for edge in all_edges:

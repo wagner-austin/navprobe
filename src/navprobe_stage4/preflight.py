@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
 from navprobe_stage4.schema import (
     CONTINUATION_ELEVEN_FIELDS,
+    EMPTY_CACHE_TREE_SHA256,
     PINNED_SCENE_CLOSURE_SHA256,
     SCENE_DIMS,
     SCENE_FIELD_DIMS,
@@ -412,6 +413,25 @@ def verify_live_cell_record_and_artifacts(
         raise ValueError(f"Record t0 restore failed for {cell.cell_id}")
     if record.step_cursor != cell.steps:
         raise ValueError(f"Record step_cursor {record.step_cursor} != {cell.steps} for {cell.cell_id}")
+    if record.cache_cohort_id != cell.cache_cohort_id or record.cache_role != cell.cache_role:
+        raise ValueError(
+            f"Record cache cohort/role mismatch for {cell.cell_id}: "
+            f"({record.cache_cohort_id}, {record.cache_role}) != ({cell.cache_cohort_id}, {cell.cache_role})"
+        )
+    exp_xdg_suffix = f"/{record.cache_run_id}/{cell.host}/{cell.cache_cohort_id}/xdg"
+    exp_cuda_suffix = f"/{record.cache_run_id}/{cell.host}/{cell.cache_cohort_id}/cuda"
+    if not record.xdg_cache_home.endswith(exp_xdg_suffix) or not record.cuda_cache_path.endswith(exp_cuda_suffix):
+        raise ValueError(
+            f"Record cache paths violate run+host+cohort isolation for {cell.cell_id}: "
+            f"{record.xdg_cache_home}, {record.cuda_cache_path}"
+        )
+    if cell.cache_role == "cohort_first_empty" and (
+        record.xdg_cache_init_entries != 0
+        or record.cuda_cache_init_entries != 0
+        or record.xdg_cache_pre_sha256 != EMPTY_CACHE_TREE_SHA256
+        or record.cuda_cache_pre_sha256 != EMPTY_CACHE_TREE_SHA256
+    ):
+        raise ValueError(f"cohort_first_empty cell {cell.cell_id} did not start with empty XDG/CUDA caches")
 
     # Verify sealed preflight receipt against authoritative contract/source/ExpectedStackPins!
     pre_p = cell_dir / record.preflight_receipt_rel
