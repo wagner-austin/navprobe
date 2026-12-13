@@ -254,7 +254,7 @@ def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: p
     )
     contract = Stage5Contract(
         created_utc="2026-12-13T00:00:00Z", supersedes_contract_v1_sha256="0" * 64,
-        supersedes_contract_v2_sha256="9" * 64,
+        supersedes_contract_v2_sha256="9" * 64, supersedes_contract_v3_sha256="8" * 64,
         harness_git_commit="test", harness_source_manifest_sha256=h_man_sha,
         wheelhouse_sha256sums_sha256="1" * 64, venv_manifest_rel="v.json", venv_manifest_sha256="2" * 64,
         venv_files_tsv_rel="v.tsv", venv_files_tsv_sha256="3" * 64, venv_installed_tree_sha256="4" * 64,
@@ -389,7 +389,7 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
 
     contract = Stage5Contract(
         created_utc="2026-12-13T00:00:00Z", supersedes_contract_v1_sha256="0" * 64,
-        supersedes_contract_v2_sha256="9" * 64,
+        supersedes_contract_v2_sha256="9" * 64, supersedes_contract_v3_sha256="8" * 64,
         harness_git_commit="test", harness_source_manifest_sha256="c" * 64,
         wheelhouse_sha256sums_sha256="d" * 64, venv_manifest_rel="v.json", venv_manifest_sha256="e" * 64,
         venv_files_tsv_rel="v.tsv", venv_files_tsv_sha256="f" * 64, venv_installed_tree_sha256="1" * 64,

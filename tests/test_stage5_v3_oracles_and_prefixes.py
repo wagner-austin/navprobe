@@ -21,12 +21,16 @@ from navprobe_stage5.checkpoint_audit import (
 from navprobe_stage5.compare import load_npz_arrays
 from navprobe_stage5.contact_oracle import verify_contact_csr_and_cpu_kinematic_oracle
 from navprobe_stage5.cpu_backend import CpuMujocoBackend
-from navprobe_stage5.env_spec import generate_reset_state
+from navprobe_stage5.env_spec import compute_humanoid_reward_and_done, extract_humanoid_obs, generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
 from navprobe_stage5.eval_witness import REQUIRED_EVAL_TRACE_KEYS, verify_eval_trace_physical_witness
 from navprobe_stage5.io_utils import HealthAbortError, save_deterministic_npz, sha256_file
+import navprobe_stage5.eval_loop as eval_loop_mod
+import navprobe_stage5.loops as loops_mod
 from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.online_gates import check_online_required_train_edges
+from navprobe_stage5.ppo import ActorCriticMlp, PpoUpdateStats, RolloutBatch, run_ppo_update
+import torch
 from navprobe_stage5.schema import (
     EMPTY_CACHE_TREE_SHA256,
     EnvConfig,
@@ -241,9 +245,17 @@ def test_eval_health_abort_train_exception_and_sigterm_complete_prefixes(tmp_pat
     tr_pref_p = tmp_path / "runs" / "tr_exc" / "prefixes" / "partial_exc_u00_t02.npz"
     assert tr_pref_p.is_file()
     tr_pref = load_npz_arrays(str(tr_pref_p))
-    # Every per-step train field (all 30 keys minus update-end next_values) MUST be present!
-    assert set(tr_pref.keys()) == (REQUIRED_TRAIN_ROLLOUT_KEYS - {"next_values"})
+    prefix_meta_keys = {
+        "prefix_completed_steps", "prefix_next_values_available",
+        "prefix_ppo_update_completed", "prefix_update_phase_utf8",
+    }
+    # Every per-step train field + prefix metadata MUST be present; next_values omitted when unavailable!
+    assert set(tr_pref.keys()) == ((REQUIRED_TRAIN_ROLLOUT_KEYS - {"next_values"}) | prefix_meta_keys)
     assert tr_pref["raw_actions"].shape == (2, 4, 21) and tr_pref["log_probs"].shape == (2, 4)
+    assert tr_pref["contact_offsets"].shape == (3,)
+    assert int(tr_pref["contact_offsets"][-1]) == tr_pref["contact_worldid_flat"].shape[0]
+    assert bool(tr_pref["prefix_next_values_available"][0]) is False
+    assert bool(tr_pref["prefix_ppo_update_completed"][0]) is False
 
     # 3. Monitored SIGTERM graceful stop in a real OS subprocess -> persists complete prefix + failure receipt!
     src_root = pathlib.Path(__file__).resolve().parents[1] / "src"
@@ -286,7 +298,14 @@ def test_eval_health_abort_train_exception_and_sigterm_complete_prefixes(tmp_pat
     assert sig_rec_p.is_file()
     sig_rec = FailureReceipt.model_validate_json(sig_rec_p.read_text())
     assert "sigterm_received" in sig_rec.reason and sig_rec.partial_prefix_rel is not None
-    assert (tmp_path / sig_rec.partial_prefix_rel).is_file()
+    sig_pref_p = tmp_path / sig_rec.partial_prefix_rel
+    assert sig_pref_p.is_file()
+    sig_pref = load_npz_arrays(str(sig_pref_p))
+    s_done = sig_rec.partial_steps_completed
+    assert sig_pref["qpos_next"].shape == (s_done, 4, 28)
+    assert sig_pref["contact_offsets"].shape == (s_done + 1,)
+    assert int(sig_pref["contact_offsets"][-1]) == sig_pref["contact_worldid_flat"].shape[0] == int(np.sum(sig_pref["nacon_next"].astype(np.int32)))
+    assert sig_rec.update_phase == "rollout_sigterm" and sig_rec.next_values_available is False and "next_values" not in sig_pref
 
 
 def test_strict_schema_reset_init_vram_metrics_and_r0_online_gate_counterexamples(tmp_path: pathlib.Path) -> None:
@@ -381,7 +400,8 @@ def test_strict_schema_reset_init_vram_metrics_and_r0_online_gate_counterexample
     )
     contract = Stage5Contract(
         created_utc="2026-12-13T00:00:00Z", supersedes_contract_v1_sha256="0" * 64,
-        supersedes_contract_v2_sha256="9" * 64, harness_git_commit="t", harness_source_manifest_sha256="a" * 64,
+        supersedes_contract_v2_sha256="9" * 64, supersedes_contract_v3_sha256="8" * 64,
+        harness_git_commit="t", harness_source_manifest_sha256="a" * 64,
         wheelhouse_sha256sums_sha256="b" * 64, venv_manifest_rel="v", venv_manifest_sha256="c" * 64,
         venv_files_tsv_rel="t", venv_files_tsv_sha256="d" * 64, venv_installed_tree_sha256="e" * 64,
         developmental_calibration_rel="d", developmental_calibration_sha256="f" * 64,
@@ -414,3 +434,186 @@ def test_strict_schema_reset_init_vram_metrics_and_r0_online_gate_counterexample
             completed_plan=plan_r0, completed_rec=bad_rec, contract=contract, out_dir=tmp_path,
             segment="seg1_none_and_pr", completed_items=["r0"], remaining_items=["r1"],
         )
+
+
+def test_v4_prefix_csr_eval_aggregate_and_bootstrap_phase_boundaries(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify atomic CSR/aggregate boundaries after mid-step exceptions and exact bootstrap phase/value persistence."""
+    xml_p, env_cfg, ppo_cfg, reward_cfg = _setup_small_env()
+    ref_b = CpuMujocoBackend(xml_p, nworld=4)
+    full_res = execute_train_loop(
+        backend=ref_b, run_id="full_ref", seed=1001, env_cfg=env_cfg, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=tmp_path
+    )
+    full_roll = load_npz_arrays(str(tmp_path / full_res.rollouts_npz_rel))
+    iqp = np.stack([generate_reset_state(ref_b.qpos0, ref_b.nv, 90001, w, 0, 0.01)[0] for w in range(4)], axis=0)
+    iqv = np.stack([generate_reset_state(ref_b.qpos0, ref_b.nv, 90001, w, 0, 0.01)[1] for w in range(4)], axis=0)
+
+    def _assert_csr(pref: dict[str, np.ndarray[tuple[int, ...], np.dtype[np.generic]]], steps: int) -> None:
+        off = pref["contact_offsets"].astype(np.int32)
+        cw = pref["contact_worldid_flat"].astype(np.int32)
+        cg = pref["contact_geom_flat"].astype(np.int32)
+        nacon = pref["nacon_next"].astype(np.int32)
+        pw = pref["per_world_ncon"].astype(np.int32)
+        assert pref["qpos_next"].shape == (steps, 4, 28)
+        assert off.shape == (steps + 1,) and int(off[0]) == 0
+        assert int(off[-1]) == cw.shape[0] == cg.shape[0] == int(np.sum(nacon)) == int(np.sum(pw))
+        assert np.array_equal(np.diff(off), nacon)
+
+    # 1. Train mid-step exception AFTER backend.step() (where contacts were previously appended)
+    orig_rew = compute_humanoid_reward_and_done
+    rew_calls = [0]
+
+    def _fail_rew_step2(
+        *, qpos_next: np.ndarray[tuple[int, ...], np.dtype[np.float32]], qvel_next: np.ndarray[tuple[int, ...], np.dtype[np.float32]],
+        ctrl: np.ndarray[tuple[int, ...], np.dtype[np.float32]], ep_len_after_step: np.ndarray[tuple[int, ...], np.dtype[np.int32]],
+        max_episode_steps: int, cfg: RewardConfig,
+    ) -> tuple[np.ndarray[tuple[int, ...], np.dtype[np.float32]], np.ndarray[tuple[int, ...], np.dtype[np.bool_]], np.ndarray[tuple[int, ...], np.dtype[np.bool_]]]:
+        i = rew_calls[0]
+        rew_calls[0] += 1
+        if i == 2:
+            raise RuntimeError("injected_after_step_reward_fail")
+        return orig_rew(
+            qpos_next=qpos_next, qvel_next=qvel_next, ctrl=ctrl,
+            ep_len_after_step=ep_len_after_step, max_episode_steps=max_episode_steps, cfg=cfg,
+        )
+
+    monkeypatch.setattr(loops_mod, "compute_humanoid_reward_and_done", _fail_rew_step2)
+    with pytest.raises(RuntimeError, match="injected_after_step_reward_fail"):
+        execute_train_loop(
+            backend=CpuMujocoBackend(xml_p, nworld=4), run_id="tr_mid_exc", seed=1001,
+            env_cfg=env_cfg, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=tmp_path,
+        )
+    monkeypatch.undo()
+    p_mid = load_npz_arrays(str(tmp_path / "runs" / "tr_mid_exc" / "prefixes" / "partial_exc_u00_t02.npz"))
+    _assert_csr(p_mid, 2)
+    assert "next_values" not in p_mid and bool(p_mid["prefix_next_values_available"][0]) is False
+    assert bytes(p_mid["prefix_update_phase_utf8"].tolist()).decode("utf-8") == "rollout_in_progress"
+    r_mid = FailureReceipt.model_validate_json((tmp_path / "runs" / "tr_mid_exc" / "failure_receipt.json").read_text())
+    assert r_mid.partial_steps_completed == 2 and r_mid.update_phase == "rollout_in_progress" and r_mid.next_values_available is False
+
+    # 2. Eval mid-step exception AFTER backend.step() & reward/aggregate evaluation (extract_humanoid_obs on step 2)
+    orig_eval_obs = extract_humanoid_obs
+    obs_calls = [0]
+
+    def _fail_eval_obs_step2(
+        qpos: np.ndarray[tuple[int, ...], np.dtype[np.float32]], qvel: np.ndarray[tuple[int, ...], np.dtype[np.float32]]
+    ) -> np.ndarray[tuple[int, ...], np.dtype[np.float32]]:
+        i = obs_calls[0]
+        obs_calls[0] += 1
+        if i == 3:  # 0=init, 1=step0, 2=step1, 3=step2 (after step2 step+reward+aggregates!)
+            raise RuntimeError("injected_eval_after_agg_obs_fail")
+        return orig_eval_obs(qpos, qvel)
+
+    monkeypatch.setattr(eval_loop_mod, "extract_humanoid_obs", _fail_eval_obs_step2)
+    with pytest.raises(RuntimeError, match="injected_eval_after_agg_obs_fail"):
+        execute_eval_loop(
+            backend=CpuMujocoBackend(xml_p, nworld=4), eval_id="ev_mid_exc",
+            checkpoint_path=tmp_path / full_res.checkpoint_rels["u02"],
+            init_qpos=iqp, init_qvel=iqv, env_cfg=env_cfg, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=tmp_path,
+        )
+    monkeypatch.undo()
+    ev_p = load_npz_arrays(str(tmp_path / "evals" / "ev_mid_exc" / "prefixes" / "eval_partial_exc_t002.npz"))
+    assert set(ev_p.keys()) == REQUIRED_EVAL_TRACE_KEYS
+    _assert_csr(ev_p, 2)
+    # Recompute returns, lengths, terminated_mask, and terminal_or_final state purely from the 2-step prefix!
+    rec_ret = np.sum(ev_p["step_rewards"].astype(np.float64), axis=0)
+    rec_len = np.sum(ev_p["step_active"].astype(np.int32), axis=0)
+    rec_term = np.any(ev_p["step_terminated"].astype(np.bool_), axis=0)
+    assert np.array_equal(rec_ret.view(np.uint64), ev_p["episode_returns_f64"].astype(np.float64).view(np.uint64))
+    assert np.array_equal(rec_len, ev_p["episode_lengths"].astype(np.int32))
+    assert np.array_equal(rec_term, ev_p["terminated_mask"].astype(np.bool_))
+    for w in range(4):
+        last_t = int(rec_len[w]) - 1
+        assert np.array_equal(
+            ev_p["terminal_or_final_qpos"][w].astype(np.float32).view(np.uint32),
+            ev_p["qpos_next"][last_t, w].astype(np.float32).view(np.uint32),
+        )
+        assert np.array_equal(
+            ev_p["terminal_or_final_qvel"][w].astype(np.float32).view(np.uint32),
+            ev_p["qvel_next"][last_t, w].astype(np.float32).view(np.uint32),
+        )
+
+    # 3. Train interruption BEFORE final bootstrap computation (critic_value raises on post-rollout call after 6 steps)
+    orig_critic = ActorCriticMlp.critic_value
+    critic_calls = [0]
+
+    def _fail_critic(self: ActorCriticMlp, obs: torch.Tensor) -> torch.Tensor:
+        i = critic_calls[0]
+        critic_calls[0] += 1
+        if i == env_cfg.rollout_steps_per_update:
+            raise RuntimeError("injected_pre_bootstrap_fail")
+        return orig_critic(self, obs)
+
+    monkeypatch.setattr(ActorCriticMlp, "critic_value", _fail_critic)
+    with pytest.raises(RuntimeError, match="injected_pre_bootstrap_fail"):
+        execute_train_loop(
+            backend=CpuMujocoBackend(xml_p, nworld=4), run_id="tr_pre_boot", seed=1001,
+            env_cfg=env_cfg, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=tmp_path,
+        )
+    monkeypatch.undo()
+    p_pre = load_npz_arrays(str(tmp_path / "runs" / "tr_pre_boot" / "prefixes" / "partial_exc_u00_t06.npz"))
+    _assert_csr(p_pre, 6)
+    assert "next_values" not in p_pre
+    assert bool(p_pre["prefix_next_values_available"][0]) is False
+    assert bool(p_pre["prefix_ppo_update_completed"][0]) is False
+    assert bytes(p_pre["prefix_update_phase_utf8"].tolist()).decode("utf-8") == "rollout_complete_pre_bootstrap"
+    r_pre = FailureReceipt.model_validate_json((tmp_path / "runs" / "tr_pre_boot" / "failure_receipt.json").read_text())
+    assert r_pre.update_phase == "rollout_complete_pre_bootstrap" and r_pre.next_values_available is False and r_pre.ppo_update_completed is False
+
+    # 4. Train interruption AFTER bootstrap computation (run_ppo_update raises on u0 -> next_values persisted bit-exact!)
+    #    AND on update 1 -> completed update_01.npz persists bit-exact next_values + ppo_update_complete metadata!
+    orig_ppo = run_ppo_update
+    ppo_calls = [0]
+
+    def _fail_ppo_on_u0(
+        *, model: ActorCriticMlp, optimizer: torch.optim.Adam, batch: RolloutBatch,
+        cfg: PpoConfig, shuffle_gen: torch.Generator,
+    ) -> PpoUpdateStats:
+        raise RuntimeError("injected_post_bootstrap_pre_ppo_fail")
+
+    monkeypatch.setattr(loops_mod, "run_ppo_update", _fail_ppo_on_u0)
+    with pytest.raises(RuntimeError, match="injected_post_bootstrap_pre_ppo_fail"):
+        execute_train_loop(
+            backend=CpuMujocoBackend(xml_p, nworld=4), run_id="tr_post_boot", seed=1001,
+            env_cfg=env_cfg, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=tmp_path,
+        )
+    monkeypatch.undo()
+    p_post = load_npz_arrays(str(tmp_path / "runs" / "tr_post_boot" / "prefixes" / "partial_exc_u00_t06.npz"))
+    _assert_csr(p_post, 6)
+    assert "next_values" in p_post and bool(p_post["prefix_next_values_available"][0]) is True
+    assert bool(p_post["prefix_ppo_update_completed"][0]) is False
+    assert bytes(p_post["prefix_update_phase_utf8"].tolist()).decode("utf-8") == "bootstrap_computed_pre_ppo_complete"
+    assert np.array_equal(
+        p_post["next_values"].astype(np.float32).view(np.uint32),
+        full_roll["next_values"][0].astype(np.float32).view(np.uint32),
+    )
+    r_post = FailureReceipt.model_validate_json((tmp_path / "runs" / "tr_post_boot" / "failure_receipt.json").read_text())
+    assert r_post.update_phase == "bootstrap_computed_pre_ppo_complete" and r_post.next_values_available is True and r_post.ppo_update_completed is False
+
+    def _fail_ppo_on_u1(
+        *, model: ActorCriticMlp, optimizer: torch.optim.Adam, batch: RolloutBatch,
+        cfg: PpoConfig, shuffle_gen: torch.Generator,
+    ) -> PpoUpdateStats:
+        i = ppo_calls[0]
+        ppo_calls[0] += 1
+        if i == 1:
+            raise RuntimeError("injected_fail_u1_to_preserve_update01_prefix")
+        return orig_ppo(model=model, optimizer=optimizer, batch=batch, cfg=cfg, shuffle_gen=shuffle_gen)
+
+    monkeypatch.setattr(loops_mod, "run_ppo_update", _fail_ppo_on_u1)
+    with pytest.raises(RuntimeError, match="injected_fail_u1_to_preserve_update01_prefix"):
+        execute_train_loop(
+            backend=CpuMujocoBackend(xml_p, nworld=4), run_id="tr_u01_prefix", seed=1001,
+            env_cfg=env_cfg, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=tmp_path,
+        )
+    monkeypatch.undo()
+    u1_pref = load_npz_arrays(str(tmp_path / "runs" / "tr_u01_prefix" / "prefixes" / "update_01.npz"))
+    _assert_csr(u1_pref, 6)
+    assert "next_values" in u1_pref and bool(u1_pref["prefix_next_values_available"][0]) is True
+    assert bool(u1_pref["prefix_ppo_update_completed"][0]) is True
+    assert bytes(u1_pref["prefix_update_phase_utf8"].tolist()).decode("utf-8") == "ppo_update_complete"
+    assert np.array_equal(
+        u1_pref["next_values"].astype(np.float32).view(np.uint32),
+        full_roll["next_values"][0].astype(np.float32).view(np.uint32),
+    )
