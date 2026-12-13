@@ -18,7 +18,8 @@ from navprobe_stage5.cpu_backend import CpuMujocoBackend
 from navprobe_stage5.env_spec import generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
 from navprobe_stage5.evaluator import evaluate_stage5_archive
-from navprobe_stage5.loops import HealthAbortError, execute_train_loop, sha256_file
+from navprobe_stage5.io_utils import HealthAbortError, sha256_file
+from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.online_gates import OnlineStopGateError
 from navprobe_stage5.orchestrator import run_segment
 from navprobe_stage5.schema import (
@@ -165,7 +166,10 @@ def test_health_fail_fast_persists_partial_prefix_and_receipt(tmp_path: pathlib.
             self.calls += 1
             if idx == 2:
                 return StepResult(
-                    qpos=res.qpos, qvel=res.qvel, qacc=res.qacc, nefc=res.nefc, nacon=res.nacon,
+                    qpos=res.qpos, qvel=res.qvel, qacc=res.qacc, qpos_coll=res.qpos_coll,
+                    nefc=res.nefc, nacon=res.nacon,
+                    contact_worldid=res.contact_worldid, contact_geom=res.contact_geom,
+                    per_world_ncon=res.per_world_ncon,
                     per_world_mj_overflow=np.asarray([1, 0, 0, 0], dtype=np.int32),
                     substep_mj_overflow_or=np.asarray([1, 0, 0, 0], dtype=np.int32),
                     substep_warp_error_or=res.substep_warp_error_or,
@@ -204,8 +208,8 @@ def test_eval_final_state_is_actual_moved_state_and_inactive_ctrl_zero(tmp_path:
     )
     init_qpos = np.stack([generate_reset_state(b_train.qpos0, b_train.nv, 90001, w, 0, 0.01)[0] for w in range(4)], axis=0)
     init_qvel = np.stack([generate_reset_state(b_train.qpos0, b_train.nv, 90001, w, 0, 0.01)[1] for w in range(4)], axis=0)
-    # Force world 0 to start low (z=0.50) so it terminates on step 0 and becomes inactive on steps 1..5!
-    init_qpos[0, 2] = np.float32(0.50)
+    # Force world 0 above terminate_z_high_m (2.10 m) so it terminates cleanly on step 0 without floor penetration!
+    init_qpos[0, 2] = np.float32(2.15)
 
     b_eval = CpuMujocoBackend(xml_p, nworld=4)
     eres = execute_eval_loop(
@@ -250,6 +254,7 @@ def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: p
     )
     contract = Stage5Contract(
         created_utc="2026-12-13T00:00:00Z", supersedes_contract_v1_sha256="0" * 64,
+        supersedes_contract_v2_sha256="9" * 64,
         harness_git_commit="test", harness_source_manifest_sha256=h_man_sha,
         wheelhouse_sha256sums_sha256="1" * 64, venv_manifest_rel="v.json", venv_manifest_sha256="2" * 64,
         venv_files_tsv_rel="v.tsv", venv_files_tsv_sha256="3" * 64, venv_installed_tree_sha256="4" * 64,
@@ -282,8 +287,16 @@ def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: p
             c = Stage5Contract.model_validate_json(pathlib.Path({str(c_path)!r}).read_text())
             plan = next(r for r in c.planned_train_runs if r.run_id == item_id)
             b = CpuMujocoBackend(pathlib.Path({str(xml_p)!r}), nworld=4)
-            eff_seed = plan.seed + (5 if item_id == "ALL_PR_s1001_r1" else 0)
-            res = execute_train_loop(backend=b, run_id=item_id, seed=eff_seed, env_cfg=c.env, reward_cfg=c.reward, ppo_cfg=c.ppo, out_dir=out_dir)
+            res = execute_train_loop(backend=b, run_id=item_id, seed=plan.seed, env_cfg=c.env, reward_cfg=c.reward, ppo_cfg=c.ppo, out_dir=out_dir)
+            if item_id == "ALL_PR_s1001_r1":
+                import numpy as np
+                from navprobe_stage5.compare import load_npz_arrays
+                from navprobe_stage5.io_utils import save_deterministic_npz, sha256_file
+                ck_p = out_dir / res.checkpoint_rels["u02"]
+                ck_d = {{k: v.copy() for k, v in load_npz_arrays(str(ck_p)).items()}}
+                ck_d["param.log_std"][0] = np.nextafter(ck_d["param.log_std"][0], np.float32(np.inf))
+                save_deterministic_npz(ck_p, ck_d)
+                res.checkpoint_sha256s["u02"] = sha256_file(ck_p)
             px = persist_cache_snapshot(cache_dir=pathlib.Path(os.environ["XDG_CACHE_HOME"]), out_dir=out_dir, manifest_rel=f"cache_manifests/{{item_id}}_pre_x.tsv")
             pc = persist_cache_snapshot(cache_dir=pathlib.Path(os.environ["CUDA_CACHE_PATH"]), out_dir=out_dir, manifest_rel=f"cache_manifests/{{item_id}}_pre_c.tsv")
             tel = GpuTelemetrySnapshot(captured_utc_iso="2026-12-13T00:00:00Z", gpu_uuid="GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4", sm_clock_mhz=1, mem_clock_mhz=1, temp_c=40, power_w=20.0, gpu_util_pct=0, mem_used_mib=100.0, mem_free_mib=11000.0, mem_reserved_mib=900.0, mem_total_mib=12000.0, accounting_residual_mib=0.0, telemetry_ok=True, unavailable_fields=())
@@ -376,6 +389,7 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
 
     contract = Stage5Contract(
         created_utc="2026-12-13T00:00:00Z", supersedes_contract_v1_sha256="0" * 64,
+        supersedes_contract_v2_sha256="9" * 64,
         harness_git_commit="test", harness_source_manifest_sha256="c" * 64,
         wheelhouse_sha256sums_sha256="d" * 64, venv_manifest_rel="v.json", venv_manifest_sha256="e" * 64,
         venv_files_tsv_rel="v.tsv", venv_files_tsv_sha256="f" * 64, venv_installed_tree_sha256="1" * 64,
@@ -404,8 +418,14 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
     vg = VramGuardVerdict(passed=True, host="diphtheria", phase="post_run", total_device_used_mib=100.0, total_device_free_mib=11000.0, wp_pool_highwater_mib=0.0, wp_pool_highwater_source="cpu", reasons=())
     for tr in trains:
         b = CpuMujocoBackend(xml_p, nworld=4)
-        eff_seed = tr.seed + 7 if (tr.variant == "NONE_W" and tr.seed == 1001 and tr.repeat == "r1") else tr.seed
-        tres = execute_train_loop(backend=b, run_id=tr.run_id, seed=eff_seed, env_cfg=env_pinned, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=out_dir)
+        tres = execute_train_loop(backend=b, run_id=tr.run_id, seed=tr.seed, env_cfg=env_pinned, reward_cfg=reward_cfg, ppo_cfg=ppo_cfg, out_dir=out_dir)
+        if tr.variant == "NONE_W" and tr.seed == 1001 and tr.repeat == "r1":
+            from navprobe_stage5.io_utils import save_deterministic_npz
+            ck_p = out_dir / tres.checkpoint_rels["u02"]
+            ck_d = {k: v.copy() for k, v in load_npz_arrays(str(ck_p)).items()}
+            ck_d["param.log_std"][0] = np.nextafter(ck_d["param.log_std"][0], np.float32(np.inf))
+            save_deterministic_npz(ck_p, ck_d)
+            tres.checkpoint_sha256s["u02"] = sha256_file(ck_p)
         pre_rel, pre_sha = pre_shas[tr.segment]
         trec = TrainRunRecord(
             run_id=tr.run_id, run_order=tr.run_order, segment=tr.segment, variant=tr.variant,
@@ -461,7 +481,7 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
         (out_dir / "evals" / ev.eval_id / "eval_record.json").write_text(erec.model_dump_json(indent=2), encoding="utf-8")
 
     verdict = evaluate_stage5_archive(
-        contract_path=c_path, out_dir=out_dir, verify_cache_chains=False, check_gpu_runtime_pins=False
+        contract_path=c_path, out_dir=out_dir, assets_root=tmp_path, verify_cache_chains=False, check_gpu_runtime_pins=False
     )
     assert verdict.required_exactness_all_passed is True
     assert verdict.none_w_repeat_diverged_count == 1 and verdict.none_w_repeat_exact_count == 1
@@ -477,7 +497,7 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
     d1["mj_overflow_union"] = 1
     p1.write_text(json.dumps(d1))
     with pytest.raises(ValueError, match="Forged or inconsistent passed=True"):
-        evaluate_stage5_archive(contract_path=c_path, out_dir=t1, verify_cache_chains=False, check_gpu_runtime_pins=False)
+        evaluate_stage5_archive(contract_path=c_path, out_dir=t1, assets_root=tmp_path, verify_cache_chains=False, check_gpu_runtime_pins=False)
 
     # Tamper 2: Altered JSON mean_return with unchanged raw eval_trace.npz -> MUST fail closed!
     t2 = tmp_path / "tamper2"
@@ -487,7 +507,7 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
     d2["mean_return"] = d2["mean_return"] + 5.0
     p2.write_text(json.dumps(d2))
     with pytest.raises(ValueError, match="disagrees with raw recomputed"):
-        evaluate_stage5_archive(contract_path=c_path, out_dir=t2, verify_cache_chains=False, check_gpu_runtime_pins=False)
+        evaluate_stage5_archive(contract_path=c_path, out_dir=t2, assets_root=tmp_path, verify_cache_chains=False, check_gpu_runtime_pins=False)
 
     # Tamper 3: Swapped seed identity -> MUST fail closed!
     t3 = tmp_path / "tamper3"
@@ -497,7 +517,7 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
     d3["seed"] = 9999
     p3.write_text(json.dumps(d3))
     with pytest.raises(ValueError, match="identity/plan mismatch"):
-        evaluate_stage5_archive(contract_path=c_path, out_dir=t3, verify_cache_chains=False, check_gpu_runtime_pins=False)
+        evaluate_stage5_archive(contract_path=c_path, out_dir=t3, assets_root=tmp_path, verify_cache_chains=False, check_gpu_runtime_pins=False)
 
     # Tamper 4: Wrong runtime pin (torch_cuda_available=True) -> MUST fail closed!
     t4 = tmp_path / "tamper4"
@@ -507,4 +527,4 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
     d4["runtime_provenance"]["torch_cuda_available"] = True
     p4.write_text(json.dumps(d4))
     with pytest.raises(ValueError, match="torch_cuda_available must be False"):
-        evaluate_stage5_archive(contract_path=c_path, out_dir=t4, verify_cache_chains=False, check_gpu_runtime_pins=False)
+        evaluate_stage5_archive(contract_path=c_path, out_dir=t4, assets_root=tmp_path, verify_cache_chains=False, check_gpu_runtime_pins=False)

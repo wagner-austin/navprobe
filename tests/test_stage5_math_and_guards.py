@@ -39,7 +39,7 @@ from navprobe_stage5.guards import (
     parse_nvidia_smi_csv,
     run_monitored_subprocess,
 )
-from navprobe_stage5.loops import sha256_file
+from navprobe_stage5.io_utils import sha256_file
 from navprobe_stage5.orchestrator import compute_venv_tree_sha256
 from navprobe_stage5.ppo import (
     ActorCriticMlp,
@@ -48,7 +48,6 @@ from navprobe_stage5.ppo import (
     compute_gae,
     configure_deterministic_cpu_torch,
     export_checkpoint_arrays,
-    gaussian_log_prob,
     run_ppo_update,
 )
 from navprobe_stage5.schema import (
@@ -102,53 +101,139 @@ def test_independent_gae_terminal_truncation_boundary_and_async_resets() -> None
     assert np.allclose(ret, adv + values, atol=1e-6)
 
 
+def _independent_numpy_ppo_loss(
+    params: dict[str, np.ndarray[tuple[int, ...], np.dtype[np.float64]]],
+    obs: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+    act: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+    old_lp: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+    adv: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+    ret: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+    cfg: PpoConfig,
+) -> tuple[float, float, float, float, np.ndarray[tuple[int, ...], np.dtype[np.float64]]]:
+    """100% independent pure-NumPy float64 PPO-Clip + value + entropy forward & loss oracle."""
+    h_a = np.tanh(obs @ params["actor_l0.weight"].T + params["actor_l0.bias"])
+    h_a = np.tanh(h_a @ params["actor_l1.weight"].T + params["actor_l1.bias"])
+    mean = h_a @ params["actor_head.weight"].T + params["actor_head.bias"]
+
+    h_c = np.tanh(obs @ params["critic_l0.weight"].T + params["critic_l0.bias"])
+    h_c = np.tanh(h_c @ params["critic_l1.weight"].T + params["critic_l1.bias"])
+    val = (h_c @ params["critic_head.weight"].T + params["critic_head.bias"]).reshape(-1)
+
+    log_std = params["log_std"]
+    z = (act - mean) * np.exp(-log_std)
+    new_lp = np.sum(-0.5 * (z * z + 2.0 * log_std + np.log(2.0 * np.pi)), axis=-1)
+    entropy = float(np.sum(0.5 * (1.0 + np.log(2.0 * np.pi)) + log_std))
+
+    ratio = np.exp(new_lp - old_lp)
+    clipped = np.clip(ratio, 1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps)
+    pg_loss = float(np.mean(np.maximum(-adv * ratio, -adv * clipped)))
+    v_loss = float(0.5 * np.mean((val - ret) ** 2))
+    total = pg_loss + cfg.vf_coef * v_loss - cfg.ent_coef * entropy
+    return total, pg_loss, v_loss, entropy, ratio
+
+
 def test_independent_ppo_loss_grad_and_adam_first_step_algebra() -> None:
-    """Verify Gaussian log-prob, clipped/unclipped PPO loss, finite-diff grads, and exact Adam step-1 algebra."""
-    cfg = PpoConfig(
-        obs_dim=4, act_dim=2, hidden_dim=4, ppo_epochs=1, minibatch_size=4,
-        normalize_advantages=False, learning_rate=1e-3, adam_eps=1e-5, max_grad_norm=100.0,
-    )
-    configure_deterministic_cpu_torch(cfg)
-    g = torch.Generator(device="cpu")
-    g.manual_seed(123)
-    model = ActorCriticMlp(cfg, init_gen=g)
-    obs = torch.tensor(
-        [[0.2, -0.3, 0.5, 0.1], [-0.4, 0.1, 0.2, -0.6], [0.7, 0.2, -0.1, 0.3], [-0.2, 0.4, 0.6, -0.5]],
-        dtype=torch.float32,
-    )
-    act = torch.tensor([[0.1, -0.2], [0.3, 0.0], [-0.2, 0.4], [0.0, -0.1]], dtype=torch.float32)
+    """Independent pure-NumPy PPO clipped/unclipped loss, central finite-diff grads, grad-clip, and Adam step-1 oracle."""
+    for case_name, max_gn in (("unclipped_grad", 100.0), ("active_grad_clip", 0.05)):
+        cfg = PpoConfig(
+            obs_dim=4, act_dim=2, hidden_dim=4, ppo_epochs=1, minibatch_size=4,
+            normalize_advantages=False, learning_rate=1e-3, adam_eps=1e-5, max_grad_norm=max_gn,
+            clip_eps=0.2, vf_coef=0.5, ent_coef=0.005,
+        )
+        configure_deterministic_cpu_torch(cfg)
+        g = torch.Generator(device="cpu")
+        g.manual_seed(123)
+        model = ActorCriticMlp(cfg, init_gen=g)
 
-    # Independent NumPy Gaussian log-prob & entropy oracle
-    with torch.no_grad():
-        mean_np = model.actor_mean(obs).numpy().astype(np.float64)
-        log_std_np = model.log_std.detach().numpy().astype(np.float64)
-    z_np = (act.numpy().astype(np.float64) - mean_np) * np.exp(-log_std_np)
-    lp_oracle = np.sum(-0.5 * (z_np**2 + 2.0 * log_std_np + np.log(2.0 * np.pi)), axis=-1)
-    ent_oracle = float(np.sum(0.5 * (1.0 + np.log(2.0 * np.pi)) + log_std_np))
-    lp_t, ent_t, _ = model.evaluate_actions(obs, act)
-    assert np.allclose(lp_t.detach().numpy(), lp_oracle, atol=1e-5)
-    assert float(ent_t.detach().item()) == pytest.approx(ent_oracle, abs=1e-5)
+        obs_np = np.asarray(
+            [[0.2, -0.3, 0.5, 0.1], [-0.4, 0.1, 0.2, -0.6], [0.7, 0.2, -0.1, 0.3], [-0.2, 0.4, 0.6, -0.5]],
+            dtype=np.float32,
+        )
+        act_np = np.asarray([[0.1, -0.2], [0.3, 0.0], [-0.2, 0.4], [0.0, -0.1]], dtype=np.float32)
 
-    # Analytical Adam step-1 check against run_ppo_update (1 epoch, 1 minibatch, no clipping active since max_grad_norm=100)
-    w0_log_std = model.log_std.detach().numpy().copy().astype(np.float64)
-    batch = RolloutBatch(
-        obs=obs.numpy().reshape(2, 2, 4),
-        raw_actions=act.numpy().reshape(2, 2, 2),
-        log_probs=(lp_t.detach().numpy() - 0.05).reshape(2, 2).astype(np.float32),
-        rewards=np.asarray([[1.0, -0.5], [0.3, 0.8]], dtype=np.float32),
-        terminated=np.zeros((2, 2), dtype=np.bool_),
-        truncated=np.zeros((2, 2), dtype=np.bool_),
-        values=np.asarray([[0.2, 0.1], [0.3, 0.4]], dtype=np.float32),
-        trunc_bootstrap_values=np.zeros((2, 2), dtype=np.float32),
-        next_value=np.asarray([0.5, 0.2], dtype=np.float32),
-    )
-    opt = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=cfg.adam_eps)
-    stats = run_ppo_update(model, opt, batch, cfg, g)
-    grad_ls = stats.last_grads["log_std"].astype(np.float64)
-    # Exact Adam step 1: m1 = (1-b1)*g, v1 = (1-b2)*g^2 => m_hat = g, v_hat = g^2 => step = lr * g / (|g| + eps)
-    expected_w1 = w0_log_std - cfg.learning_rate * (grad_ls / (np.abs(grad_ls) + cfg.adam_eps))
-    actual_w1 = model.log_std.detach().numpy().astype(np.float64)
-    assert np.allclose(actual_w1, expected_w1, atol=1e-6)
+        #Snapshot initial parameters in float64 BEFORE calling run_ppo_update
+        p0: dict[str, np.ndarray[tuple[int, ...], np.dtype[np.float64]]] = {
+            name: param.detach().numpy().astype(np.float64).copy()
+            for name, param in model.named_parameters()
+        }
+        # Compute exact initial log_probs independently, then offset old_lp so BOTH clipped & unclipped branches trigger!
+        # Sample 0: adv > 0, ratio = exp(+0.37) ~ 1.448 > 1.2 (CLIPPED)
+        # Sample 1: adv > 0, ratio = exp(+0.05) ~ 1.051 in [0.8, 1.2] (UNCLIPPED)
+        # Sample 2: adv < 0, ratio = exp(-0.43) ~ 0.651 < 0.8 (CLIPPED)
+        # Sample 3: adv < 0, ratio = exp(-0.05) ~ 0.951 in [0.8, 1.2] (UNCLIPPED)
+        with torch.no_grad():
+            lp0_np = model.evaluate_actions(torch.from_numpy(obs_np), torch.from_numpy(act_np))[0].numpy()
+        offsets = np.asarray([0.37, 0.05, -0.43, -0.05], dtype=np.float32)
+        old_lp_np = (lp0_np - offsets).astype(np.float32)
+
+        # Choose rewards/values with terminated=True so GAE adv == rewards - values exactly (+1.5, +1.2, -1.5, -1.2)
+        values_np = np.asarray([[0.2, 0.3], [0.4, 0.5]], dtype=np.float32)
+        rewards_np = np.asarray([[1.7, 1.5], [-1.1, -0.7]], dtype=np.float32)
+        term_np = np.ones((2, 2), dtype=np.bool_)
+        trunc_np = np.zeros((2, 2), dtype=np.bool_)
+        adv_oracle = (rewards_np - values_np).reshape(-1).astype(np.float64)
+        ret_oracle = rewards_np.reshape(-1).astype(np.float64)
+
+        tot_l, pg_l, v_l, ent_l, ratios = _independent_numpy_ppo_loss(
+            p0, obs_np.astype(np.float64), act_np.astype(np.float64),
+            old_lp_np.astype(np.float64), adv_oracle, ret_oracle, cfg,
+        )
+        assert ratios[0] > 1.2 and 0.8 < ratios[1] < 1.2 and ratios[2] < 0.8 and 0.8 < ratios[3] < 1.2
+
+        # Compute independent central finite-difference gradients for EVERY scalar parameter!
+        eps_fd = 1e-5
+        fd_grads: dict[str, np.ndarray[tuple[int, ...], np.dtype[np.float64]]] = {}
+        for name, arr in p0.items():
+            g_arr = np.zeros_like(arr)
+            flat = g_arr.reshape(-1)
+            for idx in range(arr.size):
+                p_plus = {k: v.copy() for k, v in p0.items()}
+                p_minus = {k: v.copy() for k, v in p0.items()}
+                p_plus[name].reshape(-1)[idx] += eps_fd
+                p_minus[name].reshape(-1)[idx] -= eps_fd
+                lp_val = _independent_numpy_ppo_loss(
+                    p_plus, obs_np.astype(np.float64), act_np.astype(np.float64),
+                    old_lp_np.astype(np.float64), adv_oracle, ret_oracle, cfg,
+                )[0]
+                lm_val = _independent_numpy_ppo_loss(
+                    p_minus, obs_np.astype(np.float64), act_np.astype(np.float64),
+                    old_lp_np.astype(np.float64), adv_oracle, ret_oracle, cfg,
+                )[0]
+                flat[idx] = (lp_val - lm_val) / (2.0 * eps_fd)
+            fd_grads[name] = g_arr
+
+        fd_total_norm = float(np.sqrt(sum(float(np.sum(g_a * g_a)) for g_a in fd_grads.values())))
+        if case_name == "active_grad_clip":
+            assert fd_total_norm > max_gn * 2.0, f"Expected active clip, got norm {fd_total_norm}"
+        clip_scale = min(1.0, max_gn / (fd_total_norm + 1e-6))
+
+        batch = RolloutBatch(
+            obs=obs_np.reshape(2, 2, 4), raw_actions=act_np.reshape(2, 2, 2),
+            log_probs=old_lp_np.reshape(2, 2), rewards=rewards_np,
+            terminated=term_np, truncated=trunc_np, values=values_np,
+            trunc_bootstrap_values=np.zeros((2, 2), dtype=np.float32),
+            next_value=np.zeros((2,), dtype=np.float32),
+        )
+        opt = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=cfg.adam_eps)
+        stats = run_ppo_update(model, opt, batch, cfg, g)
+
+        # 1. Verify PPO policy_loss, value_loss, entropy, and pre-clip grad_norm against independent NumPy oracle
+        assert stats.policy_loss == pytest.approx(pg_l, abs=1e-5)
+        assert stats.value_loss == pytest.approx(v_l, abs=1e-5)
+        assert stats.entropy == pytest.approx(ent_l, abs=1e-5)
+        assert stats.grad_norm_mean == pytest.approx(fd_total_norm, rel=1e-3)
+        assert stats.clip_fraction == pytest.approx(0.5, abs=1e-6)  # Exactly 2 of 4 samples outside [0.8, 1.2]!
+
+        # 2. Verify EVERY parameter's gradient and delivered Adam step-1 update against independent FD oracle!
+        for name, param in model.named_parameters():
+            exp_g = fd_grads[name] * clip_scale
+            assert np.allclose(stats.last_grads[name].astype(np.float64), exp_g, atol=2e-4, rtol=2e-3), (
+                f"{case_name}: grad mismatch on {name}"
+            )
+            # Exact Adam step-1 update computed ONLY from independent finite-difference gradients:
+            exp_w1 = p0[name] - cfg.learning_rate * (exp_g / (np.abs(exp_g) + cfg.adam_eps))
+            got_w1 = param.detach().numpy().astype(np.float64)
+            assert np.allclose(got_w1, exp_w1, atol=2e-5), f"{case_name}: Adam weight mismatch on {name}"
 
 
 def test_learner_only_fresh_process_bit_exact_replay(tmp_path: pathlib.Path) -> None:
@@ -174,7 +259,7 @@ def test_learner_only_fresh_process_bit_exact_replay(tmp_path: pathlib.Path) -> 
     script = textwrap.dedent(
         """
         import pathlib, sys, numpy as np, torch
-        from navprobe_stage5.loops import save_deterministic_npz
+        from navprobe_stage5.io_utils import save_deterministic_npz
         from navprobe_stage5.ppo import (
             ActorCriticMlp, ResumableCheckpointEnvState, RolloutBatch,
             configure_deterministic_cpu_torch, export_checkpoint_arrays, run_ppo_update,
