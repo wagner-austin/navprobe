@@ -16,6 +16,10 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from navprobe_stage5.overflow import (
+    PINNED_WARN_OVERFLOW_MASK,
+    validate_pinned_mujoco_warp_overflow_enum,
+)
 from navprobe_stage5.overlay import OverlayPRSession, PureWheelObserver, WarpArrayLike
 from navprobe_stage5.schema import (
     EnvConfig,
@@ -126,7 +130,11 @@ def _fmt_ver_tuple(ver: object) -> str:
 
 
 def effective_model_options_sha(
-    mjm: object, det_mode_str: str, nconmax: int, njmax: int
+    mjm: object,
+    det_mode_str: str,
+    nconmax: int,
+    njmax: int,
+    warn_overflow_mask: int = PINNED_WARN_OVERFLOW_MASK,
 ) -> str:
     opt = getattr(mjm, "opt")
     grav = [float(x) for x in np.asarray(getattr(opt, "gravity"), dtype=np.float64).tolist()]
@@ -151,6 +159,7 @@ def effective_model_options_sha(
         "nconmax": int(nconmax),
         "njmax": int(njmax),
         "deterministic_mode": det_mode_str,
+        "warn_overflow_mask": int(warn_overflow_mask),
     }
     raw = json.dumps(info, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
@@ -300,14 +309,23 @@ class GpuMujocoWarpBackend:
         mujoco.mj_forward(mjm, mjd)
         self._qpos0 = np.asarray(mjm.qpos0, dtype=np.float64).copy()
         self._nq, self._nv, self._nu = int(mjm.nq), int(mjm.nv), int(mjm.nu)
+        validate_pinned_mujoco_warp_overflow_enum()
         det_mode_str = "NONE" if variant == "NONE_W" else "ALL"
-        self._eff_sha = effective_model_options_sha(mjm, det_mode_str, env_cfg.nconmax, env_cfg.njmax)
+        self._warn_overflow_mask = int(env_cfg.mj_warn_overflow_mask)
+        self._eff_sha = effective_model_options_sha(
+            mjm, det_mode_str, env_cfg.nconmax, env_cfg.njmax, warn_overflow_mask=self._warn_overflow_mask
+        )
 
         t_cap0 = time.monotonic()
         self._m = mjw.put_model(mjm)
         self._m.opt.deterministic = (
             mjw.DeterminismType.ALL if det_mode_str == "ALL" else mjw.DeterminismType.NONE
         )
+        self._m.opt.warn_overflow = self._warn_overflow_mask
+        if int(self._m.opt.warn_overflow) != self._warn_overflow_mask:
+            raise RuntimeError(
+                f"Failed to pin m.opt.warn_overflow={self._warn_overflow_mask}: got {self._m.opt.warn_overflow}"
+            )
         self._d = mjw.put_data(mjm, mjd, nworld=nworld, nconmax=env_cfg.nconmax, njmax=env_cfg.njmax)
         self._d_reset_mask = wp.zeros((nworld,), dtype=wp.bool)
 
@@ -538,6 +556,7 @@ class GpuMujocoWarpBackend:
             loaded_cuda_nvrtc_maps=_read_loaded_cuda_nvrtc_maps(),
             overlay_so_sha256=self._overlay_sha,
             overlay_abi_version=self._overlay_abi,
+            mj_warn_overflow_mask=self._warn_overflow_mask,
             effective_model_options_sha256=self._eff_sha,
         )
 

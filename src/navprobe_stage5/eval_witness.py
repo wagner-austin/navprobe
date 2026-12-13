@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 
 from navprobe_stage5.contact_oracle import verify_contact_csr_and_cpu_kinematic_oracle
 from navprobe_stage5.env_spec import compute_humanoid_reward_and_done
+from navprobe_stage5.overflow import overflow_errors_from_summary, summarize_mj_overflow_arrays
 from navprobe_stage5.schema import (
     EnvConfig,
     PhysicalWitnessVerdict,
@@ -123,12 +124,10 @@ def verify_eval_trace_physical_witness(
             all_fin = False
             errors.append(f"nonfinite:{k}")
 
-    mj_ov_u = int(np.bitwise_or.reduce(pw_ov.reshape(-1))) | int(
-        np.bitwise_or.reduce(sub_mj_ov.reshape(-1))
-    )
+    ov_sum = summarize_mj_overflow_arrays(pw_ov, sub_mj_ov)
+    mj_ov_u = ov_sum.raw_union
     wp_err_u = int(np.bitwise_or.reduce(sub_wp_err.reshape(-1)))
-    if mj_ov_u != 0:
-        errors.append(f"mj_overflow_union={mj_ov_u}")
+    errors.extend(overflow_errors_from_summary(ov_sum))
     if wp_err_u != 0:
         errors.append(f"warp_error_union={wp_err_u}")
 
@@ -240,6 +239,7 @@ def verify_eval_trace_physical_witness(
         passed=(len(errors) == 0),
         all_native_finite=all_fin,
         mj_overflow_union=mj_ov_u,
+        mj_overflow_summary=ov_sum,
         warp_error_union=wp_err_u,
         max_quat_norm_err=max_qerr if np.isfinite(max_qerr) else -1.0,
         max_nefc_observed=max_nefc,

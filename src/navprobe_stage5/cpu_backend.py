@@ -10,6 +10,7 @@ import sys
 import numpy as np
 from numpy.typing import NDArray
 
+from navprobe_stage5.overflow import PINNED_WARN_OVERFLOW_MASK
 from navprobe_stage5.schema import PpoConfig, RuntimeProvenanceRecord
 from navprobe_stage5.sim_backend import (
     ResumableSimState,
@@ -192,6 +193,7 @@ class CpuMujocoBackend:
             loaded_cuda_nvrtc_maps=(),
             overlay_so_sha256=None,
             overlay_abi_version=None,
+            mj_warn_overflow_mask=PINNED_WARN_OVERFLOW_MASK,
             effective_model_options_sha256=self._eff_sha,
         )
 

@@ -75,10 +75,19 @@ def validate_completed_train_online(
         expected_update_summaries=rec.update_summaries,
         metrics_npz=load_npz_arrays(str(out_dir / rec.metrics_npz_rel)),
     )
-    if not phys.passed or rec.mj_overflow_union != 0 or rec.warp_error_union != 0 or not rec.all_finite:
+    if (
+        not phys.passed
+        or phys.mj_overflow_summary.has_fatal_or_unknown_or_negative
+        or rec.mj_overflow_union != phys.mj_overflow_union
+        or rec.mj_overflow_summary != phys.mj_overflow_summary
+        or rec.mj_fatal_or_unknown_overflow_union != 0
+        or rec.warp_error_union != 0
+        or not rec.all_finite
+    ):
         raise RuntimeError(
             f"Online pre-expansion health/schema check failed on {plan.run_id}: "
-            f"phys={phys.errors}, mj_ov={rec.mj_overflow_union}, wp_err={rec.warp_error_union}"
+            f"phys={phys.errors}, mj_ov=0x{rec.mj_overflow_union:x}, "
+            f"mj_bad=0x{rec.mj_fatal_or_unknown_overflow_union:x}, wp_err={rec.warp_error_union}"
         )
 
 
@@ -109,8 +118,20 @@ def validate_completed_eval_online(
         nworld=contract.env.eval_nworld, xml_path=xml_p,
         expected_init_qpos=iqp, expected_init_qvel=iqv,
     )
-    if not phys.passed or rec.mj_overflow_union != 0 or rec.warp_error_union != 0 or not rec.all_finite:
-        raise RuntimeError(f"Online pre-expansion eval check failed on {plan.eval_id}: phys={phys.errors}")
+    if (
+        not phys.passed
+        or phys.mj_overflow_summary.has_fatal_or_unknown_or_negative
+        or rec.mj_overflow_union != phys.mj_overflow_union
+        or rec.mj_overflow_summary != phys.mj_overflow_summary
+        or rec.mj_fatal_or_unknown_overflow_union != 0
+        or rec.warp_error_union != 0
+        or not rec.all_finite
+    ):
+        raise RuntimeError(
+            f"Online pre-expansion eval check failed on {plan.eval_id}: "
+            f"phys={phys.errors}, mj_ov=0x{rec.mj_overflow_union:x}, "
+            f"mj_bad=0x{rec.mj_fatal_or_unknown_overflow_union:x}"
+        )
 
 
 def _check_train_pair_online(

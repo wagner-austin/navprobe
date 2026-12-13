@@ -171,9 +171,14 @@ def _run_train_live(
             out_dir=out_dir,
             manifest_rel=f"cache_manifests/{plan.run_id}_worker_post_cuda_leaves.tsv",
         )
+        ov_sum = res.physical_witness.mj_overflow_summary
+        mj_bad_u = ov_sum.fatal_known_union | ov_sum.unknown_bits_union
         fails: list[str] = []
-        if res.mj_overflow_union != 0:
-            fails.append(f"mj_overflow_union={res.mj_overflow_union}")
+        if ov_sum.has_fatal_or_unknown_or_negative:
+            fails.append(
+                f"mj_fatal_or_unknown_overflow:fatal=0x{ov_sum.fatal_known_union:x},"
+                f"unknown=0x{ov_sum.unknown_bits_union:x},neg={ov_sum.negative_entry_count}"
+            )
         if res.warp_error_union != 0:
             fails.append(f"warp_error_union={res.warp_error_union}")
         if not res.all_finite:
@@ -219,7 +224,9 @@ def _run_train_live(
             metrics_npz_sha256=res.metrics_npz_sha256,
             checkpoint_rels=res.checkpoint_rels,
             checkpoint_sha256s=res.checkpoint_sha256s,
-            mj_overflow_union=res.mj_overflow_union,
+            mj_overflow_union=ov_sum.raw_union,
+            mj_fatal_or_unknown_overflow_union=mj_bad_u,
+            mj_overflow_summary=ov_sum,
             warp_error_union=res.warp_error_union,
             all_finite=res.all_finite,
             physical_witness=res.physical_witness,
@@ -369,9 +376,14 @@ def _run_eval_live(
             out_dir=out_dir,
             manifest_rel=f"cache_manifests/{plan.eval_id}_worker_post_cuda_leaves.tsv",
         )
+        ov_sum = res.physical_witness.mj_overflow_summary
+        mj_bad_u = ov_sum.fatal_known_union | ov_sum.unknown_bits_union
         fails: list[str] = []
-        if res.mj_overflow_union != 0:
-            fails.append(f"mj_overflow_union={res.mj_overflow_union}")
+        if ov_sum.has_fatal_or_unknown_or_negative:
+            fails.append(
+                f"mj_fatal_or_unknown_overflow:fatal=0x{ov_sum.fatal_known_union:x},"
+                f"unknown=0x{ov_sum.unknown_bits_union:x},neg={ov_sum.negative_entry_count}"
+            )
         if res.warp_error_union != 0:
             fails.append(f"warp_error_union={res.warp_error_union}")
         if not res.all_finite:
@@ -416,7 +428,9 @@ def _run_eval_live(
             cuda_cache_post_manifest_rel=cuda_post_rec.manifest_rel,
             eval_trace_npz_rel=res.eval_trace_npz_rel,
             eval_trace_npz_sha256=res.eval_trace_npz_sha256,
-            mj_overflow_union=res.mj_overflow_union,
+            mj_overflow_union=ov_sum.raw_union,
+            mj_fatal_or_unknown_overflow_union=mj_bad_u,
+            mj_overflow_summary=ov_sum,
             warp_error_union=res.warp_error_union,
             all_finite=res.all_finite,
             physical_witness=res.physical_witness,

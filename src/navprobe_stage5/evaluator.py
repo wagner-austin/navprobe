@@ -154,7 +154,10 @@ def evaluate_stage5_archive(
         )
         independent_ok = (
             phys.passed
-            and rec.mj_overflow_union == 0
+            and not phys.mj_overflow_summary.has_fatal_or_unknown_or_negative
+            and rec.mj_overflow_union == phys.mj_overflow_union
+            and rec.mj_overflow_summary == phys.mj_overflow_summary
+            and rec.mj_fatal_or_unknown_overflow_union == 0
             and rec.warp_error_union == 0
             and rec.all_finite
         )
@@ -251,7 +254,10 @@ def evaluate_stage5_archive(
                 )
         e_ind_ok = (
             e_phys.passed
-            and erec.mj_overflow_union == 0
+            and not e_phys.mj_overflow_summary.has_fatal_or_unknown_or_negative
+            and erec.mj_overflow_union == e_phys.mj_overflow_union
+            and erec.mj_overflow_summary == e_phys.mj_overflow_summary
+            and erec.mj_fatal_or_unknown_overflow_union == 0
             and erec.warp_error_union == 0
             and erec.all_finite
             and erec.vram_guard_post.passed

@@ -119,6 +119,11 @@ def verify_runtime_provenance_pins(
             )
         if not prov.loaded_cuda_nvrtc_maps:
             raise ValueError(f"{label}: empty loaded_cuda_nvrtc_maps")
+        if prov.mj_warn_overflow_mask != contract.env.mj_warn_overflow_mask:
+            raise ValueError(
+                f"{label}: mj_warn_overflow_mask {prov.mj_warn_overflow_mask} "
+                f"!= pinned {contract.env.mj_warn_overflow_mask}"
+            )
         if variant == "ALL_PR":
             if (
                 prov.overlay_so_sha256 != contract.overlay_so_sha256

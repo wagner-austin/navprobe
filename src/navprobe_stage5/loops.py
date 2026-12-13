@@ -26,6 +26,7 @@ from navprobe_stage5.io_utils import (
     slice_verified_contact_csr,
     write_failure_receipt,
 )
+from navprobe_stage5.overflow import step_arrays_have_fatal_or_invalid_mj_overflow
 from navprobe_stage5.ppo import (
     ActorCriticMlp,
     ResumableCheckpointEnvState,
@@ -423,7 +424,11 @@ def execute_train_loop(
                 cur_steps_done = step_t + 1
 
                 if fail_fast_on_health and (
-                    sres.mj_overflow_mask != 0 or sres.warp_error_mask != 0 or not step_finite
+                    step_arrays_have_fatal_or_invalid_mj_overflow(
+                        sres.per_world_mj_overflow, sres.substep_mj_overflow_or, sres.mj_overflow_mask
+                    )
+                    or sres.warp_error_mask != 0
+                    or not step_finite
                 ):
                     pref_rel = _persist_complete_update_prefix(
                         local_u, cur_steps_done, u_c_off, u_c_wids, u_c_geoms,
@@ -584,7 +589,7 @@ def execute_train_loop(
         metrics_npz_rel=metrics_path.relative_to(out_dir).as_posix(),
         metrics_npz_sha256=sha256_file(metrics_path),
         checkpoint_rels=ckpt_rels, checkpoint_sha256s=ckpt_shas,
-        mj_overflow_union=mj_overflow_union, warp_error_union=warp_error_union,
+        mj_overflow_union=phys.mj_overflow_union, warp_error_union=warp_error_union,
         all_finite=all_finite, physical_witness=phys, total_resets=total_resets,
         final_episode_indices=tuple(int(x) for x in episode_indices.tolist()),
         timing=timing, update_summaries=tuple(summaries),

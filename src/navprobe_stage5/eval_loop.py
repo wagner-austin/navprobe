@@ -21,6 +21,7 @@ from navprobe_stage5.io_utils import (
     slice_verified_contact_csr,
     write_failure_receipt,
 )
+from navprobe_stage5.overflow import step_arrays_have_fatal_or_invalid_mj_overflow
 from navprobe_stage5.ppo import (
     ActorCriticMlp,
     configure_deterministic_cpu_torch,
@@ -251,7 +252,11 @@ def execute_eval_loop(
             steps_completed = t + 1
 
             if fail_fast_on_health and (
-                sres.mj_overflow_mask != 0 or sres.warp_error_mask != 0 or not step_finite
+                step_arrays_have_fatal_or_invalid_mj_overflow(
+                    sres.per_world_mj_overflow, sres.substep_mj_overflow_or, sres.mj_overflow_mask
+                )
+                or sres.warp_error_mask != 0
+                or not step_finite
             ):
                 pref_rel = _persist_eval_prefix(steps_completed, f"eval_partial_abort_t{t:03d}")
                 reason = (
@@ -297,7 +302,7 @@ def execute_eval_loop(
     return EvalExecutionResult(
         eval_trace_npz_rel=trace_path.relative_to(out_dir).as_posix(),
         eval_trace_npz_sha256=sha256_file(trace_path),
-        mj_overflow_union=mj_overflow_union,
+        mj_overflow_union=phys.mj_overflow_union,
         warp_error_union=warp_error_union,
         all_finite=all_finite,
         physical_witness=phys,

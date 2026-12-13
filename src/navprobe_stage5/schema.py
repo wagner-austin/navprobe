@@ -82,6 +82,9 @@ class EnvConfig(StrictModel):
     contact_distance_tol_m: float = 0.010
     deep_penetration_tol_m: float = 0.010
     min_moving_geom_z_tol_m: float = -0.15
+    mj_warn_overflow_mask: int = 0x19FF
+    mj_diagnostic_convergence_overflow_mask: int = 0x0600
+    mj_known_overflow_mask: int = 0x1FFF
 
 
 class RuntimePins(StrictModel):
@@ -139,11 +142,14 @@ class PlannedEvalRun(StrictModel):
 
 
 class Stage5Contract(StrictModel):
-    schema_version: Literal["stage5_rl_repro_contract_v4"] = "stage5_rl_repro_contract_v4"
+    schema_version: Literal["stage5_rl_repro_contract_v5"] = "stage5_rl_repro_contract_v5"
     created_utc: str
     supersedes_contract_v1_sha256: str
     supersedes_contract_v2_sha256: str
     supersedes_contract_v3_sha256: str
+    supersedes_contract_v4_sha256: str
+    v4_halt_archive_sha256: str
+    v4_failed_wrapper_wall_s: float = 74.855
     executor_task_id: str = "ee2bcd60-5577-4a63-91ba-db2677d2362d"
     auditor_gate_task_id: str = "044187d6-5d1e-40b9-a0b6-e69198b0903a"
     goal_id: str = "e3511441-4ca9-4032-86b2-c0aeee585228"
@@ -214,10 +220,31 @@ class VramGuardVerdict(StrictModel):
     reasons: tuple[str, ...]
 
 
+class MjOverflowSummary(StrictModel):
+    """Fail-closed raw-array summary separating convergence-cap diagnostics (0x0600) from fatal/unknown/negative flags."""
+
+    raw_union: int
+    fatal_known_union: int
+    unknown_bits_union: int
+    diagnostic_convergence_union: int
+    has_negative_mask: bool
+    negative_entry_count: int
+    has_fatal_or_unknown_or_negative: bool
+    world_transition_denominator: int
+    vector_substep_denominator: int
+    iterations_world_transition_hits: int
+    iterations_vector_substep_hits: int
+    ls_iterations_world_transition_hits: int
+    ls_iterations_vector_substep_hits: int
+    fatal_or_unknown_world_transition_hits: int
+    fatal_or_unknown_vector_substep_hits: int
+
+
 class PhysicalWitnessVerdict(StrictModel):
     passed: bool
     all_native_finite: bool
     mj_overflow_union: int
+    mj_overflow_summary: MjOverflowSummary
     warp_error_union: int
     max_quat_norm_err: float
     max_nefc_observed: int
@@ -256,6 +283,7 @@ class RuntimeProvenanceRecord(StrictModel):
     loaded_cuda_nvrtc_maps: tuple[str, ...]
     overlay_so_sha256: str | None
     overlay_abi_version: int | None
+    mj_warn_overflow_mask: int
     effective_model_options_sha256: str
 
 
@@ -313,7 +341,7 @@ class FailureReceipt(StrictModel):
 
 
 class TrainRunRecord(StrictModel):
-    schema_version: Literal["stage5_train_run_record_v3"] = "stage5_train_run_record_v3"
+    schema_version: Literal["stage5_train_run_record_v5"] = "stage5_train_run_record_v5"
     run_id: str
     run_order: int
     segment: str
@@ -350,6 +378,8 @@ class TrainRunRecord(StrictModel):
     checkpoint_rels: dict[str, str]
     checkpoint_sha256s: dict[str, str]
     mj_overflow_union: int
+    mj_fatal_or_unknown_overflow_union: int
+    mj_overflow_summary: MjOverflowSummary
     warp_error_union: int
     all_finite: bool
     physical_witness: PhysicalWitnessVerdict
@@ -367,7 +397,7 @@ class TrainRunRecord(StrictModel):
 
 
 class EvalRunRecord(StrictModel):
-    schema_version: Literal["stage5_eval_run_record_v3"] = "stage5_eval_run_record_v3"
+    schema_version: Literal["stage5_eval_run_record_v5"] = "stage5_eval_run_record_v5"
     eval_id: str
     eval_order: int
     source_run_id: str
@@ -404,6 +434,8 @@ class EvalRunRecord(StrictModel):
     eval_trace_npz_rel: str
     eval_trace_npz_sha256: str
     mj_overflow_union: int
+    mj_fatal_or_unknown_overflow_union: int
+    mj_overflow_summary: MjOverflowSummary
     warp_error_union: int
     all_finite: bool
     physical_witness: PhysicalWitnessVerdict
@@ -530,7 +562,7 @@ class RetrospectiveFixedWallScreen(StrictModel):
 
 
 class Stage5VerdictsSummary(StrictModel):
-    schema_version: Literal["stage5_verdicts_v3"] = "stage5_verdicts_v3"
+    schema_version: Literal["stage5_verdicts_v5"] = "stage5_verdicts_v5"
     contract_sha256: str
     harness_source_manifest_sha256: str
     train_runs_expected: int
