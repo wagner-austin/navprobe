@@ -14,6 +14,7 @@ from navprobe_stage4.continuation_run3 import (
     KNOWN_S4_FAILED_STOP_EDGE_ID as KNOWN_S4_FAILED_STOP_EDGE_ID,
     host_literal,
     verify_immutable_run3_archive as verify_immutable_run3_archive,
+    verify_immutable_run4_phase1c_archive as verify_immutable_run4_phase1c_archive,
 )
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
@@ -307,6 +308,7 @@ def evaluate_v5_2_continuation_matrix(
     archives_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_path: pathlib.Path,
+    run4_dir: pathlib.Path | None = None,
     verify_all_run3_seal_entries: bool = True,
 ) -> tuple[dict[str, object], int]:
     """Evaluate 98 executed cells (66 immutable Run 3 + 32 v5.2 continuation) and 119 edges without swallowing S4 failure."""
@@ -348,9 +350,35 @@ def evaluate_v5_2_continuation_matrix(
     halted_cells = [c for c in all_cells if c.execution_order in set(halted_orders)]
     halted_ids = {c.cell_id for c in halted_cells}
 
+    has_run4_binding = isinstance(raw.get("immutable_run4_phase1c_bindings"), dict)
+    segment_run_ids: dict[str, str] = {"run3_diphtheria": run3_rid}
+    cont_ids: set[str] = set()
+    run4_orders: list[int] = []
+    rogue_check_dirs: list[pathlib.Path] = [run3_dir]
+    if has_run4_binding:
+        if run4_dir is None:
+            raise ValueError("Contract binds immutable_run4_phase1c_bindings; --run4-dir is required")
+        r4_recs, r4_loaded, run4_rid, _drift_vs = verify_immutable_run4_phase1c_archive(
+            contract_raw=raw, all_cells=all_cells, all_edges=all_edges, run4_dir=run4_dir,
+            run3_records=records, run3_loaded=loaded_live, inputs_by_sha=inputs_by_sha,
+            verify_all_seal_entries=verify_all_run3_seal_entries,
+        )
+        r4_b = raw["immutable_run4_phase1c_bindings"]
+        assert isinstance(r4_b, dict)
+        run4_orders = [int(x) for x in r4_b["execution_orders"]]
+        r4_subdir = str(r4_b.get("subdir", "diphtheria_phase1c"))
+        rogue_check_dirs.append(run4_dir / r4_subdir)
+        records.update(r4_recs)
+        loaded_live.update(r4_loaded)
+        cont_ids.update(r4_recs.keys())
+        segment_run_ids["run4_diphtheria_phase1c"] = run4_rid
+        required_live_segs: tuple[str, ...] = ("demure", "lavender")
+    else:
+        required_live_segs = ("diphtheria_phase1c", "demure", "lavender")
+
     seg_dirs: dict[str, tuple[HostId, pathlib.Path, list[Stage4CellSpec]]] = {}
-    all_cont_orders: list[int] = []
-    for seg_id in ("diphtheria_phase1c", "demure", "lavender"):
+    all_cont_orders: list[int] = list(run4_orders)
+    for seg_id in required_live_segs:
         if seg_id not in segs_raw or not isinstance(segs_raw[seg_id], dict):
             raise ValueError(f"Contract missing required continuation segment {seg_id!r}")
         s_def = segs_raw[seg_id]
@@ -360,6 +388,7 @@ def evaluate_v5_2_continuation_matrix(
         if [c.execution_order for c in s_cells] != s_orders:
             raise ValueError(f"Segment {seg_id} cell orders mismatch contract")
         seg_dirs[seg_id] = (s_host, continuation_dir / seg_id, s_cells)
+        rogue_check_dirs.append(continuation_dir / seg_id)
         all_cont_orders.extend(s_orders)
 
     combined = run3_orders + halted_orders + all_cont_orders
@@ -367,14 +396,12 @@ def evaluate_v5_2_continuation_matrix(
         raise ValueError("Run 3 + halted S4 + continuation segments do not form an exact disjoint partition of planned_cells")
 
     for hc in halted_cells:
-        for check_d in (run3_dir, continuation_dir / "diphtheria_phase1c", continuation_dir / "demure", continuation_dir / "lavender"):
+        for check_d in rogue_check_dirs:
             if (check_d / f"{hc.cell_id}_record.json").is_file():
                 raise ValueError(f"Rogue record found for halted S4 cell {hc.cell_id} in {check_d}")
 
-    # 3. Verify all 32 continuation cells under NEW v5.2 pins + mandatory host_preflight & host_cache_chain per segment!
+    # 3. Verify remaining live continuation cells under NEW contract pins + mandatory host_preflight & host_cache_chain per segment!
     pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in all_cells}
-    segment_run_ids: dict[str, str] = {"run3_diphtheria": run3_rid}
-    cont_ids: set[str] = set()
     for seg_id, (host_name, seg_dir, seg_cells) in seg_dirs.items():
         seg_records: dict[str, Stage4CellRecord] = {}
         for c in seg_cells:
@@ -516,6 +543,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--expected-contract-sha256", type=str, required=True)
     p_ev.add_argument("--expected-harness-manifest-sha256", type=str, required=True)
     p_ev.add_argument("--run3-dir", type=pathlib.Path, required=True)
+    p_ev.add_argument("--run4-dir", type=pathlib.Path, default=None)
     p_ev.add_argument("--continuation-dir", type=pathlib.Path, required=True)
     p_ev.add_argument("--archives-root", type=pathlib.Path, default=pathlib.Path("/home/corvis/archives"))
     p_ev.add_argument("--assets-root", type=pathlib.Path, required=True)
@@ -533,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     payload, rc = evaluate_v5_2_continuation_matrix(
         contract_path=args.contract, expected_contract_sha256=args.expected_contract_sha256,
         expected_harness_manifest_sha256=args.expected_harness_manifest_sha256,
-        run3_dir=args.run3_dir, continuation_dir=args.continuation_dir,
+        run3_dir=args.run3_dir, run4_dir=args.run4_dir, continuation_dir=args.continuation_dir,
         archives_root=args.archives_root, assets_root=args.assets_root, out_path=args.out,
     )
     print(json.dumps({

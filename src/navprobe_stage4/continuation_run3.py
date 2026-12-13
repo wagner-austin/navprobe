@@ -6,14 +6,15 @@ import json
 import pathlib
 from collections.abc import Mapping, Sequence
 
-from navprobe_stage4.cache_audit import verify_cache_chain_rows
+from navprobe_stage4.cache_audit import verify_cache_chain_rows, verify_host_cache_chain
+from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
 from navprobe_stage4.preflight import (
     StrictLoadedTrace,
     extract_expected_stack_pins,
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
-from navprobe_stage4.schema import HostId, Stage4CellRecord, Stage4CellSpec, Stage4EdgeVerdict
+from navprobe_stage4.schema import HostId, Stage4CellRecord, Stage4CellSpec, Stage4EdgeSpec, Stage4EdgeVerdict
 from navprobe_stage4.witness import LoadedFrozenInputs
 
 KNOWN_S4_FAILED_STOP_EDGE_ID: str = "within_rep__S4_MJW401__sharpa_n1_s0_600__ALL_W__r0_vs_r1"
@@ -299,3 +300,142 @@ def verify_immutable_run3_archive(
     if got_rid != exp_run3_id:
         raise ValueError(f"Run 3 cache chain run_id {got_rid!r} != {exp_run3_id!r}")
     return records, loaded_map, exp_run3_id
+
+
+def verify_immutable_run4_phase1c_archive(
+    *,
+    contract_raw: dict[str, object],
+    all_cells: list[Stage4CellSpec],
+    all_edges: list[Stage4EdgeSpec],
+    run4_dir: pathlib.Path,
+    run3_records: Mapping[str, Stage4CellRecord],
+    run3_loaded: Mapping[str, StrictLoadedTrace],
+    inputs_by_sha: dict[str, LoadedFrozenInputs],
+    verify_all_seal_entries: bool = True,
+) -> tuple[dict[str, Stage4CellRecord], dict[str, StrictLoadedTrace], str, list[Stage4EdgeVerdict]]:
+    """Verify immutable Run 4 diphtheria_phase1c archive under original v5.2.1 authority, complete seal, cache chain, and 6 recomputed drift edges."""
+    b_obj = contract_raw.get("immutable_run4_phase1c_bindings")
+    if not isinstance(b_obj, dict):
+        raise ValueError("Contract missing immutable_run4_phase1c_bindings")
+    exp_seal_sha = str(b_obj["sha256sums_sha256"])
+    old_csha = str(b_obj["old_contract_sha256"])
+    old_msha = str(b_obj["old_harness_manifest_sha256"])
+    exp_run4_id = str(b_obj["expected_cache_run_id"])
+    subdir = str(b_obj.get("subdir", "diphtheria_phase1c"))
+    exp_orders = b_obj.get("execution_orders")
+    exp_drift_ids_raw = b_obj.get("expected_drift_edge_ids")
+    cell_bindings_raw = b_obj.get("cell_bindings")
+    if (
+        not isinstance(exp_orders, list) or not all(isinstance(x, int) for x in exp_orders)
+        or not isinstance(exp_drift_ids_raw, list) or not all(isinstance(x, str) for x in exp_drift_ids_raw)
+        or not isinstance(cell_bindings_raw, dict)
+    ):
+        raise ValueError("immutable_run4_phase1c_bindings missing execution_orders/expected_drift_edge_ids/cell_bindings")
+
+    sums_p = run4_dir / "SHA256SUMS.txt"
+    got_seal = sha256_file_bytes(sums_p)
+    if got_seal != exp_seal_sha:
+        raise ValueError(f"Immutable Run 4 SHA256SUMS.txt mismatch: {got_seal} != {exp_seal_sha}")
+    seal_map = parse_sha256sums_file(sums_p)
+    if verify_all_seal_entries:
+        for rel, exp_h in seal_map.items():
+            got_h = sha256_file_bytes(run4_dir / rel)
+            if got_h != exp_h:
+                raise ValueError(f"Immutable Run 4 file corrupted ({rel}): {got_h} != {exp_h}")
+
+    seg_dir = run4_dir / subdir
+    for rel_leaf, key in (
+        ("host_preflight_diphtheria.json", "host_preflight_sha256"),
+        ("host_cache_chain_diphtheria.json", "host_cache_chain_sha256"),
+        ("host_within_edges_diphtheria.json", "host_within_edges_sha256"),
+        ("host_run_summary_diphtheria.json", "host_run_summary_sha256"),
+        ("launch_and_exit_receipt_diphtheria.txt", "launch_and_exit_receipt_sha256"),
+    ):
+        rel_full = f"{subdir}/{rel_leaf}" if subdir else rel_leaf
+        exp_h = str(b_obj[key])
+        if seal_map.get(rel_full) != exp_h:
+            raise ValueError(f"Run 4 seal entry mismatch for host receipt {rel_full}")
+        if sha256_file_bytes(run4_dir / rel_full) != exp_h:
+            raise ValueError(f"Run 4 host receipt hash mismatch on disk for {rel_full}")
+
+    exit_lines = {ln.strip() for ln in (seg_dir / "launch_and_exit_receipt_diphtheria.txt").read_text(encoding="utf-8").splitlines()}
+    if f"expected_contract_sha256: {old_csha}" not in exit_lines or "orchestrator_exit_code: 0" not in exit_lines:
+        raise ValueError("Run 4 diphtheria_phase1c launch_and_exit_receipt missing v5.2.1 contract binding or exit 0")
+
+    p1c_cells = [c for c in all_cells if c.execution_order in set(exp_orders)]
+    if [c.execution_order for c in p1c_cells] != exp_orders or len(p1c_cells) != len(cell_bindings_raw):
+        raise ValueError(f"Run 4 diphtheria_phase1c cell orders mismatch binding count {len(p1c_cells)} != {len(cell_bindings_raw)}")
+
+    summ_obj = json.loads((seg_dir / "host_run_summary_diphtheria.json").read_text(encoding="utf-8"))
+    if (
+        not isinstance(summ_obj, dict)
+        or summ_obj.get("segment_id") != "diphtheria_phase1c"
+        or summ_obj.get("cache_run_id") != exp_run4_id
+        or summ_obj.get("all_completed") is not True
+        or summ_obj.get("completed_cells") != len(p1c_cells)
+        or summ_obj.get("planned_cells") != len(p1c_cells)
+        or summ_obj.get("online_stop_edges_evaluated") != len(exp_drift_ids_raw)
+        or summ_obj.get("online_stop_edges_passed") != len(exp_drift_ids_raw)
+    ):
+        raise ValueError(f"Run 4 diphtheria_phase1c host_run_summary mismatch: {summ_obj}")
+
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract_raw, c.stack_id) for c in p1c_cells}
+    records: dict[str, Stage4CellRecord] = {}
+    loaded_map: dict[str, StrictLoadedTrace] = {}
+    for c in p1c_cells:
+        cb = cell_bindings_raw.get(c.cell_id)
+        if not isinstance(cb, dict):
+            raise ValueError(f"Missing immutable Run 4 binding for {c.cell_id}")
+        for leaf, key in (
+            (f"{c.cell_id}_record.json", "record_sha256"),
+            (f"{c.cell_id}_trace.npz", "trace_npz_sha256"),
+            (f"{c.cell_id}_t0_state.npz", "t0_state_npz_sha256"),
+            (f"{c.cell_id}_preflight_receipt.json", "preflight_receipt_sha256"),
+        ):
+            rel_full = f"{subdir}/{leaf}" if subdir else leaf
+            exp_h = str(cb[key])
+            if seal_map.get(rel_full) != exp_h:
+                raise ValueError(f"Run 4 seal entry mismatch for {rel_full}")
+            if sha256_file_bytes(run4_dir / rel_full) != exp_h:
+                raise ValueError(f"Run 4 file hash mismatch on disk for {rel_full}")
+        rec = Stage4CellRecord.model_validate_json((seg_dir / f"{c.cell_id}_record.json").read_text(encoding="utf-8"))
+        if rec.cache_run_id != exp_run4_id:
+            raise ValueError(f"Run 4 record {c.cell_id} cache_run_id {rec.cache_run_id!r} != {exp_run4_id!r}")
+        loaded = verify_live_cell_record_and_artifacts(
+            cell=c, pins=pins_by_stack[c.stack_id],
+            expected_contract_sha256=old_csha, expected_harness_manifest_sha256=old_msha,
+            record=rec, cell_dir=seg_dir, expected_inputs=inputs_by_sha[c.input_bundle_sha256],
+        )
+        records[c.cell_id] = rec
+        loaded_map[c.cell_id] = loaded
+
+    got_rid = verify_host_cache_chain(
+        host_name="diphtheria", host_cells=p1c_cells, records=records,
+        host_dir=seg_dir, expected_contract_sha256=old_csha,
+    )
+    if got_rid != exp_run4_id:
+        raise ValueError(f"Run 4 diphtheria_phase1c cache chain run_id {got_rid!r} != {exp_run4_id!r}")
+
+    # Independently recompute every drift edge against verified immutable Run 3 phase1a baselines!
+    cell_by_id = {c.cell_id: c for c in all_cells}
+    edge_by_id = {e.edge_id: e for e in all_edges}
+    drift_verdicts: list[Stage4EdgeVerdict] = []
+    for eid in exp_drift_ids_raw:
+        if eid not in edge_by_id:
+            raise ValueError(f"Expected Run 4 drift edge {eid!r} missing from contract planned_edges")
+        e = edge_by_id[eid]
+        if e.cell_b is None or e.cell_a not in run3_records or e.cell_b not in records:
+            raise ValueError(f"Drift edge {eid!r} endpoints not in Run 3 / Run 4 phase1c")
+        ev = evaluate_edge_from_loaded(
+            edge=e, cell_a=cell_by_id[e.cell_a], loaded_a=run3_loaded[e.cell_a], loaded_b=loaded_map[e.cell_b],
+            cell_b_label=e.cell_b,
+            t0_sha_a=run3_records[e.cell_a].t0_post_restore_eleven_field_sha256,
+            t0_sha_b=records[e.cell_b].t0_post_restore_eleven_field_sha256,
+        )
+        if not ev.edge_passed or ev.stop_triggered or ev.trace_verdict.unequal_float32_words != 0 or ev.contact_verdict.differing_world_steps != 0:
+            raise ValueError(
+                f"Immutable Run 4 drift edge {eid!r} failed recomputation: passed={ev.edge_passed} stop={ev.stop_triggered} "
+                f"diff_words={ev.trace_verdict.unequal_float32_words} diff_contacts={ev.contact_verdict.differing_world_steps}"
+            )
+        drift_verdicts.append(ev)
+    return records, loaded_map, exp_run4_id, drift_verdicts

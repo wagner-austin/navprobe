@@ -12,7 +12,7 @@ import signal
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Literal
 
 from navprobe_stage4.cache_audit import persist_cache_snapshot
@@ -118,6 +118,37 @@ def _terminate_process_group(proc: subprocess.Popen[bytes] | subprocess.Popen[st
         return proc.wait()
 
 
+DEFAULT_OPENGL_DRIVER_LIB_DIR: pathlib.Path = pathlib.Path("/run/opengl-driver/lib")
+
+
+def build_worker_subprocess_env(
+    *,
+    base_env: Mapping[str, str],
+    xdg_dir: pathlib.Path,
+    cuda_dir: pathlib.Path,
+    gpu_uuid: str,
+    harness_src_dir: pathlib.Path,
+    opengl_driver_lib_dir: pathlib.Path = DEFAULT_OPENGL_DRIVER_LIB_DIR,
+) -> dict[str, str]:
+    """Build isolated worker subprocess env; append opengl_driver_lib_dir to LD_LIBRARY_PATH only when libcuda.so.1 exists there."""
+    env = dict(base_env)
+    env["XDG_CACHE_HOME"] = str(xdg_dir)
+    env["CUDA_CACHE_PATH"] = str(cuda_dir)
+    env["CUDA_VISIBLE_DEVICES"] = gpu_uuid
+    env["OMP_NUM_THREADS"] = "4"
+    env["OPENBLAS_NUM_THREADS"] = "4"
+    env["MKL_NUM_THREADS"] = "4"
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONPATH"] = str(harness_src_dir)
+    if (opengl_driver_lib_dir / "libcuda.so.1").is_file():
+        driver_dir_str = str(opengl_driver_lib_dir)
+        existing = [p for p in env.get("LD_LIBRARY_PATH", "").split(":") if p]
+        if driver_dir_str not in existing:
+            existing.append(driver_dir_str)
+            env["LD_LIBRARY_PATH"] = ":".join(existing)
+    return env
+
+
 def run_cell_with_guards(
     *,
     cell: Stage4CellSpec,
@@ -154,17 +185,14 @@ def run_cell_with_guards(
     stdout_p = logs_dir / f"{cell.cell_id}.stdout.log"
     stderr_p = logs_dir / f"{cell.cell_id}.stderr.log"
 
-    env = dict(os.environ)
-    env["XDG_CACHE_HOME"] = str(xdg_dir)
-    env["CUDA_CACHE_PATH"] = str(cuda_dir)
-    env["CUDA_VISIBLE_DEVICES"] = limits.gpu_uuid
-    env["OMP_NUM_THREADS"] = "4"
-    env["OPENBLAS_NUM_THREADS"] = "4"
-    env["MKL_NUM_THREADS"] = "4"
-    env["PYTHONUNBUFFERED"] = "1"
     src_dir = harness_root / "src"
-    # Replace inherited PYTHONPATH strictly with staged harness src_dir (no inherited foreign path injection!)
-    env["PYTHONPATH"] = str(src_dir)
+    env = build_worker_subprocess_env(
+        base_env=os.environ,
+        xdg_dir=xdg_dir,
+        cuda_dir=cuda_dir,
+        gpu_uuid=limits.gpu_uuid,
+        harness_src_dir=src_dir,
+    )
 
     cmd = (
         list(cmd_override)
