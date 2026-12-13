@@ -414,15 +414,15 @@ def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
     assert "mujoco_warp" not in sys.modules
 
 
-def test_14_contract_v5_json_validates_strictly_if_present() -> None:
-    """Validate the generated Stage 4 Contract v5 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
+def test_14_contract_v5_1_json_validates_strictly_if_present() -> None:
+    """Validate the generated Stage 4 Contract v5.1 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
     import json
 
     from navprobe_stage4.preflight import extract_expected_stack_pins
 
-    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5.json")
+    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5_1.json")
     if not cpath.is_file():
-        pytest.skip("stage4_contract_v5.json not staged on this host")
+        pytest.skip("stage4_contract_v5_1.json not staged on this host")
     raw = json.loads(cpath.read_text(encoding="utf-8"))
     cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
@@ -801,6 +801,16 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             total_device_free_mib=11500.0, wp_pool_highwater_mib=100.0,
             wp_pool_highwater_source="wp.get_mempool_used_mem_high", reasons=(),
         )
+        from navprobe_stage4.cache_audit import persist_cache_snapshot
+
+        empty_dir = tmp_path / "empty_cache_dir"
+        empty_dir.mkdir(exist_ok=True)
+        pre_x = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_xdg_leaves.tsv")
+        pre_c = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_cuda_leaves.tsv")
+        post_x = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_xdg_leaves.tsv")
+        post_c = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_cuda_leaves.tsv")
+        persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_xdg_leaves.tsv")
+        persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_cuda_leaves.tsv")
         rec = Stage4CellRecord(
             cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
             stack_id=cell.stack_id, host=cell.host, scene_key=cell.scene_key, scene=cell.scene,
@@ -813,10 +823,12 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             cache_run_id="run_diphtheria_test19", cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
             xdg_cache_home=f"/scratch/caches/run_diphtheria_test19/{cell.host}/{cell.cache_cohort_id}/xdg",
             cuda_cache_path=f"/scratch/caches/run_diphtheria_test19/{cell.host}/{cell.cache_cohort_id}/cuda",
-            xdg_cache_init_entries=0, cuda_cache_init_entries=0,
-            xdg_cache_pre_sha256=EMPTY_CACHE_TREE_SHA256, cuda_cache_pre_sha256=EMPTY_CACHE_TREE_SHA256,
-            xdg_cache_post_entries=1, cuda_cache_post_entries=1,
-            xdg_cache_post_sha256="3" * 64, cuda_cache_post_sha256="4" * 64,
+            xdg_cache_init_entries=pre_x.entries, cuda_cache_init_entries=pre_c.entries,
+            xdg_cache_pre_sha256=pre_x.tree_sha256, cuda_cache_pre_sha256=pre_c.tree_sha256,
+            xdg_cache_pre_manifest_rel=pre_x.manifest_rel, cuda_cache_pre_manifest_rel=pre_c.manifest_rel,
+            xdg_cache_post_entries=post_x.entries, cuda_cache_post_entries=post_c.entries,
+            xdg_cache_post_sha256=post_x.tree_sha256, cuda_cache_post_sha256=post_c.tree_sha256,
+            xdg_cache_post_manifest_rel=post_x.manifest_rel, cuda_cache_post_manifest_rel=post_c.manifest_rel,
             trace_npz_rel=tr_p.name, trace_npz_sha256=hashlib.sha256(tr_p.read_bytes()).hexdigest(),
             t0_state_npz_rel=t0_p.name, t0_state_npz_sha256=hashlib.sha256(t0_p.read_bytes()).hexdigest(),
             t0_pre_capture_eleven_field_sha256=t0_sha11, t0_post_restore_eleven_field_sha256=t0_sha11,
@@ -843,8 +855,21 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
         (run_dir / f"{cell.cell_id}_record.json").write_text(rec.model_dump_json(indent=2) + "\n", encoding="utf-8")
         return rec
 
+    chain_rows = []
     for c in (c0, c1, c2, c3):
         _write_cell_artifacts(c)
+        chain_rows.append({
+            "execution_order": c.execution_order, "cell_id": c.cell_id, "cache_run_id": "run_diphtheria_test19",
+            "cache_cohort_id": c.cache_cohort_id, "cache_role": c.cache_role,
+            "pre_xdg_entries": 0, "pre_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "pre_xdg_manifest_rel": f"cache_manifests/{c.cell_id}_worker_pre_xdg_leaves.tsv",
+            "pre_cuda_entries": 0, "pre_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "pre_cuda_manifest_rel": f"cache_manifests/{c.cell_id}_worker_pre_cuda_leaves.tsv",
+            "post_exit_xdg_entries": 0, "post_exit_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_xdg_manifest_rel": f"cache_manifests/{c.cell_id}_orch_post_exit_xdg_leaves.tsv",
+            "post_exit_cuda_entries": 0, "post_exit_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_cuda_manifest_rel": f"cache_manifests/{c.cell_id}_orch_post_exit_cuda_leaves.tsv",
+        })
+    (run_dir / "host_preflight_diphtheria.json").write_text(json.dumps({
+        "host": "diphtheria", "contract_sha256": c_sha, "cache_run_id": "run_diphtheria_test19", "planned_cell_count": 4,
+    }), encoding="utf-8")
+    (run_dir / "host_cache_chain_diphtheria.json").write_text(json.dumps(chain_rows), encoding="utf-8")
     out_verdicts = tmp_path / "verdicts.json"
     eval_argv = [
         "--contract", str(contract_p), "--expected-contract-sha256", c_sha,

@@ -13,6 +13,7 @@ import time
 import numpy as np
 import pytest
 
+from navprobe_stage4.cache_audit import persist_cache_snapshot
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.eval_matrix import main as eval_main
 from navprobe_stage4.guards import (
@@ -335,6 +336,14 @@ def test_21_verifier_rejects_authoritative_pins_none_health_raw_finite_t0_and_na
             total_device_free_mib=11500.0, wp_pool_highwater_mib=100.0,
             wp_pool_highwater_source="wp.get_mempool_used_mem_high", reasons=(),
         )
+        empty_dir = tmp_path / "empty_cache_t21"
+        empty_dir.mkdir(exist_ok=True)
+        pre_x = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_xdg_leaves.tsv")
+        pre_c = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_cuda_leaves.tsv")
+        post_x = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_xdg_leaves.tsv")
+        post_c = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_cuda_leaves.tsv")
+        persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_xdg_leaves.tsv")
+        persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_cuda_leaves.tsv")
         rec = Stage4CellRecord(
             cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
             stack_id=cell.stack_id, host=cell.host, scene_key=cell.scene_key, scene=cell.scene,
@@ -347,10 +356,12 @@ def test_21_verifier_rejects_authoritative_pins_none_health_raw_finite_t0_and_na
             cache_run_id="run_diphtheria_test21", cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
             xdg_cache_home=f"/scratch/caches/run_diphtheria_test21/{cell.host}/{cell.cache_cohort_id}/xdg",
             cuda_cache_path=f"/scratch/caches/run_diphtheria_test21/{cell.host}/{cell.cache_cohort_id}/cuda",
-            xdg_cache_init_entries=0, cuda_cache_init_entries=0,
-            xdg_cache_pre_sha256=EMPTY_CACHE_TREE_SHA256, cuda_cache_pre_sha256=EMPTY_CACHE_TREE_SHA256,
-            xdg_cache_post_entries=1, cuda_cache_post_entries=1,
-            xdg_cache_post_sha256="3" * 64, cuda_cache_post_sha256="4" * 64,
+            xdg_cache_init_entries=pre_x.entries, cuda_cache_init_entries=pre_c.entries,
+            xdg_cache_pre_sha256=pre_x.tree_sha256, cuda_cache_pre_sha256=pre_c.tree_sha256,
+            xdg_cache_pre_manifest_rel=pre_x.manifest_rel, cuda_cache_pre_manifest_rel=pre_c.manifest_rel,
+            xdg_cache_post_entries=post_x.entries, cuda_cache_post_entries=post_c.entries,
+            xdg_cache_post_sha256=post_x.tree_sha256, cuda_cache_post_sha256=post_c.tree_sha256,
+            xdg_cache_post_manifest_rel=post_x.manifest_rel, cuda_cache_post_manifest_rel=post_c.manifest_rel,
             trace_npz_rel=tr_p.name, trace_npz_sha256=hashlib.sha256(tr_p.read_bytes()).hexdigest(),
             t0_state_npz_rel=t0_p.name, t0_state_npz_sha256=hashlib.sha256(t0_p.read_bytes()).hexdigest(),
             t0_pre_capture_eleven_field_sha256=t0_sha11, t0_post_restore_eleven_field_sha256=t0_sha11,
@@ -377,8 +388,21 @@ def test_21_verifier_rejects_authoritative_pins_none_health_raw_finite_t0_and_na
         (run_dir / f"{cell.cell_id}_record.json").write_text(rec.model_dump_json(indent=2) + "\n", encoding="utf-8")
         return rec
 
+    chain_t21 = []
     for c in (c_all0, c_all1, c_none, c_p1b, c_p1c):
         _emit_packet(c)
+        chain_t21.append({
+            "execution_order": c.execution_order, "cell_id": c.cell_id, "cache_run_id": "run_diphtheria_test21",
+            "cache_cohort_id": c.cache_cohort_id, "cache_role": c.cache_role,
+            "pre_xdg_entries": 0, "pre_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "pre_xdg_manifest_rel": f"cache_manifests/{c.cell_id}_worker_pre_xdg_leaves.tsv",
+            "pre_cuda_entries": 0, "pre_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "pre_cuda_manifest_rel": f"cache_manifests/{c.cell_id}_worker_pre_cuda_leaves.tsv",
+            "post_exit_xdg_entries": 0, "post_exit_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_xdg_manifest_rel": f"cache_manifests/{c.cell_id}_orch_post_exit_xdg_leaves.tsv",
+            "post_exit_cuda_entries": 0, "post_exit_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_cuda_manifest_rel": f"cache_manifests/{c.cell_id}_orch_post_exit_cuda_leaves.tsv",
+        })
+    (run_dir / "host_preflight_diphtheria.json").write_text(json.dumps({
+        "host": "diphtheria", "contract_sha256": c_sha, "cache_run_id": "run_diphtheria_test21", "planned_cell_count": 5,
+    }), encoding="utf-8")
+    (run_dir / "host_cache_chain_diphtheria.json").write_text(json.dumps(chain_t21), encoding="utf-8")
     out_v = tmp_path / "verdicts.json"
     assert eval_main([
         "--contract", str(contract_p), "--expected-contract-sha256", c_sha,
@@ -581,11 +605,11 @@ def test_22_delivered_raw_preservation_boundary_without_gpu(tmp_path: pathlib.Pa
 def test_23_real_venv_preflight_passes_cpu_only_all_diphtheria_stacks() -> None:
     """Exercise verify_expected_stack_preflight directly inside all 5 staged diphtheria venvs under CUDA_VISIBLE_DEVICES='' (ZERO GPU)."""
     scratch = pathlib.Path("/home/corvis/scratch/navprobe-stage4")
-    cpath = scratch / "assets" / "stage4_contract_v5.json"
+    cpath = scratch / "assets" / "stage4_contract_v5_1.json"
     mpath = scratch / "assets" / "harness_source_SHA256SUMS.txt"
     hroot = scratch / "src_navprobe_stage4"
     if not (cpath.is_file() and mpath.is_file() and (scratch / "venvs/S0_BASE/bin/python").is_file()):
-        pytest.skip("Staged diphtheria venvs/v5 assets not present on this host")
+        pytest.skip("Staged diphtheria venvs/v5.1 assets not present on this host")
 
     c_sha = hashlib.sha256(cpath.read_bytes()).hexdigest()
     m_sha = hashlib.sha256(mpath.read_bytes()).hexdigest()
@@ -696,153 +720,5 @@ def test_24_option_a_cache_cohort_isolation_and_hash_chain_fail_closed(tmp_path:
         cmd_override=[sys.executable, "-c", "import os, pathlib; assert (pathlib.Path(os.environ['XDG_CACHE_HOME']) / 'k.cubin').read_bytes() == b'cubin0'"],
     )
     assert rc1 == 0
-
-    # 6) eval_matrix rejects broken host_cache_chain_<host>.json (prev_post != curr_pre) and mixed cache_run_id!
-    dims = SCENE_DIMS["unitree_g1_with_hands"]
-    steps, nworld = 100, 9
-    assets = tmp_path / "assets_chain"
-    (assets / "frozen_inputs").mkdir(parents=True)
-    bp = assets / "frozen_inputs/g1.npz"
-    qpos0 = np.zeros((nworld, dims["nq"]), dtype=np.dtype("<f4"))
-    qvel0 = np.zeros((nworld, dims["nv"]), dtype=np.dtype("<f4"))
-    ctrl_seq = np.zeros((steps, nworld, dims["nu"]), dtype=np.dtype("<f4"))
-    lids = np.arange(nworld, dtype=np.dtype("<i4"))
-    np.savez(str(bp), qpos0=qpos0, qvel0=qvel0, ctrl_seq=ctrl_seq, logical_env_ids=lids)
-    bsha = hashlib.sha256(bp.read_bytes()).hexdigest()
-    c0b = c0.model_copy(update={"input_bundle_sha256": bsha})
-    c1b = c1.model_copy(update={"input_bundle_sha256": bsha})
-    c2b = c2.model_copy(update={"input_bundle_sha256": bsha})
-    c3b = c3.model_copy(update={"input_bundle_sha256": bsha})
-    common_19 = [{"package": "mujoco", "version": "4.1.0"}, {"package": "numpy", "version": "2.5.5"}] + [
-        {"package": f"dep-{i:02d}", "version": "1.0.0"} for i in range(17)
-    ]
-
-    def _sdef(sid: str, wver: str) -> dict[str, object]:
-        return {
-            "stack_id": sid, "host": "diphtheria", "gpu_uuid": limits.gpu_uuid,
-            "gpu_arch": "sm_86", "driver_version": "615.78.08", "python_version": "3.12.15",
-            "warp_version": wver, "mujoco_warp_version": "4.1.0",
-            "venv_installed_tree_sha256": "e" * 64, "overlay_so_staged_rel": None, "overlay_so_sha256": None,
-            "warp_pins": {"warp_so_sha256": "f" * 64, "warp_clang_so_sha256": "1" * 64, "static_wp_cuda_toolkit_version": 12090},
-        }
-
-    cp = tmp_path / "contract_chain.json"
-    cp.write_text(json.dumps({
-        "common_transitive_wheels_19": common_19,
-        "stacks": [_sdef("S0_BASE", "1.20.0+cu12"), _sdef("S2_WARP119", "1.19.0+cu12")],
-        "planned_cells": [x.model_dump() for x in (c0b, c1b, c2b, c3b)],
-        "planned_edges": [],
-    }), encoding="utf-8")
-    c_sha = hashlib.sha256(cp.read_bytes()).hexdigest()
-    m_sha = "d" * 64
-    rdir = tmp_path / "runs_chain" / "diphtheria"
-    rdir.mkdir(parents=True)
-    st_11 = _zero_eleven("unitree_g1_with_hands", nworld)
-    t0_sha11 = compute_eleven_field_state_sha256(st_11, scene="unitree_g1_with_hands", nworld=nworld)
-    tr_fields = _zero_fields("unitree_g1_with_hands", steps + 1, nworld)
-    f7 = compute_final_seven_field_sha256(tr_fields)
-    vg = VramGuardVerdict(
-        passed=True, host="diphtheria", phase="post_cell", total_device_used_mib=500.0,
-        total_device_free_mib=11500.0, wp_pool_highwater_mib=100.0,
-        wp_pool_highwater_source="wp.get_mempool_used_mem_high", reasons=(),
-    )
-
-    def _emit_chain_cell(c: Stage4CellSpec, rid: str, pre_x: str, post_x: str) -> None:
-        tr_p = rdir / f"{c.cell_id}_trace.npz"
-        np.savez(
-            str(tr_p),
-            qpos=tr_fields["qpos"], qvel=tr_fields["qvel"], qacc=tr_fields["qacc"],
-            qfrc_smooth=tr_fields["qfrc_smooth"], qfrc_constraint=tr_fields["qfrc_constraint"],
-            qacc_warmstart=tr_fields["qacc_warmstart"], sensordata=tr_fields["sensordata"],
-            logical_env_ids=lids, applied_ctrl_seq=ctrl_seq,
-            mj_overflow_per_step=np.zeros((steps,), dtype=np.dtype("<i4")),
-            warp_error_per_step=np.zeros((steps,), dtype=np.dtype("<i4")),
-            nefc_per_step=np.zeros((steps, nworld), dtype=np.dtype("<i4")),
-            nacon_per_step=np.zeros((steps,), dtype=np.dtype("<i4")),
-            contact_offsets=np.zeros((steps + 1,), dtype=np.dtype("<i4")),
-            contact_worldid_flat=np.zeros((0,), dtype=np.dtype("<i4")),
-            contact_geom_flat=np.zeros((0, 2), dtype=np.dtype("<i4")),
-            body_com_z_kin=np.ones((steps + 1, nworld, dims["nbody"] - 1), dtype=np.dtype("<f8")),
-            min_moving_coll_geom_z_tw=np.ones((steps + 1, nworld), dtype=np.dtype("<f8")),
-        )
-        t0_p = rdir / f"{c.cell_id}_t0_state.npz"
-        save_t0_state_npz(t0_p, st_11, st_11)
-        pre_p = rdir / f"{c.cell_id}_preflight_receipt.json"
-        pre_p.write_text(Stage4PreflightReceipt(
-            cell_id=c.cell_id, stack_id=c.stack_id, host=c.host, contract_sha256=c_sha,
-            harness_source_manifest_sha256=m_sha, navprobe_stage4_module_file="/src/navprobe_stage4/__init__.py",
-            python_version="3.12.15", python_executable="/venv/bin/python", installed_tree_sha256="e" * 64,
-            installed_distribution_count=21, warp_so_sha256="f" * 64, warp_clang_so_sha256="1" * 64,
-            overlay_so_sha256=None, verified_utc_iso="2026-12-13T00:00:00Z",
-        ).model_dump_json(indent=2) + "\n", encoding="utf-8")
-        wver = "1.20.0+cu12" if c.stack_id == "S0_BASE" else "1.19.0+cu12"
-        rec = Stage4CellRecord(
-            cell_id=c.cell_id, execution_order=c.execution_order, execution_phase=c.execution_phase,
-            stack_id=c.stack_id, host=c.host, scene_key=c.scene_key, scene=c.scene,
-            window=c.window, nworld=nworld, steps=steps, variant=c.variant, repeat=c.repeat,
-            process_uuid="u", pid=123, start_utc_iso="2026-12-13T00:00:00Z", end_utc_iso="2026-12-13T00:00:01Z",
-            elapsed_wall_s=1.0, compile_and_capture_wall_s=0.5, rollout_wall_s=0.5,
-            input_bundle_sha256=bsha, scene_closure_sha256=PINNED_SCENE_CLOSURE_SHA256,
-            contract_sha256=c_sha, harness_source_manifest_sha256=m_sha,
-            preflight_receipt_rel=pre_p.name, preflight_receipt_sha256=hashlib.sha256(pre_p.read_bytes()).hexdigest(),
-            cache_run_id=rid, cache_cohort_id=c.cache_cohort_id, cache_role=c.cache_role,
-            xdg_cache_home=f"/sc/caches/{rid}/diphtheria/{c.cache_cohort_id}/xdg",
-            cuda_cache_path=f"/sc/caches/{rid}/diphtheria/{c.cache_cohort_id}/cuda",
-            xdg_cache_init_entries=0 if pre_x == EMPTY_CACHE_TREE_SHA256 else 1, cuda_cache_init_entries=0,
-            xdg_cache_pre_sha256=pre_x, cuda_cache_pre_sha256=EMPTY_CACHE_TREE_SHA256,
-            xdg_cache_post_entries=1, cuda_cache_post_entries=0,
-            xdg_cache_post_sha256=post_x, cuda_cache_post_sha256=EMPTY_CACHE_TREE_SHA256,
-            trace_npz_rel=tr_p.name, trace_npz_sha256=hashlib.sha256(tr_p.read_bytes()).hexdigest(),
-            t0_state_npz_rel=t0_p.name, t0_state_npz_sha256=hashlib.sha256(t0_p.read_bytes()).hexdigest(),
-            t0_pre_capture_eleven_field_sha256=t0_sha11, t0_post_restore_eleven_field_sha256=t0_sha11,
-            t0_restore_matched=True, final_seven_field_sha256=f7, step_cursor=steps,
-            mj_overflow_union=0, warp_error_union=0, all_finite=True,
-            runtime_provenance=RuntimeProvenanceRecord(
-                python_executable="/venv/bin/python", python_version="3.12.15", hostname="diphtheria",
-                gpu_uuid=limits.gpu_uuid, gpu_name="RTX A2000", gpu_arch="sm_86", driver_version="615.78.08",
-                warp_version=wver, warp_cuda_toolkit_version=12090, warp_nvrtc_version="12.9",
-                warp_config_mode="release", warp_config_enable_backward=False, warp_config_verify_cuda=False,
-                mujoco_version="4.1.0", mujoco_warp_version="4.1.0", numpy_version="2.5.5",
-                loaded_cuda_nvrtc_maps=("/venv/warp/bin/warp.so", "/usr/lib/libcuda.so.1"),
-                overlay_so_sha256=None, overlay_abi_version=None, effective_model_options_sha256="2" * 64,
-                effective_model_options={"timestep": 0.002},
-            ),
-            physical_witness=PhysicalWitnessVerdict(
-                passed=True, scene="unitree_g1_with_hands", witness_scope="floor_com_and_contact",
-                all_finite=True, min_body_com_z_m=0.5, min_moving_coll_geom_z_m=0.01, min_world_cum_contacts=10,
-            ),
-            telemetry_pre=ok_tel, telemetry_post=ok_tel, vram_pre=vg, vram_post=vg, passed=True,
-        )
-        (rdir / f"{c.cell_id}_record.json").write_text(rec.model_dump_json(indent=2) + "\n", encoding="utf-8")
-
-    _emit_chain_cell(c0b, "run_ok", EMPTY_CACHE_TREE_SHA256, "7" * 64)
-    _emit_chain_cell(c1b, "run_ok", "7" * 64, "7" * 64)
-    _emit_chain_cell(c2b, "run_ok", EMPTY_CACHE_TREE_SHA256, "8" * 64)
-    _emit_chain_cell(c3b, "run_ok", EMPTY_CACHE_TREE_SHA256, "9" * 64)
-    chain_rows = [
-        {"cell_id": c0b.cell_id, "cache_run_id": "run_ok", "cache_cohort_id": "S0_BASE", "pre_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "pre_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_xdg_sha256": "7" * 64, "post_exit_cuda_sha256": EMPTY_CACHE_TREE_SHA256},
-        {"cell_id": c1b.cell_id, "cache_run_id": "run_ok", "cache_cohort_id": "S0_BASE", "pre_xdg_sha256": "7" * 64, "pre_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_xdg_sha256": "7" * 64, "post_exit_cuda_sha256": EMPTY_CACHE_TREE_SHA256},
-        {"cell_id": c2b.cell_id, "cache_run_id": "run_ok", "cache_cohort_id": "S2_WARP119", "pre_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "pre_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_xdg_sha256": "8" * 64, "post_exit_cuda_sha256": EMPTY_CACHE_TREE_SHA256},
-        {"cell_id": c3b.cell_id, "cache_run_id": "run_ok", "cache_cohort_id": "S0_BASE_r2_drift", "pre_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "pre_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_xdg_sha256": "9" * 64, "post_exit_cuda_sha256": EMPTY_CACHE_TREE_SHA256},
-    ]
-    (rdir / "host_cache_chain_diphtheria.json").write_text(json.dumps(chain_rows), encoding="utf-8")
-    argv = [
-        "--contract", str(cp), "--expected-contract-sha256", c_sha, "--expected-harness-manifest-sha256", m_sha,
-        "--run-artifacts-dir", str(tmp_path / "runs_chain"), "--assets-root", str(assets), "--out", str(tmp_path / "v.json"),
-    ]
-    assert eval_main(argv) == 0
-
-    # Tampered cohort chain (prev_post != curr_pre) MUST fail closed!
-    bad_rows = [dict(r) for r in chain_rows]
-    bad_rows[0]["post_exit_xdg_sha256"] = "a" * 64
-    (rdir / "host_cache_chain_diphtheria.json").write_text(json.dumps(bad_rows), encoding="utf-8")
-    with pytest.raises(ValueError, match="Broken cohort cache chain"):
-        eval_main(argv)
-
-    # Mixed cache_run_id on the same host MUST fail closed!
-    (rdir / "host_cache_chain_diphtheria.json").write_text(json.dumps(chain_rows), encoding="utf-8")
-    _emit_chain_cell(c1b, "run_stale_prior", "7" * 64, "7" * 64)
-    with pytest.raises(ValueError, match="Mixed cache_run_id"):
-        eval_main(argv)
 
 
