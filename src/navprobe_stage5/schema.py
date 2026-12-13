@@ -139,10 +139,11 @@ class PlannedEvalRun(StrictModel):
 
 
 class Stage5Contract(StrictModel):
-    schema_version: Literal["stage5_rl_repro_contract_v3"] = "stage5_rl_repro_contract_v3"
+    schema_version: Literal["stage5_rl_repro_contract_v4"] = "stage5_rl_repro_contract_v4"
     created_utc: str
     supersedes_contract_v1_sha256: str
     supersedes_contract_v2_sha256: str
+    supersedes_contract_v3_sha256: str
     executor_task_id: str = "ee2bcd60-5577-4a63-91ba-db2677d2362d"
     auditor_gate_task_id: str = "044187d6-5d1e-40b9-a0b6-e69198b0903a"
     goal_id: str = "e3511441-4ca9-4032-86b2-c0aeee585228"
@@ -293,7 +294,7 @@ class UpdateMetricSummary(StrictModel):
 
 
 class FailureReceipt(StrictModel):
-    schema_version: Literal["stage5_failure_receipt_v3"] = "stage5_failure_receipt_v3"
+    schema_version: Literal["stage5_failure_receipt_v4"] = "stage5_failure_receipt_v4"
     utc_iso: str
     segment: str
     item_id: str
@@ -304,6 +305,9 @@ class FailureReceipt(StrictModel):
     partial_prefix_rel: str | None = None
     partial_updates_completed: int = 0
     partial_steps_completed: int = 0
+    update_phase: str | None = None
+    next_values_available: bool | None = None
+    ppo_update_completed: bool | None = None
     stdout_log_rel: str | None = None
     stderr_log_rel: str | None = None
 

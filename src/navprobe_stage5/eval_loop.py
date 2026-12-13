@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
 import pathlib
 import signal
 import time
@@ -14,7 +13,14 @@ from numpy.typing import NDArray
 import torch
 
 from navprobe_stage5.env_spec import compute_humanoid_reward_and_done, extract_humanoid_obs
-from navprobe_stage5.io_utils import HealthAbortError, NpzArray, save_deterministic_npz, sha256_file
+from navprobe_stage5.io_utils import (
+    HealthAbortError,
+    NpzArray,
+    save_deterministic_npz,
+    sha256_file,
+    slice_verified_contact_csr,
+    write_failure_receipt,
+)
 from navprobe_stage5.ppo import (
     ActorCriticMlp,
     configure_deterministic_cpu_torch,
@@ -22,7 +28,6 @@ from navprobe_stage5.ppo import (
 )
 from navprobe_stage5.schema import (
     EnvConfig,
-    FailureReceipt,
     PhysicalWitnessVerdict,
     PpoConfig,
     RewardConfig,
@@ -114,32 +119,35 @@ def execute_eval_loop(
     all_finite = True
 
     def _build_trace_slice(steps_done: int) -> dict[str, NpzArray]:
-        cw = np.concatenate(c_wids, axis=0) if c_wids else np.zeros((0,), dtype=np.int32)
-        cg = np.concatenate(c_geoms, axis=0) if c_geoms else np.zeros((0, 2), dtype=np.int32)
+        off_arr, cw, cg = slice_verified_contact_csr(
+            label="Eval", steps_done=steps_done, offsets=c_offsets, worldids=c_wids, geoms=c_geoms,
+        )
+        rec_ret = np.zeros((nworld,), dtype=np.float64)
+        rec_len = np.zeros((nworld,), dtype=np.int32)
+        rec_term = np.zeros((nworld,), dtype=np.bool_)
+        rec_tqp = init_qpos.astype(np.float32, copy=True)
+        rec_tqv = init_qvel.astype(np.float32, copy=True)
+        for k in range(steps_done):
+            act_k = step_active[k]
+            rec_ret += step_rewards[k].astype(np.float64)
+            rec_len = np.where(act_k, rec_len + 1, rec_len)
+            rec_term |= step_term[k]
+            rec_tqp = np.where(act_k[:, None], qpos_next_all[k], rec_tqp).astype(np.float32)
+            rec_tqv = np.where(act_k[:, None], qvel_next_all[k], rec_tqv).astype(np.float32)
         return {
-            "qpos_pre": qpos_pre_all[:steps_done],
-            "qvel_pre": qvel_pre_all[:steps_done],
-            "qpos_next": qpos_next_all[:steps_done],
-            "qvel_next": qvel_next_all[:steps_done],
-            "qacc_next": qacc_next_all[:steps_done],
-            "qpos_coll": qpos_coll_all[:steps_done],
-            "terminal_or_final_qpos": term_or_final_qpos,
-            "terminal_or_final_qvel": term_or_final_qvel,
-            "nefc_next": nefc_all[:steps_done],
-            "nacon_next": nacon_all[:steps_done],
-            "per_world_ncon": pw_ncon_all[:steps_done],
-            "contact_offsets": np.asarray(c_offsets, dtype=np.int32),
-            "contact_worldid_flat": cw,
-            "contact_geom_flat": cg,
+            "qpos_pre": qpos_pre_all[:steps_done], "qvel_pre": qvel_pre_all[:steps_done],
+            "qpos_next": qpos_next_all[:steps_done], "qvel_next": qvel_next_all[:steps_done],
+            "qacc_next": qacc_next_all[:steps_done], "qpos_coll": qpos_coll_all[:steps_done],
+            "terminal_or_final_qpos": rec_tqp, "terminal_or_final_qvel": rec_tqv,
+            "nefc_next": nefc_all[:steps_done], "nacon_next": nacon_all[:steps_done],
+            "per_world_ncon": pw_ncon_all[:steps_done], "contact_offsets": off_arr,
+            "contact_worldid_flat": cw, "contact_geom_flat": cg,
             "per_world_mj_overflow": pw_ov_all[:steps_done],
             "substep_mj_overflow_or": sub_mj_ov_all[:steps_done],
             "substep_warp_error_or": sub_wp_err_all[:steps_done],
-            "episode_returns_f64": ep_ret.astype(np.float64),
-            "episode_lengths": ep_len.astype(np.int32),
-            "terminated_mask": ever_terminated.astype(np.bool_),
-            "step_rewards": step_rewards[:steps_done],
-            "step_active": step_active[:steps_done],
-            "step_terminated": step_term[:steps_done],
+            "episode_returns_f64": rec_ret, "episode_lengths": rec_len,
+            "terminated_mask": rec_term, "step_rewards": step_rewards[:steps_done],
+            "step_active": step_active[:steps_done], "step_terminated": step_term[:steps_done],
             "step_ctrl": step_ctrl[:steps_done],
         }
 
@@ -148,19 +156,13 @@ def execute_eval_loop(
         save_deterministic_npz(p, _build_trace_slice(steps_done))
         return p.relative_to(out_dir).as_posix()
 
-    def _write_eval_abort_receipt(phase: str, reason: str, pref_rel: str, steps_done: int) -> None:
-        rec = FailureReceipt(
-            utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-            segment="eval_loop",
-            item_id=eval_id,
-            failed_phase=phase,
-            reason=reason,
-            partial_prefix_rel=pref_rel,
-            partial_updates_completed=0,
-            partial_steps_completed=steps_done,
-        )
-        (eval_dir / "failure_receipt.json").write_text(
-            rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    def _write_eval_abort_receipt(
+        phase: str, reason: str, pref_rel: str, steps_done: int, *, update_phase: str
+    ) -> None:
+        write_failure_receipt(
+            dest_dir=eval_dir, segment="eval_loop", item_id=eval_id, failed_phase=phase, reason=reason,
+            partial_prefix_rel=pref_rel, partial_updates_completed=0,
+            partial_steps_completed=steps_done, update_phase=update_phase,
         )
 
     sigterm_flag = [False]
@@ -177,23 +179,49 @@ def execute_eval_loop(
             if sigterm_flag[0]:
                 pref_rel = _persist_eval_prefix(steps_completed, f"eval_partial_sigterm_t{steps_completed:03d}")
                 reason = f"eval_sigterm_received_before_t{t}"
-                _write_eval_abort_receipt(f"eval_step_{t}", reason, pref_rel, steps_completed)
+                _write_eval_abort_receipt(
+                    f"eval_step_{t}", reason, pref_rel, steps_completed, update_phase="eval_sigterm"
+                )
                 raise HealthAbortError(reason, pref_rel, 0, steps_completed)
 
-            qpos_pre_all[t] = qpos_cur
-            qvel_pre_all[t] = qvel_cur
+            qp_pre_t = qpos_cur
+            qv_pre_t = qvel_cur
+            active_t = active.copy()
             with torch.no_grad():
                 mean_t = model.actor_mean(torch.from_numpy(obs_cur))
                 ctrl_raw = np.clip(mean_t.numpy(), np.float32(-1.0), np.float32(1.0)).astype(
                     np.float32
                 )
             ctrl_np = np.ascontiguousarray(
-                np.where(active[:, None], ctrl_raw, np.float32(0.0)), dtype=np.float32
+                np.where(active_t[:, None], ctrl_raw, np.float32(0.0)), dtype=np.float32
             )
-            step_ctrl[t] = ctrl_np
-            step_active[t] = active
 
             sres = backend.step(ctrl_np, fskip)
+            step_finite = (
+                bool(np.all(np.isfinite(sres.qpos)))
+                and bool(np.all(np.isfinite(sres.qvel)))
+                and bool(np.all(np.isfinite(sres.qacc)))
+            )
+            ep_len_probe = ep_len + active_t.astype(np.int32)
+            rew_np, term_mask, _ = compute_humanoid_reward_and_done(
+                qpos_next=sres.qpos, qvel_next=sres.qvel, ctrl=ctrl_np,
+                ep_len_after_step=ep_len_probe, max_episode_steps=horizon, cfg=reward_cfg,
+            )
+            masked_rew = np.where(active_t, rew_np, np.float32(0.0)).astype(np.float32)
+            newly_term = active_t & term_mask
+            next_ep_ret = ep_ret + masked_rew.astype(np.float64)
+            next_ep_len = np.where(active_t, ep_len + 1, ep_len)
+            next_term_qp = np.where(active_t[:, None], sres.qpos, term_or_final_qpos).astype(np.float32)
+            next_term_qv = np.where(active_t[:, None], sres.qvel, term_or_final_qvel).astype(np.float32)
+            next_ever_term = ever_terminated | newly_term
+            next_active = active_t & (~term_mask)
+            next_obs_cur = extract_humanoid_obs(sres.qpos, sres.qvel)
+
+            # Atomic step commit: all arrays, contact CSR, aggregates, and steps_completed advance together.
+            qpos_pre_all[t] = qp_pre_t
+            qvel_pre_all[t] = qv_pre_t
+            step_ctrl[t] = ctrl_np
+            step_active[t] = active_t
             qpos_next_all[t] = sres.qpos
             qvel_next_all[t] = sres.qvel
             qacc_next_all[t] = sres.qacc
@@ -204,38 +232,22 @@ def execute_eval_loop(
             pw_ov_all[t] = sres.per_world_mj_overflow
             sub_mj_ov_all[t] = sres.substep_mj_overflow_or
             sub_wp_err_all[t] = sres.substep_warp_error_or
+            step_rewards[t] = masked_rew
+            step_term[t] = newly_term
             c_offsets.append(c_offsets[-1] + sres.nacon)
             c_wids.append(sres.contact_worldid)
             c_geoms.append(sres.contact_geom)
-
             mj_overflow_union |= sres.mj_overflow_mask
             warp_error_union |= sres.warp_error_mask
-            step_finite = (
-                bool(np.all(np.isfinite(sres.qpos)))
-                and bool(np.all(np.isfinite(sres.qvel)))
-                and bool(np.all(np.isfinite(sres.qacc)))
-            )
             if not step_finite:
                 all_finite = False
-
-            ep_len_probe = ep_len + active.astype(np.int32)
-            rew_np, term_mask, _ = compute_humanoid_reward_and_done(
-                qpos_next=sres.qpos, qvel_next=sres.qvel, ctrl=ctrl_np,
-                ep_len_after_step=ep_len_probe, max_episode_steps=horizon, cfg=reward_cfg,
-            )
-            masked_rew = np.where(active, rew_np, np.float32(0.0)).astype(np.float32)
-            newly_term = active & term_mask
-            step_rewards[t] = masked_rew
-            step_term[t] = newly_term
-            ep_ret += masked_rew.astype(np.float64)
-            ep_len = np.where(active, ep_len + 1, ep_len)
-            term_or_final_qpos = np.where(active[:, None], sres.qpos, term_or_final_qpos).astype(np.float32)
-            term_or_final_qvel = np.where(active[:, None], sres.qvel, term_or_final_qvel).astype(np.float32)
-
-            ever_terminated |= newly_term
-            active = active & (~term_mask)
-            qpos_cur, qvel_cur = sres.qpos, sres.qvel
-            obs_cur = extract_humanoid_obs(qpos_cur, qvel_cur)
+            ep_ret = next_ep_ret
+            ep_len = next_ep_len
+            term_or_final_qpos = next_term_qp
+            term_or_final_qvel = next_term_qv
+            ever_terminated = next_ever_term
+            active = next_active
+            qpos_cur, qvel_cur, obs_cur = sres.qpos, sres.qvel, next_obs_cur
             steps_completed = t + 1
 
             if fail_fast_on_health and (
@@ -246,7 +258,9 @@ def execute_eval_loop(
                     f"eval_health_abort_t{t}:mj_ov={sres.mj_overflow_mask},"
                     f"wp_err={sres.warp_error_mask},finite={step_finite}"
                 )
-                _write_eval_abort_receipt(f"eval_step_{t}", reason, pref_rel, steps_completed)
+                _write_eval_abort_receipt(
+                    f"eval_step_{t}", reason, pref_rel, steps_completed, update_phase="eval_health_abort"
+                )
                 raise HealthAbortError(reason, pref_rel, 0, steps_completed)
 
             if prefix_cadence_steps > 0 and steps_completed % prefix_cadence_steps == 0 and steps_completed < horizon:
@@ -256,7 +270,11 @@ def execute_eval_loop(
     except Exception as exc:
         pref_rel = _persist_eval_prefix(steps_completed, f"eval_partial_exc_t{steps_completed:03d}")
         _write_eval_abort_receipt(
-            f"eval_exception_t{steps_completed}", f"{type(exc).__name__}:{exc}", pref_rel, steps_completed
+            f"eval_exception_t{steps_completed}",
+            f"{type(exc).__name__}:{exc}",
+            pref_rel,
+            steps_completed,
+            update_phase="eval_exception",
         )
         raise
     finally:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
 import pathlib
 import signal
 import time
@@ -24,6 +23,8 @@ from navprobe_stage5.io_utils import (
     NpzArray,
     save_deterministic_npz,
     sha256_file,
+    slice_verified_contact_csr,
+    write_failure_receipt,
 )
 from navprobe_stage5.ppo import (
     ActorCriticMlp,
@@ -36,7 +37,6 @@ from navprobe_stage5.ppo import (
 )
 from navprobe_stage5.schema import (
     EnvConfig,
-    FailureReceipt,
     PhysicalWitnessVerdict,
     PpoConfig,
     RewardConfig,
@@ -214,76 +214,62 @@ def execute_train_loop(
         sigterm_flag[0] = True
 
     def _persist_complete_update_prefix(
-        local_u: int,
-        steps_done: int,
-        u_c_off: list[int],
-        u_c_wids: list[NDArray[np.int32]],
-        u_c_geoms: list[NDArray[np.int32]],
-        tag: str,
+        local_u: int, steps_done: int, u_c_off: list[int], u_c_wids: list[NDArray[np.int32]],
+        u_c_geoms: list[NDArray[np.int32]], tag: str, *,
+        next_values_available: bool, ppo_update_completed: bool, update_phase: str,
     ) -> str:
         nonlocal io_s
         t0 = time.monotonic()
         p = prefix_dir / f"{tag}.npz"
-        cw_cat = np.concatenate(u_c_wids, axis=0) if u_c_wids else np.zeros((0,), dtype=np.int32)
-        cg_cat = np.concatenate(u_c_geoms, axis=0) if u_c_geoms else np.zeros((0, 2), dtype=np.int32)
-        save_deterministic_npz(
-            p,
-            {
-                "qpos_pre": all_qp_pre[local_u, :steps_done],
-                "qvel_pre": all_qv_pre[local_u, :steps_done],
-                "qpos_next": all_qp_next[local_u, :steps_done],
-                "qvel_next": all_qv_next[local_u, :steps_done],
-                "qacc_next": all_qa_next[local_u, :steps_done],
-                "qpos_post_reset": all_qp_post[local_u, :steps_done],
-                "qvel_post_reset": all_qv_post[local_u, :steps_done],
-                "qpos_coll": all_qp_coll[local_u, :steps_done],
-                "nefc_next": all_nefc[local_u, :steps_done],
-                "nacon_next": all_nacon[local_u, :steps_done],
-                "per_world_ncon": all_pw_ncon[local_u, :steps_done],
-                "contact_offsets": np.asarray(u_c_off, dtype=np.int32),
-                "contact_worldid_flat": cw_cat,
-                "contact_geom_flat": cg_cat,
-                "per_world_mj_overflow": all_pw_ov[local_u, :steps_done],
-                "substep_mj_overflow_or": all_sub_mj_ov[local_u, :steps_done],
-                "substep_warp_error_or": all_sub_wp_err[local_u, :steps_done],
-                "episode_idx_pre": all_ep_idx_pre[local_u, :steps_done],
-                "ep_len_after_step": all_ep_len_after[local_u, :steps_done],
-                "logical_world_ids": lids,
-                "obs": all_obs[local_u, :steps_done],
-                "final_obs": all_fobs[local_u, :steps_done],
-                "raw_actions": all_raw_act[local_u, :steps_done],
-                "ctrl": all_ctrl[local_u, :steps_done],
-                "log_probs": all_lp[local_u, :steps_done],
-                "rewards": all_rew[local_u, :steps_done],
-                "terminated": all_term[local_u, :steps_done],
-                "truncated": all_trunc[local_u, :steps_done],
-                "values": all_val[local_u, :steps_done],
-                "trunc_bootstrap_values": all_trunc_boot[local_u, :steps_done],
-            },
+        off_arr, cw_cat, cg_cat = slice_verified_contact_csr(
+            label="Train", steps_done=steps_done, offsets=u_c_off, worldids=u_c_wids, geoms=u_c_geoms,
         )
+        payload: dict[str, NpzArray] = {
+            "qpos_pre": all_qp_pre[local_u, :steps_done], "qvel_pre": all_qv_pre[local_u, :steps_done],
+            "qpos_next": all_qp_next[local_u, :steps_done], "qvel_next": all_qv_next[local_u, :steps_done],
+            "qacc_next": all_qa_next[local_u, :steps_done], "qpos_post_reset": all_qp_post[local_u, :steps_done],
+            "qvel_post_reset": all_qv_post[local_u, :steps_done], "qpos_coll": all_qp_coll[local_u, :steps_done],
+            "nefc_next": all_nefc[local_u, :steps_done], "nacon_next": all_nacon[local_u, :steps_done],
+            "per_world_ncon": all_pw_ncon[local_u, :steps_done], "contact_offsets": off_arr,
+            "contact_worldid_flat": cw_cat, "contact_geom_flat": cg_cat,
+            "per_world_mj_overflow": all_pw_ov[local_u, :steps_done],
+            "substep_mj_overflow_or": all_sub_mj_ov[local_u, :steps_done],
+            "substep_warp_error_or": all_sub_wp_err[local_u, :steps_done],
+            "episode_idx_pre": all_ep_idx_pre[local_u, :steps_done],
+            "ep_len_after_step": all_ep_len_after[local_u, :steps_done], "logical_world_ids": lids,
+            "obs": all_obs[local_u, :steps_done], "final_obs": all_fobs[local_u, :steps_done],
+            "raw_actions": all_raw_act[local_u, :steps_done], "ctrl": all_ctrl[local_u, :steps_done],
+            "log_probs": all_lp[local_u, :steps_done], "rewards": all_rew[local_u, :steps_done],
+            "terminated": all_term[local_u, :steps_done], "truncated": all_trunc[local_u, :steps_done],
+            "values": all_val[local_u, :steps_done], "trunc_bootstrap_values": all_trunc_boot[local_u, :steps_done],
+            "prefix_completed_steps": np.asarray([steps_done], dtype=np.int32),
+            "prefix_next_values_available": np.asarray([next_values_available], dtype=np.bool_),
+            "prefix_ppo_update_completed": np.asarray([ppo_update_completed], dtype=np.bool_),
+            "prefix_update_phase_utf8": np.frombuffer(update_phase.encode("utf-8"), dtype=np.uint8).copy(),
+        }
+        if next_values_available:
+            payload["next_values"] = all_next_val[local_u]
+        save_deterministic_npz(p, payload)
         io_s += time.monotonic() - t0
         return p.relative_to(out_dir).as_posix()
 
     def _write_abort_receipt(
-        phase: str, reason: str, pref_rel: str, upds_done: int, steps_done: int
+        phase: str, reason: str, pref_rel: str, upds_done: int, steps_done: int, *,
+        update_phase: str, next_values_available: bool, ppo_update_completed: bool,
     ) -> None:
-        fail_rec = FailureReceipt(
-            utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-            segment="train_loop",
-            item_id=run_id,
-            failed_phase=phase,
-            reason=reason,
-            partial_prefix_rel=pref_rel,
-            partial_updates_completed=upds_done,
-            partial_steps_completed=steps_done,
-        )
-        (run_dir / "failure_receipt.json").write_text(
-            fail_rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
+        write_failure_receipt(
+            dest_dir=run_dir, segment="train_loop", item_id=run_id, failed_phase=phase, reason=reason,
+            partial_prefix_rel=pref_rel, partial_updates_completed=upds_done,
+            partial_steps_completed=steps_done, update_phase=update_phase,
+            next_values_available=next_values_available, ppo_update_completed=ppo_update_completed,
         )
 
     signal.signal(signal.SIGTERM, _on_sigterm)
     cur_local_u = 0
     cur_steps_done = 0
+    cur_next_values_available = False
+    cur_ppo_update_completed = False
+    cur_update_phase = "rollout_in_progress"
     u_c_off: list[int] = [0]
     u_c_wids: list[NDArray[np.int32]] = []
     u_c_geoms: list[NDArray[np.int32]] = []
@@ -292,6 +278,9 @@ def execute_train_loop(
         for local_u in range(n_run_upds):
             cur_local_u = local_u
             cur_steps_done = 0
+            cur_next_values_available = False
+            cur_ppo_update_completed = False
+            cur_update_phase = "rollout_in_progress"
             u_c_off = [0]
             u_c_wids = []
             u_c_geoms = []
@@ -304,22 +293,24 @@ def execute_train_loop(
                     pref_rel = _persist_complete_update_prefix(
                         local_u, cur_steps_done, u_c_off, u_c_wids, u_c_geoms,
                         f"partial_sigterm_u{abs_u:02d}_t{cur_steps_done:02d}",
+                        next_values_available=False, ppo_update_completed=False,
+                        update_phase="rollout_sigterm",
                     )
                     reason = f"sigterm_received_before_u{abs_u}_t{step_t}"
                     _write_abort_receipt(
-                        f"update_{abs_u}_step_{step_t}", reason, pref_rel, local_u, cur_steps_done
+                        f"update_{abs_u}_step_{step_t}", reason, pref_rel, local_u, cur_steps_done,
+                        update_phase="rollout_sigterm", next_values_available=False, ppo_update_completed=False,
                     )
                     raise HealthAbortError(reason, pref_rel, local_u, cur_steps_done)
 
-                all_qp_pre[local_u, step_t] = qpos_cur
-                all_qv_pre[local_u, step_t] = qvel_cur
-                all_ep_idx_pre[local_u, step_t] = episode_indices
-                all_obs[local_u, step_t] = obs_cur
+                qp_pre_step = qpos_cur
+                qv_pre_step = qvel_cur
+                ep_idx_pre_step = episode_indices.copy()
+                obs_pre_step = obs_cur
 
                 t_inf0 = time.monotonic()
                 with torch.no_grad():
-                    obs_t = torch.from_numpy(obs_cur)
-                    raw_a_t, lp_t, val_t = model.sample_action(obs_t, rng_gen)
+                    raw_a_t, lp_t, val_t = model.sample_action(torch.from_numpy(obs_pre_step), rng_gen)
                     raw_a_np = np.ascontiguousarray(raw_a_t.numpy(), dtype=np.float32)
                     ctrl_np = np.ascontiguousarray(
                         np.clip(raw_a_np, np.float32(-1.0), np.float32(1.0)), dtype=np.float32
@@ -332,39 +323,15 @@ def execute_train_loop(
                 sres = backend.step(ctrl_np, fskip)
                 sim_step_s += time.monotonic() - t_sim0
 
-                all_qp_next[local_u, step_t] = sres.qpos
-                all_qv_next[local_u, step_t] = sres.qvel
-                all_qa_next[local_u, step_t] = sres.qacc
-                all_qp_coll[local_u, step_t] = sres.qpos_coll
-                all_nefc[local_u, step_t] = sres.nefc
-                all_nacon[local_u, step_t] = sres.nacon
-                all_pw_ncon[local_u, step_t] = sres.per_world_ncon
-                all_pw_ov[local_u, step_t] = sres.per_world_mj_overflow
-                all_sub_mj_ov[local_u, step_t] = sres.substep_mj_overflow_or
-                all_sub_wp_err[local_u, step_t] = sres.substep_warp_error_or
-
-                c_offsets_all.append(c_offsets_all[-1] + sres.nacon)
-                c_wids_all.append(sres.contact_worldid)
-                c_geoms_all.append(sres.contact_geom)
-                u_c_off.append(u_c_off[-1] + sres.nacon)
-                u_c_wids.append(sres.contact_worldid)
-                u_c_geoms.append(sres.contact_geom)
-
-                mj_overflow_union |= sres.mj_overflow_mask
-                warp_error_union |= sres.warp_error_mask
                 step_finite = (
                     bool(np.all(np.isfinite(sres.qpos)))
                     and bool(np.all(np.isfinite(sres.qvel)))
                     and bool(np.all(np.isfinite(sres.qacc)))
                 )
-                if not step_finite:
-                    all_finite = False
-
-                ep_lengths += 1
-                all_ep_len_after[local_u, step_t] = ep_lengths
+                ep_len_after_step = (ep_lengths + 1).astype(np.int32)
                 rew_np, term_mask, trunc_mask = compute_humanoid_reward_and_done(
                     qpos_next=sres.qpos, qvel_next=sres.qvel, ctrl=ctrl_np,
-                    ep_len_after_step=ep_lengths, max_episode_steps=env_cfg.max_episode_steps, cfg=reward_cfg,
+                    ep_len_after_step=ep_len_after_step, max_episode_steps=env_cfg.max_episode_steps, cfg=reward_cfg,
                 )
                 final_obs_np = extract_humanoid_obs(sres.qpos, sres.qvel)
                 trunc_boot_np = np.zeros((nworld,), dtype=np.float32)
@@ -377,6 +344,54 @@ def execute_train_loop(
                     policy_infer_s += time.monotonic() - t_bi0
                     trunc_boot_np = np.where(trunc_mask, v_final, np.float32(0.0)).astype(np.float32)
 
+                done_mask = term_mask | trunc_mask
+                next_ep_returns = ep_returns + rew_np.astype(np.float64)
+                next_ep_lengths = ep_len_after_step.copy()
+                next_ep_indices = episode_indices.copy()
+                next_total_resets = total_resets
+                step_comp_rets: list[float] = []
+                step_comp_lens: list[int] = []
+                if bool(np.any(done_mask)):
+                    qp_reset = np.zeros_like(sres.qpos)
+                    qv_reset = np.zeros_like(sres.qvel)
+                    for w in range(nworld):
+                        if bool(done_mask[w]):
+                            step_comp_rets.append(float(next_ep_returns[w]))
+                            step_comp_lens.append(int(next_ep_lengths[w]))
+                            next_ep_returns[w] = 0.0
+                            next_ep_lengths[w] = 0
+                            next_ep_indices[w] += 1
+                            next_total_resets += 1
+                            qp_w, qv_w = generate_reset_state(
+                                qpos0=backend.qpos0, nv=backend.nv, seed=seed,
+                                world_id=w, episode_idx=int(next_ep_indices[w]),
+                                noise_scale=env_cfg.reset_noise_scale,
+                            )
+                            qp_reset[w] = qp_w
+                            qv_reset[w] = qv_w
+                    t_r0 = time.monotonic()
+                    next_qp_cur, next_qv_cur = backend.reset_worlds(done_mask, qp_reset, qv_reset)
+                    sim_reset_s += time.monotonic() - t_r0
+                else:
+                    next_qp_cur, next_qv_cur = sres.qpos, sres.qvel
+                next_obs_cur = extract_humanoid_obs(next_qp_cur, next_qv_cur)
+
+                # Atomic step commit: all state arrays, contact CSR, counters, and cur_steps_done advance together.
+                all_qp_pre[local_u, step_t] = qp_pre_step
+                all_qv_pre[local_u, step_t] = qv_pre_step
+                all_ep_idx_pre[local_u, step_t] = ep_idx_pre_step
+                all_obs[local_u, step_t] = obs_pre_step
+                all_qp_next[local_u, step_t] = sres.qpos
+                all_qv_next[local_u, step_t] = sres.qvel
+                all_qa_next[local_u, step_t] = sres.qacc
+                all_qp_coll[local_u, step_t] = sres.qpos_coll
+                all_nefc[local_u, step_t] = sres.nefc
+                all_nacon[local_u, step_t] = sres.nacon
+                all_pw_ncon[local_u, step_t] = sres.per_world_ncon
+                all_pw_ov[local_u, step_t] = sres.per_world_mj_overflow
+                all_sub_mj_ov[local_u, step_t] = sres.substep_mj_overflow_or
+                all_sub_wp_err[local_u, step_t] = sres.substep_warp_error_or
+                all_ep_len_after[local_u, step_t] = ep_len_after_step
                 all_fobs[local_u, step_t] = final_obs_np
                 all_raw_act[local_u, step_t] = raw_a_np
                 all_ctrl[local_u, step_t] = ctrl_np
@@ -386,35 +401,25 @@ def execute_train_loop(
                 all_trunc[local_u, step_t] = trunc_mask
                 all_val[local_u, step_t] = val_np
                 all_trunc_boot[local_u, step_t] = trunc_boot_np
-
-                done_mask = term_mask | trunc_mask
-                ep_returns += rew_np.astype(np.float64)
-                if bool(np.any(done_mask)):
-                    qp_reset = np.zeros_like(sres.qpos)
-                    qv_reset = np.zeros_like(sres.qvel)
-                    for w in range(nworld):
-                        if bool(done_mask[w]):
-                            comp_rets.append(float(ep_returns[w]))
-                            comp_lens.append(int(ep_lengths[w]))
-                            ep_returns[w] = 0.0
-                            ep_lengths[w] = 0
-                            episode_indices[w] += 1
-                            total_resets += 1
-                            qp_w, qv_w = generate_reset_state(
-                                qpos0=backend.qpos0, nv=backend.nv, seed=seed,
-                                world_id=w, episode_idx=int(episode_indices[w]),
-                                noise_scale=env_cfg.reset_noise_scale,
-                            )
-                            qp_reset[w] = qp_w
-                            qv_reset[w] = qv_w
-                    t_r0 = time.monotonic()
-                    qpos_cur, qvel_cur = backend.reset_worlds(done_mask, qp_reset, qv_reset)
-                    sim_reset_s += time.monotonic() - t_r0
-                else:
-                    qpos_cur, qvel_cur = sres.qpos, sres.qvel
-                all_qp_post[local_u, step_t] = qpos_cur
-                all_qv_post[local_u, step_t] = qvel_cur
-                obs_cur = extract_humanoid_obs(qpos_cur, qvel_cur)
+                all_qp_post[local_u, step_t] = next_qp_cur
+                all_qv_post[local_u, step_t] = next_qv_cur
+                c_offsets_all.append(c_offsets_all[-1] + sres.nacon)
+                c_wids_all.append(sres.contact_worldid)
+                c_geoms_all.append(sres.contact_geom)
+                u_c_off.append(u_c_off[-1] + sres.nacon)
+                u_c_wids.append(sres.contact_worldid)
+                u_c_geoms.append(sres.contact_geom)
+                mj_overflow_union |= sres.mj_overflow_mask
+                warp_error_union |= sres.warp_error_mask
+                if not step_finite:
+                    all_finite = False
+                ep_returns = next_ep_returns
+                ep_lengths = next_ep_lengths
+                episode_indices = next_ep_indices
+                total_resets = next_total_resets
+                comp_rets.extend(step_comp_rets)
+                comp_lens.extend(step_comp_lens)
+                qpos_cur, qvel_cur, obs_cur = next_qp_cur, next_qv_cur, next_obs_cur
                 cur_steps_done = step_t + 1
 
                 if fail_fast_on_health and (
@@ -423,16 +428,20 @@ def execute_train_loop(
                     pref_rel = _persist_complete_update_prefix(
                         local_u, cur_steps_done, u_c_off, u_c_wids, u_c_geoms,
                         f"partial_abort_u{abs_u:02d}_t{step_t:02d}",
+                        next_values_available=False, ppo_update_completed=False,
+                        update_phase="rollout_health_abort",
                     )
                     reason = (
                         f"health_abort_u{abs_u}_t{step_t}:mj_ov={sres.mj_overflow_mask},"
                         f"wp_err={sres.warp_error_mask},finite={step_finite}"
                     )
                     _write_abort_receipt(
-                        f"update_{abs_u}_step_{step_t}", reason, pref_rel, local_u, cur_steps_done
+                        f"update_{abs_u}_step_{step_t}", reason, pref_rel, local_u, cur_steps_done,
+                        update_phase="rollout_health_abort", next_values_available=False, ppo_update_completed=False,
                     )
                     raise HealthAbortError(reason, pref_rel, local_u, cur_steps_done)
 
+            cur_update_phase = "rollout_complete_pre_bootstrap"
             t_inf0 = time.monotonic()
             with torch.no_grad():
                 next_v_np = np.ascontiguousarray(
@@ -440,6 +449,8 @@ def execute_train_loop(
                 )
             policy_infer_s += time.monotonic() - t_inf0
             all_next_val[local_u] = next_v_np
+            cur_next_values_available = True
+            cur_update_phase = "bootstrap_computed_pre_ppo_complete"
 
             t_ppo0 = time.monotonic()
             ppo_stats = run_ppo_update(
@@ -452,11 +463,14 @@ def execute_train_loop(
                 cfg=ppo_cfg, shuffle_gen=rng_gen,
             )
             ppo_update_s += time.monotonic() - t_ppo0
+            cur_ppo_update_completed = True
+            cur_update_phase = "ppo_complete_pre_prefix_seal"
 
             upd_num = abs_u + 1
             _save_ckpt(upd_num, ppo_stats.last_grads, count_io=True)
             _persist_complete_update_prefix(
-                local_u, t_steps, u_c_off, u_c_wids, u_c_geoms, f"update_{upd_num:02d}"
+                local_u, t_steps, u_c_off, u_c_wids, u_c_geoms, f"update_{upd_num:02d}",
+                next_values_available=True, ppo_update_completed=True, update_phase="ppo_update_complete",
             )
             summaries.append(
                 UpdateMetricSummary(
@@ -476,10 +490,16 @@ def execute_train_loop(
         pref_rel = _persist_complete_update_prefix(
             cur_local_u, cur_steps_done, u_c_off, u_c_wids, u_c_geoms,
             f"partial_exc_u{start_update + cur_local_u:02d}_t{cur_steps_done:02d}",
+            next_values_available=cur_next_values_available,
+            ppo_update_completed=cur_ppo_update_completed,
+            update_phase=cur_update_phase,
         )
         _write_abort_receipt(
             f"exception_u{start_update + cur_local_u}_t{cur_steps_done}",
             f"{type(exc).__name__}:{exc}", pref_rel, cur_local_u, cur_steps_done,
+            update_phase=cur_update_phase,
+            next_values_available=cur_next_values_available,
+            ppo_update_completed=cur_ppo_update_completed,
         )
         raise
     finally:
