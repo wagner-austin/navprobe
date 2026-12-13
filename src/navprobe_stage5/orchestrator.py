@@ -21,7 +21,7 @@ from navprobe_stage5.guards import (
     query_resident_compute_apps,
     run_monitored_subprocess,
 )
-from navprobe_stage5.loops import sha256_file, verify_harness_source_manifest
+from navprobe_stage5.io_utils import sha256_file, verify_harness_source_manifest
 from navprobe_stage5.online_gates import (
     OnlineStopGateError,
     check_online_required_eval_edges,
@@ -403,7 +403,8 @@ def run_segment(
                 )
                 rem_ids = [e.eval_id for e in eval_items[idx + 1 :]]
                 stop_v = check_online_required_eval_edges(
-                    completed_plan=e_item, completed_rec=rec_e, out_dir=out_dir,
+                    completed_plan=e_item, completed_rec=rec_e, contract=contract,
+                    assets_root=assets_root, out_dir=out_dir,
                     segment=segment, completed_items=completed_ids, remaining_items=rem_ids,
                 )
                 if stop_v is not None:

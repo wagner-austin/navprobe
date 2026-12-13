@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 
-from navprobe_stage5.loops import sha256_file
+from navprobe_stage5.io_utils import sha256_file
 from navprobe_stage5.schema import RuntimeProvenanceRecord, Stage5Contract, VariantId
 
 

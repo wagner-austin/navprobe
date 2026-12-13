@@ -1,58 +1,50 @@
-"""Physical correctness witnesses and independent raw-array reward/obs recomputation for Stage 5."""
+"""Strict raw schema, reset/continuity, metrics recomputation, and CPU kinematic/contact witness verification."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+import pathlib
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
 
+from navprobe_stage5.contact_oracle import verify_contact_csr_and_cpu_kinematic_oracle
 from navprobe_stage5.env_spec import (
     compute_humanoid_reward_and_done,
     extract_humanoid_obs,
+    generate_batch_reset_states,
+    generate_reset_state,
 )
 from navprobe_stage5.schema import (
     EnvConfig,
     PhysicalWitnessVerdict,
     PpoConfig,
     RewardConfig,
+    UpdateMetricSummary,
+)
+
+REQUIRED_TRAIN_ROLLOUT_KEYS: frozenset[str] = frozenset(
+    {
+        "qpos_pre", "qvel_pre", "qpos_next", "qvel_next", "qacc_next",
+        "qpos_post_reset", "qvel_post_reset", "qpos_coll",
+        "nefc_next", "nacon_next", "per_world_ncon",
+        "contact_offsets", "contact_worldid_flat", "contact_geom_flat",
+        "per_world_mj_overflow", "substep_mj_overflow_or", "substep_warp_error_or",
+        "episode_idx_pre", "ep_len_after_step", "logical_world_ids",
+        "obs", "final_obs", "raw_actions", "ctrl", "log_probs",
+        "rewards", "terminated", "truncated", "values", "trunc_bootstrap_values", "next_values",
+    }
 )
 
 
-def _arr_f32(arrays: Mapping[str, NDArray[np.generic]], key: str) -> NDArray[np.float32]:
+def _req(arrays: Mapping[str, NDArray[np.generic]], key: str, dtype_str: str) -> NDArray[np.generic]:
     if key not in arrays:
         raise KeyError(f"Missing required raw array key {key!r}")
     a = np.ascontiguousarray(arrays[key])
-    if a.dtype != np.dtype("<f4"):
-        raise ValueError(f"Array {key!r}: expected <f4, got {a.dtype}")
-    return a.astype(np.float32, copy=False)
-
-
-def _arr_f64(arrays: Mapping[str, NDArray[np.generic]], key: str) -> NDArray[np.float64]:
-    if key not in arrays:
-        raise KeyError(f"Missing required raw array key {key!r}")
-    a = np.ascontiguousarray(arrays[key])
-    if a.dtype != np.dtype("<f8"):
-        raise ValueError(f"Array {key!r}: expected <f8, got {a.dtype}")
-    return a.astype(np.float64, copy=False)
-
-
-def _arr_i32(arrays: Mapping[str, NDArray[np.generic]], key: str) -> NDArray[np.int32]:
-    if key not in arrays:
-        raise KeyError(f"Missing required raw array key {key!r}")
-    a = np.ascontiguousarray(arrays[key])
-    if a.dtype != np.dtype("<i4"):
-        raise ValueError(f"Array {key!r}: expected <i4, got {a.dtype}")
-    return a.astype(np.int32, copy=False)
-
-
-def _arr_bool(arrays: Mapping[str, NDArray[np.generic]], key: str) -> NDArray[np.bool_]:
-    if key not in arrays:
-        raise KeyError(f"Missing required raw array key {key!r}")
-    a = np.ascontiguousarray(arrays[key])
-    if a.dtype != np.dtype("bool"):
-        raise ValueError(f"Array {key!r}: expected bool, got {a.dtype}")
-    return a.astype(np.bool_, copy=False)
+    if a.dtype != np.dtype(dtype_str):
+        raise ValueError(f"Array {key!r}: expected {dtype_str}, got {a.dtype}")
+    return a
 
 
 def verify_train_rollouts_physical_witness(
@@ -63,83 +55,108 @@ def verify_train_rollouts_physical_witness(
     ppo_cfg: PpoConfig,
     nworld: int,
     num_updates: int,
+    xml_path: pathlib.Path,
+    seed: int | None = None,
+    qpos0: NDArray[np.float64] | None = None,
+    expected_total_resets: int | None = None,
+    expected_final_episode_indices: tuple[int, ...] | None = None,
+    expected_update_summaries: Sequence[UpdateMetricSummary] | None = None,
+    metrics_npz: Mapping[str, NDArray[np.generic]] | None = None,
+    check_initial_reset_match: bool = True,
 ) -> PhysicalWitnessVerdict:
-    """Independently audit raw training rollouts: shapes, finiteness, native witnesses, and 0-bit obs/reward recompute."""
+    """Strictly audit FULL rollouts.npz schema, finiteness, continuity, resets, metrics, and CPU contact oracle."""
     t_steps = env_cfg.rollout_steps_per_update
     fskip = env_cfg.frame_skip
     errors: list[str] = []
 
-    qpos_pre = _arr_f32(arrays, "qpos_pre")
-    qvel_pre = _arr_f32(arrays, "qvel_pre")
-    qpos_next = _arr_f32(arrays, "qpos_next")
-    qvel_next = _arr_f32(arrays, "qvel_next")
-    qacc_next = _arr_f32(arrays, "qacc_next")
-    qpos_post = _arr_f32(arrays, "qpos_post_reset")
-    qvel_post = _arr_f32(arrays, "qvel_post_reset")
-    nefc_next = _arr_i32(arrays, "nefc_next")
-    nacon_next = _arr_i32(arrays, "nacon_next")
-    pw_ov = _arr_i32(arrays, "per_world_mj_overflow")
-    sub_mj_ov = _arr_i32(arrays, "substep_mj_overflow_or")
-    sub_wp_err = _arr_i32(arrays, "substep_warp_error_or")
-    obs = _arr_f32(arrays, "obs")
-    final_obs = _arr_f32(arrays, "final_obs")
-    ctrl = _arr_f32(arrays, "ctrl")
-    rewards = _arr_f32(arrays, "rewards")
-    terminated = _arr_bool(arrays, "terminated")
-    truncated = _arr_bool(arrays, "truncated")
-    ep_len_after = _arr_i32(arrays, "ep_len_after_step")
-    lids = _arr_i32(arrays, "logical_world_ids")
+    got_keys = set(arrays.keys())
+    if got_keys != REQUIRED_TRAIN_ROLLOUT_KEYS:
+        missing = sorted(REQUIRED_TRAIN_ROLLOUT_KEYS - got_keys)
+        extra = sorted(got_keys - REQUIRED_TRAIN_ROLLOUT_KEYS)
+        raise ValueError(f"rollouts.npz key mismatch: missing={missing}, extra={extra}")
 
-    expected_shapes: tuple[tuple[str, tuple[int, ...], tuple[int, ...]], ...] = (
-        ("qpos_pre", qpos_pre.shape, (num_updates, t_steps, nworld, 28)),
-        ("qvel_pre", qvel_pre.shape, (num_updates, t_steps, nworld, 27)),
-        ("qpos_next", qpos_next.shape, (num_updates, t_steps, nworld, 28)),
-        ("qvel_next", qvel_next.shape, (num_updates, t_steps, nworld, 27)),
-        ("qacc_next", qacc_next.shape, (num_updates, t_steps, nworld, 27)),
-        ("qpos_post_reset", qpos_post.shape, (num_updates, t_steps, nworld, 28)),
-        ("qvel_post_reset", qvel_post.shape, (num_updates, t_steps, nworld, 27)),
-        ("nefc_next", nefc_next.shape, (num_updates, t_steps, nworld)),
+    qpos_pre = _req(arrays, "qpos_pre", "<f4").astype(np.float32, copy=False)
+    qvel_pre = _req(arrays, "qvel_pre", "<f4").astype(np.float32, copy=False)
+    qpos_next = _req(arrays, "qpos_next", "<f4").astype(np.float32, copy=False)
+    qvel_next = _req(arrays, "qvel_next", "<f4").astype(np.float32, copy=False)
+    qacc_next = _req(arrays, "qacc_next", "<f4").astype(np.float32, copy=False)
+    qpos_post = _req(arrays, "qpos_post_reset", "<f4").astype(np.float32, copy=False)
+    qvel_post = _req(arrays, "qvel_post_reset", "<f4").astype(np.float32, copy=False)
+    qpos_coll = _req(arrays, "qpos_coll", "<f4").astype(np.float32, copy=False)
+    nefc_next = _req(arrays, "nefc_next", "<i4").astype(np.int32, copy=False)
+    nacon_next = _req(arrays, "nacon_next", "<i4").astype(np.int32, copy=False)
+    pw_ncon = _req(arrays, "per_world_ncon", "<i4").astype(np.int32, copy=False)
+    c_off = _req(arrays, "contact_offsets", "<i4").astype(np.int32, copy=False)
+    c_wid = _req(arrays, "contact_worldid_flat", "<i4").astype(np.int32, copy=False)
+    c_geom = _req(arrays, "contact_geom_flat", "<i4").astype(np.int32, copy=False)
+    pw_ov = _req(arrays, "per_world_mj_overflow", "<i4").astype(np.int32, copy=False)
+    sub_mj_ov = _req(arrays, "substep_mj_overflow_or", "<i4").astype(np.int32, copy=False)
+    sub_wp_err = _req(arrays, "substep_warp_error_or", "<i4").astype(np.int32, copy=False)
+    ep_idx_pre = _req(arrays, "episode_idx_pre", "<i8").astype(np.int64, copy=False)
+    ep_len_after = _req(arrays, "ep_len_after_step", "<i4").astype(np.int32, copy=False)
+    lids = _req(arrays, "logical_world_ids", "<i4").astype(np.int32, copy=False)
+    obs = _req(arrays, "obs", "<f4").astype(np.float32, copy=False)
+    final_obs = _req(arrays, "final_obs", "<f4").astype(np.float32, copy=False)
+    raw_act = _req(arrays, "raw_actions", "<f4").astype(np.float32, copy=False)
+    ctrl = _req(arrays, "ctrl", "<f4").astype(np.float32, copy=False)
+    log_probs = _req(arrays, "log_probs", "<f4").astype(np.float32, copy=False)
+    rewards = _req(arrays, "rewards", "<f4").astype(np.float32, copy=False)
+    terminated = _req(arrays, "terminated", "bool").astype(np.bool_, copy=False)
+    truncated = _req(arrays, "truncated", "bool").astype(np.bool_, copy=False)
+    values = _req(arrays, "values", "<f4").astype(np.float32, copy=False)
+    trunc_boot = _req(arrays, "trunc_bootstrap_values", "<f4").astype(np.float32, copy=False)
+    next_vals = _req(arrays, "next_values", "<f4").astype(np.float32, copy=False)
+
+    u_t_w = (num_updates, t_steps, nworld)
+    for k, got, exp in (
+        ("qpos_pre", qpos_pre.shape, (*u_t_w, 28)),
+        ("qvel_pre", qvel_pre.shape, (*u_t_w, 27)),
+        ("qpos_next", qpos_next.shape, (*u_t_w, 28)),
+        ("qvel_next", qvel_next.shape, (*u_t_w, 27)),
+        ("qacc_next", qacc_next.shape, (*u_t_w, 27)),
+        ("qpos_post_reset", qpos_post.shape, (*u_t_w, 28)),
+        ("qvel_post_reset", qvel_post.shape, (*u_t_w, 27)),
+        ("qpos_coll", qpos_coll.shape, (*u_t_w, 28)),
+        ("nefc_next", nefc_next.shape, u_t_w),
         ("nacon_next", nacon_next.shape, (num_updates, t_steps)),
-        ("per_world_mj_overflow", pw_ov.shape, (num_updates, t_steps, nworld)),
+        ("per_world_ncon", pw_ncon.shape, u_t_w),
+        ("per_world_mj_overflow", pw_ov.shape, u_t_w),
         ("substep_mj_overflow_or", sub_mj_ov.shape, (num_updates, t_steps, fskip)),
         ("substep_warp_error_or", sub_wp_err.shape, (num_updates, t_steps, fskip)),
-        ("obs", obs.shape, (num_updates, t_steps, nworld, ppo_cfg.obs_dim)),
-        ("final_obs", final_obs.shape, (num_updates, t_steps, nworld, ppo_cfg.obs_dim)),
-        ("ctrl", ctrl.shape, (num_updates, t_steps, nworld, ppo_cfg.act_dim)),
-        ("rewards", rewards.shape, (num_updates, t_steps, nworld)),
-        ("terminated", terminated.shape, (num_updates, t_steps, nworld)),
-        ("truncated", truncated.shape, (num_updates, t_steps, nworld)),
-        ("ep_len_after_step", ep_len_after.shape, (num_updates, t_steps, nworld)),
+        ("episode_idx_pre", ep_idx_pre.shape, u_t_w),
+        ("ep_len_after_step", ep_len_after.shape, u_t_w),
         ("logical_world_ids", lids.shape, (nworld,)),
-    )
-    for k, got, exp in expected_shapes:
+        ("obs", obs.shape, (*u_t_w, ppo_cfg.obs_dim)),
+        ("final_obs", final_obs.shape, (*u_t_w, ppo_cfg.obs_dim)),
+        ("raw_actions", raw_act.shape, (*u_t_w, ppo_cfg.act_dim)),
+        ("ctrl", ctrl.shape, (*u_t_w, ppo_cfg.act_dim)),
+        ("log_probs", log_probs.shape, u_t_w),
+        ("rewards", rewards.shape, u_t_w),
+        ("terminated", terminated.shape, u_t_w),
+        ("truncated", truncated.shape, u_t_w),
+        ("values", values.shape, u_t_w),
+        ("trunc_bootstrap_values", trunc_boot.shape, u_t_w),
+        ("next_values", next_vals.shape, (num_updates, nworld)),
+    ):
         if got != exp:
             errors.append(f"shape_mismatch:{k}:{got}!={exp}")
     if not np.array_equal(lids, np.arange(nworld, dtype=np.int32)):
-        errors.append("logical_world_ids_not_canonical_0_to_nworld_minus_1")
+        errors.append("logical_world_ids_not_canonical")
 
-    float_arrays = (
-        ("qpos_pre", qpos_pre),
-        ("qvel_pre", qvel_pre),
-        ("qpos_next", qpos_next),
-        ("qvel_next", qvel_next),
-        ("qacc_next", qacc_next),
-        ("qpos_post_reset", qpos_post),
-        ("qvel_post_reset", qvel_post),
-        ("obs", obs),
-        ("final_obs", final_obs),
-        ("ctrl", ctrl),
-        ("rewards", rewards),
-    )
     all_fin = True
-    for k, arr in float_arrays:
+    for k, arr in (
+        ("qpos_pre", qpos_pre), ("qvel_pre", qvel_pre), ("qpos_next", qpos_next),
+        ("qvel_next", qvel_next), ("qacc_next", qacc_next), ("qpos_post_reset", qpos_post),
+        ("qvel_post_reset", qvel_post), ("qpos_coll", qpos_coll),
+        ("obs", obs), ("final_obs", final_obs), ("raw_actions", raw_act), ("ctrl", ctrl),
+        ("log_probs", log_probs), ("rewards", rewards), ("values", values),
+        ("trunc_bootstrap_values", trunc_boot), ("next_values", next_vals),
+    ):
         if not bool(np.all(np.isfinite(arr))):
             all_fin = False
             errors.append(f"nonfinite:{k}")
 
-    mj_ov_u = int(np.bitwise_or.reduce(pw_ov.reshape(-1))) | int(
-        np.bitwise_or.reduce(sub_mj_ov.reshape(-1))
-    )
+    mj_ov_u = int(np.bitwise_or.reduce(pw_ov.reshape(-1))) | int(np.bitwise_or.reduce(sub_mj_ov.reshape(-1)))
     wp_err_u = int(np.bitwise_or.reduce(sub_wp_err.reshape(-1)))
     if mj_ov_u != 0:
         errors.append(f"mj_overflow_union={mj_ov_u}")
@@ -147,11 +164,7 @@ def verify_train_rollouts_physical_witness(
         errors.append(f"warp_error_union={wp_err_u}")
 
     quats = np.concatenate(
-        (
-            qpos_pre[..., 3:7].reshape(-1, 4),
-            qpos_next[..., 3:7].reshape(-1, 4),
-            qpos_post[..., 3:7].reshape(-1, 4),
-        ),
+        (qpos_pre[..., 3:7].reshape(-1, 4), qpos_next[..., 3:7].reshape(-1, 4), qpos_post[..., 3:7].reshape(-1, 4)),
         axis=0,
     ).astype(np.float64)
     qnorms = np.linalg.norm(quats, axis=1)
@@ -174,14 +187,19 @@ def verify_train_rollouts_physical_witness(
 
     obs_exact = True
     rew_exact = True
+    reset_cont_ok = True
+    n_tot_steps = num_updates * t_steps
     if not any(e.startswith("shape_mismatch:") for e in errors):
-        flat_n = num_updates * t_steps * nworld
-        rec_obs = extract_humanoid_obs(
-            qpos_pre.reshape(flat_n, 28), qvel_pre.reshape(flat_n, 27)
-        ).reshape(obs.shape)
-        rec_fobs = extract_humanoid_obs(
-            qpos_next.reshape(flat_n, 28), qvel_next.reshape(flat_n, 27)
-        ).reshape(final_obs.shape)
+        # 1. Bind ctrl == clip(raw_actions, -1, 1) bit-for-bit
+        exp_ctrl = np.clip(raw_act, np.float32(-1.0), np.float32(1.0)).astype(np.float32)
+        if not np.array_equal(ctrl.view(np.uint32), exp_ctrl.view(np.uint32)):
+            rew_exact = False
+            errors.append("ctrl_not_clipped_raw_actions")
+
+        # 2. Exact obs / final_obs / reward / terminated / truncated recomputation
+        flat_n = n_tot_steps * nworld
+        rec_obs = extract_humanoid_obs(qpos_pre.reshape(flat_n, 28), qvel_pre.reshape(flat_n, 27)).reshape(obs.shape)
+        rec_fobs = extract_humanoid_obs(qpos_next.reshape(flat_n, 28), qvel_next.reshape(flat_n, 27)).reshape(final_obs.shape)
         if not (
             np.array_equal(rec_obs.view(np.uint32), obs.view(np.uint32))
             and np.array_equal(rec_fobs.view(np.uint32), final_obs.view(np.uint32))
@@ -190,12 +208,9 @@ def verify_train_rollouts_physical_witness(
             errors.append("recomputed_obs_mismatch")
 
         rec_r, rec_term, rec_trunc = compute_humanoid_reward_and_done(
-            qpos_next=qpos_next.reshape(flat_n, 28),
-            qvel_next=qvel_next.reshape(flat_n, 27),
-            ctrl=ctrl.reshape(flat_n, ppo_cfg.act_dim),
-            ep_len_after_step=ep_len_after.reshape(flat_n),
-            max_episode_steps=env_cfg.max_episode_steps,
-            cfg=reward_cfg,
+            qpos_next=qpos_next.reshape(flat_n, 28), qvel_next=qvel_next.reshape(flat_n, 27),
+            ctrl=ctrl.reshape(flat_n, ppo_cfg.act_dim), ep_len_after_step=ep_len_after.reshape(flat_n),
+            max_episode_steps=env_cfg.max_episode_steps, cfg=reward_cfg,
         )
         if not (
             np.array_equal(rec_r.reshape(rewards.shape).view(np.uint32), rewards.view(np.uint32))
@@ -208,6 +223,136 @@ def verify_train_rollouts_physical_witness(
             rew_exact = False
             errors.append("terminated_and_truncated_overlap")
 
+        # 3. Full transition continuity across steps AND update boundaries + non-reset post==next
+        qp_pre_s = qpos_pre.reshape(n_tot_steps, nworld, 28)
+        qv_pre_s = qvel_pre.reshape(n_tot_steps, nworld, 27)
+        qp_next_s = qpos_next.reshape(n_tot_steps, nworld, 28)
+        qv_next_s = qvel_next.reshape(n_tot_steps, nworld, 27)
+        qp_post_s = qpos_post.reshape(n_tot_steps, nworld, 28)
+        qv_post_s = qvel_post.reshape(n_tot_steps, nworld, 27)
+        done_s = (terminated | truncated).reshape(n_tot_steps, nworld)
+        ep_idx_s = ep_idx_pre.reshape(n_tot_steps, nworld)
+
+        if n_tot_steps > 1 and not (
+            np.array_equal(qp_post_s[:-1].view(np.uint32), qp_pre_s[1:].view(np.uint32))
+            and np.array_equal(qv_post_s[:-1].view(np.uint32), qv_pre_s[1:].view(np.uint32))
+        ):
+            reset_cont_ok = False
+            errors.append("transition_state_continuity_broken")
+        non_done = ~done_s
+        if bool(np.any(non_done)):
+            if not (
+                np.array_equal(qp_post_s[non_done].view(np.uint32), qp_next_s[non_done].view(np.uint32))
+                and np.array_equal(qv_post_s[non_done].view(np.uint32), qv_next_s[non_done].view(np.uint32))
+            ):
+                reset_cont_ok = False
+                errors.append("non_reset_post_state_differs_from_next")
+
+        # 4. Bind initial state, reset counters, and every post-reset state to exact PCG64([seed, w, ep_idx])
+        cur_ep_idx = ep_idx_s[0].copy()
+        if check_initial_reset_match and seed is not None and qpos0 is not None:
+            if not np.array_equal(cur_ep_idx, np.zeros((nworld,), dtype=np.int64)):
+                reset_cont_ok = False
+                errors.append("initial_episode_indices_nonzero")
+            exp_qp0, exp_qv0 = generate_batch_reset_states(qpos0, 27, seed, cur_ep_idx, env_cfg.reset_noise_scale)
+            if not (
+                np.array_equal(qp_pre_s[0].view(np.uint32), exp_qp0.view(np.uint32))
+                and np.array_equal(qv_pre_s[0].view(np.uint32), exp_qv0.view(np.uint32))
+            ):
+                reset_cont_ok = False
+                errors.append("initial_state_disagrees_with_seed_reset")
+        for s_i in range(n_tot_steps):
+            if not np.array_equal(ep_idx_s[s_i], cur_ep_idx):
+                reset_cont_ok = False
+                errors.append(f"episode_idx_counter_mismatch_step_{s_i}")
+                break
+            if bool(np.any(done_s[s_i])):
+                for w in range(nworld):
+                    if bool(done_s[s_i, w]):
+                        cur_ep_idx[w] += 1
+                        if seed is not None and qpos0 is not None:
+                            eqp, eqv = generate_reset_state(qpos0, 27, seed, w, int(cur_ep_idx[w]), env_cfg.reset_noise_scale)
+                            if not (
+                                np.array_equal(qp_post_s[s_i, w].view(np.uint32), eqp.view(np.uint32))
+                                and np.array_equal(qv_post_s[s_i, w].view(np.uint32), eqv.view(np.uint32))
+                            ):
+                                reset_cont_ok = False
+                                errors.append(f"post_reset_state_mismatch_s{s_i}_w{w}")
+                                break
+                if not reset_cont_ok:
+                    break
+
+        tot_res_raw = int(np.count_nonzero(done_s))
+        if expected_total_resets is not None and tot_res_raw != expected_total_resets:
+            reset_cont_ok = False
+            errors.append(f"total_resets_mismatch:{tot_res_raw}!={expected_total_resets}")
+        if expected_final_episode_indices is not None and tuple(int(x) for x in cur_ep_idx.tolist()) != expected_final_episode_indices:
+            reset_cont_ok = False
+            errors.append("final_episode_indices_mismatch")
+
+        # 5. Recompute update_summaries & metrics.npz directly from raw rewards/dones
+        if expected_update_summaries is not None or metrics_npz is not None:
+            run_ret = np.zeros((nworld,), dtype=np.float64)
+            run_len = np.zeros((nworld,), dtype=np.int32)
+            for u in range(num_updates):
+                u_rets: list[float] = []
+                u_lens: list[int] = []
+                for t in range(t_steps):
+                    run_ret += rewards[u, t].astype(np.float64)
+                    run_len += 1
+                    d_ut = terminated[u, t] | truncated[u, t]
+                    for w in range(nworld):
+                        if bool(d_ut[w]):
+                            u_rets.append(float(run_ret[w]))
+                            u_lens.append(int(run_len[w]))
+                            run_ret[w] = 0.0
+                            run_len[w] = 0
+                raw_comp = len(u_rets)
+                raw_mret = float(np.mean(u_rets)) if u_rets else None
+                raw_mlen = float(np.mean(u_lens)) if u_lens else None
+                raw_msr = float(np.mean(rewards[u]))
+                if expected_update_summaries is not None:
+                    us = expected_update_summaries[u]
+                    if us.completed_episodes != raw_comp:
+                        errors.append(f"update_{u+1}_completed_episodes_mismatch:{us.completed_episodes}!={raw_comp}")
+                    if (us.mean_episode_return is None) != (raw_mret is None) or (
+                        us.mean_episode_return is not None and raw_mret is not None and not math.isclose(us.mean_episode_return, raw_mret, abs_tol=1e-9)
+                    ):
+                        errors.append(f"update_{u+1}_mean_episode_return_mismatch")
+                    if (us.mean_episode_length is None) != (raw_mlen is None) or (
+                        us.mean_episode_length is not None and raw_mlen is not None and not math.isclose(us.mean_episode_length, raw_mlen, abs_tol=1e-9)
+                    ):
+                        errors.append(f"update_{u+1}_mean_episode_length_mismatch")
+                    if not math.isclose(us.mean_step_reward, raw_msr, abs_tol=1e-6):
+                        errors.append(f"update_{u+1}_mean_step_reward_mismatch")
+                if metrics_npz is not None:
+                    m_comp = int(np.asarray(metrics_npz["completed_episodes"], dtype=np.int64)[u])
+                    m_ret = float(np.asarray(metrics_npz["mean_episode_return"], dtype=np.float64)[u])
+                    m_sr = float(np.asarray(metrics_npz["mean_step_reward"], dtype=np.float64)[u])
+                    if m_comp != raw_comp:
+                        errors.append(f"metrics_npz_u{u+1}_completed_mismatch")
+                    if raw_mret is None:
+                        if not math.isnan(m_ret):
+                            errors.append(f"metrics_npz_u{u+1}_expected_nan_for_zero_completed")
+                    elif not math.isclose(m_ret, raw_mret, abs_tol=1e-9):
+                        errors.append(f"metrics_npz_u{u+1}_mean_ep_return_mismatch")
+                    if not math.isclose(m_sr, raw_msr, abs_tol=1e-6):
+                        errors.append(f"metrics_npz_u{u+1}_mean_step_reward_mismatch")
+
+    # 6. Time-aligned CPU kinematic & per-world contact-consistency oracle at qpos_coll
+    c_res = verify_contact_csr_and_cpu_kinematic_oracle(
+        xml_path=xml_path,
+        qpos_coll_flat=qpos_coll.reshape(n_tot_steps, nworld, 28),
+        contact_offsets=c_off,
+        contact_worldid_flat=c_wid,
+        contact_geom_flat=c_geom,
+        per_world_ncon_flat=pw_ncon.reshape(n_tot_steps, nworld),
+        nacon_flat=nacon_next.reshape(n_tot_steps),
+        env_cfg=env_cfg,
+        cadence_steps=env_cfg.train_contact_witness_cadence,
+    )
+    errors.extend(c_res.errors)
+
     return PhysicalWitnessVerdict(
         passed=(len(errors) == 0),
         all_native_finite=all_fin,
@@ -218,190 +363,12 @@ def verify_train_rollouts_physical_witness(
         max_nacon_observed=max_nacon,
         max_abs_qvel_observed=max_qvel if np.isfinite(max_qvel) else -1.0,
         max_qpos_step_delta=max_dq if np.isfinite(max_dq) else -1.0,
+        min_moving_geom_z_m=c_res.min_moving_geom_z_m,
+        max_recorded_contact_dist_m=c_res.max_recorded_contact_dist_m,
+        missing_deep_contact_count=c_res.missing_deep_contact_count,
+        contact_csr_ok=c_res.csr_ok,
+        reset_continuity_ok=reset_cont_ok,
         reward_recompute_exact=rew_exact,
         obs_recompute_exact=obs_exact,
         errors=tuple(errors),
     )
-
-
-def verify_eval_trace_physical_witness(
-    *,
-    arrays: Mapping[str, NDArray[np.generic]],
-    env_cfg: EnvConfig,
-    reward_cfg: RewardConfig,
-    ppo_cfg: PpoConfig,
-    nworld: int,
-) -> tuple[PhysicalWitnessVerdict, float, float, float, float, float]:
-    """Independently audit raw eval_trace.npz and recompute exact float64 return/length summaries."""
-    h = env_cfg.eval_horizon_steps
-    fskip = env_cfg.frame_skip
-    errors: list[str] = []
-
-    qpos_pre = _arr_f32(arrays, "qpos_pre")
-    qvel_pre = _arr_f32(arrays, "qvel_pre")
-    qpos_next = _arr_f32(arrays, "qpos_next")
-    qvel_next = _arr_f32(arrays, "qvel_next")
-    qacc_next = _arr_f32(arrays, "qacc_next")
-    term_final_qp = _arr_f32(arrays, "terminal_or_final_qpos")
-    term_final_qv = _arr_f32(arrays, "terminal_or_final_qvel")
-    nefc_next = _arr_i32(arrays, "nefc_next")
-    nacon_next = _arr_i32(arrays, "nacon_next")
-    pw_ov = _arr_i32(arrays, "per_world_mj_overflow")
-    sub_mj_ov = _arr_i32(arrays, "substep_mj_overflow_or")
-    sub_wp_err = _arr_i32(arrays, "substep_warp_error_or")
-    step_ctrl = _arr_f32(arrays, "step_ctrl")
-    step_rewards = _arr_f32(arrays, "step_rewards")
-    step_active = _arr_bool(arrays, "step_active")
-    step_term = _arr_bool(arrays, "step_terminated")
-    ep_ret_f64 = _arr_f64(arrays, "episode_returns_f64")
-    ep_len = _arr_i32(arrays, "episode_lengths")
-    ever_term = _arr_bool(arrays, "terminated_mask")
-
-    for k, got, exp in (
-        ("qpos_pre", qpos_pre.shape, (h, nworld, 28)),
-        ("qvel_pre", qvel_pre.shape, (h, nworld, 27)),
-        ("qpos_next", qpos_next.shape, (h, nworld, 28)),
-        ("qvel_next", qvel_next.shape, (h, nworld, 27)),
-        ("qacc_next", qacc_next.shape, (h, nworld, 27)),
-        ("terminal_or_final_qpos", term_final_qp.shape, (nworld, 28)),
-        ("terminal_or_final_qvel", term_final_qv.shape, (nworld, 27)),
-        ("nefc_next", nefc_next.shape, (h, nworld)),
-        ("nacon_next", nacon_next.shape, (h,)),
-        ("per_world_mj_overflow", pw_ov.shape, (h, nworld)),
-        ("substep_mj_overflow_or", sub_mj_ov.shape, (h, fskip)),
-        ("substep_warp_error_or", sub_wp_err.shape, (h, fskip)),
-        ("step_ctrl", step_ctrl.shape, (h, nworld, ppo_cfg.act_dim)),
-        ("step_rewards", step_rewards.shape, (h, nworld)),
-        ("step_active", step_active.shape, (h, nworld)),
-        ("step_terminated", step_term.shape, (h, nworld)),
-        ("episode_returns_f64", ep_ret_f64.shape, (nworld,)),
-        ("episode_lengths", ep_len.shape, (nworld,)),
-        ("terminated_mask", ever_term.shape, (nworld,)),
-    ):
-        if got != exp:
-            errors.append(f"shape_mismatch:{k}:{got}!={exp}")
-
-    all_fin = True
-    for k, arr in (
-        ("qpos_pre", qpos_pre),
-        ("qvel_pre", qvel_pre),
-        ("qpos_next", qpos_next),
-        ("qvel_next", qvel_next),
-        ("qacc_next", qacc_next),
-        ("terminal_or_final_qpos", term_final_qp),
-        ("terminal_or_final_qvel", term_final_qv),
-        ("step_ctrl", step_ctrl),
-        ("step_rewards", step_rewards),
-        ("episode_returns_f64", ep_ret_f64),
-    ):
-        if not bool(np.all(np.isfinite(arr))):
-            all_fin = False
-            errors.append(f"nonfinite:{k}")
-
-    mj_ov_u = int(np.bitwise_or.reduce(pw_ov.reshape(-1))) | int(
-        np.bitwise_or.reduce(sub_mj_ov.reshape(-1))
-    )
-    wp_err_u = int(np.bitwise_or.reduce(sub_wp_err.reshape(-1)))
-    if mj_ov_u != 0:
-        errors.append(f"mj_overflow_union={mj_ov_u}")
-    if wp_err_u != 0:
-        errors.append(f"warp_error_union={wp_err_u}")
-
-    active_quats = qpos_next[step_active][:, 3:7].astype(np.float64)
-    qnorms = np.linalg.norm(active_quats, axis=1) if active_quats.size > 0 else np.ones(1)
-    max_qerr = float(np.max(np.abs(qnorms - 1.0))) if bool(np.all(np.isfinite(qnorms))) else float("inf")
-    if not np.isfinite(max_qerr) or max_qerr > 1e-3:
-        errors.append(f"quat_norm_err_exceeded:{max_qerr:.6g}")
-
-    max_nefc = int(np.max(nefc_next))
-    max_nacon = int(np.max(nacon_next))
-    max_qvel = float(np.max(np.abs(qvel_next))) if all_fin else float("inf")
-    max_dq = float(np.max(np.abs(qpos_next - qpos_pre))) if all_fin else float("inf")
-    if max_nefc <= 0:
-        errors.append("no_active_constraints_nefc_zero")
-    if max_nacon <= 0:
-        errors.append("no_active_contacts_nacon_zero")
-    if not np.isfinite(max_dq) or max_dq <= 1e-5:
-        errors.append(f"trivial_motion_max_dq={max_dq:.6g}")
-
-    rew_exact = True
-    if not any(e.startswith("shape_mismatch:") for e in errors):
-        rec_active = np.ones((nworld,), dtype=np.bool_)
-        rec_ep_ret = np.zeros((nworld,), dtype=np.float64)
-        rec_ep_len = np.zeros((nworld,), dtype=np.int32)
-        rec_ever_term = np.zeros((nworld,), dtype=np.bool_)
-        for t in range(h):
-            if not np.array_equal(step_active[t], rec_active):
-                rew_exact = False
-                errors.append(f"eval_active_mask_mismatch_t{t}")
-                break
-            inactive = ~rec_active
-            if bool(np.any(inactive)) and bool(np.any(step_ctrl[t][inactive] != 0.0)):
-                rew_exact = False
-                errors.append(f"inactive_world_nonzero_ctrl_t{t}")
-                break
-            r_raw, t_mask, _ = compute_humanoid_reward_and_done(
-                qpos_next=qpos_next[t],
-                qvel_next=qvel_next[t],
-                ctrl=step_ctrl[t],
-                ep_len_after_step=rec_ep_len + rec_active.astype(np.int32),
-                max_episode_steps=h,
-                cfg=reward_cfg,
-            )
-            masked_r = np.where(rec_active, r_raw, np.float32(0.0)).astype(np.float32)
-            masked_term = rec_active & t_mask
-            if not (
-                np.array_equal(masked_r.view(np.uint32), step_rewards[t].view(np.uint32))
-                and np.array_equal(masked_term, step_term[t])
-            ):
-                rew_exact = False
-                errors.append(f"eval_reward_or_term_mismatch_t{t}")
-                break
-            rec_ep_ret += masked_r.astype(np.float64)
-            rec_ep_len = np.where(rec_active, rec_ep_len + 1, rec_ep_len)
-            rec_ever_term |= masked_term
-            rec_active = rec_active & (~t_mask)
-        if not np.array_equal(rec_ep_ret.view(np.uint64), ep_ret_f64.view(np.uint64)):
-            rew_exact = False
-            errors.append("eval_episode_returns_f64_recompute_mismatch")
-        if not np.array_equal(rec_ep_len, ep_len):
-            rew_exact = False
-            errors.append("eval_episode_lengths_recompute_mismatch")
-        if not np.array_equal(rec_ever_term, ever_term):
-            rew_exact = False
-            errors.append("eval_terminated_mask_recompute_mismatch")
-        # Verify terminal_or_final_qpos/qvel match exact step (ep_len[w] - 1)
-        for w in range(nworld):
-            last_t = int(ep_len[w]) - 1
-            if last_t < 0 or last_t >= h:
-                rew_exact = False
-                errors.append(f"invalid_ep_len_w{w}:{ep_len[w]}")
-                break
-            if not (
-                np.array_equal(term_final_qp[w].view(np.uint32), qpos_next[last_t, w].view(np.uint32))
-                and np.array_equal(term_final_qv[w].view(np.uint32), qvel_next[last_t, w].view(np.uint32))
-            ):
-                rew_exact = False
-                errors.append(f"terminal_or_final_state_mismatch_w{w}_t{last_t}")
-                break
-
-    mean_ret = float(np.mean(ep_ret_f64))
-    med_ret = float(np.median(ep_ret_f64))
-    std_ret = float(np.std(ep_ret_f64, ddof=1)) if nworld > 1 else 0.0
-    mean_len = float(np.mean(ep_len.astype(np.float64)))
-    term_frac = float(np.mean(ever_term.astype(np.float64)))
-    verdict = PhysicalWitnessVerdict(
-        passed=(len(errors) == 0),
-        all_native_finite=all_fin,
-        mj_overflow_union=mj_ov_u,
-        warp_error_union=wp_err_u,
-        max_quat_norm_err=max_qerr if np.isfinite(max_qerr) else -1.0,
-        max_nefc_observed=max_nefc,
-        max_nacon_observed=max_nacon,
-        max_abs_qvel_observed=max_qvel if np.isfinite(max_qvel) else -1.0,
-        max_qpos_step_delta=max_dq if np.isfinite(max_dq) else -1.0,
-        reward_recompute_exact=rew_exact,
-        obs_recompute_exact=True,
-        errors=tuple(errors),
-    )
-    return verdict, mean_ret, med_ret, std_ret, mean_len, term_frac

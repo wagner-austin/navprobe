@@ -10,174 +10,69 @@ from typing import Literal
 import numpy as np
 
 from navprobe_stage5.cache_audit import CacheChainItem, verify_segment_cache_chain
+from navprobe_stage5.checkpoint_audit import (
+    verify_checkpoint_strict_schema,
+    verify_telemetry_and_vram_recomputed,
+)
 from navprobe_stage5.compare import (
     bootstrap_stat_95ci,
-    compare_array_sets,
     compute_iqr,
     compute_paired_seed_contrast,
     compute_sample_sd,
     load_npz_arrays,
 )
-from navprobe_stage5.loops import sha256_file
+from navprobe_stage5.eval_witness import verify_eval_trace_physical_witness
+from navprobe_stage5.io_utils import sha256_file
 from navprobe_stage5.provenance_audit import (
     verify_file_digest,
     verify_preflight_receipt_on_disk,
     verify_runtime_provenance_pins,
 )
 from navprobe_stage5.schema import (
-    ArraySetComparison,
     EvalRunRecord,
     PairwiseRlComparison,
-    RetrospectiveFixedWallScreen,
     Stage5Contract,
     Stage5VerdictsSummary,
     TrainRunRecord,
     VariantId,
     VariantSeedStatistics,
 )
-from navprobe_stage5.witness import (
-    verify_eval_trace_physical_witness,
-    verify_train_rollouts_physical_witness,
+from navprobe_stage5.sim_backend import resolve_wheel_scene_xml
+from navprobe_stage5.stats_summary import (
+    compare_train_eval_pair,
+    compute_retrospective_wall_screen,
+    find_eval_record,
 )
-
-
-def _find_eval(
-    eval_records: dict[str, EvalRunRecord],
-    source_run_id: str,
-    ckpt_update: int,
-) -> EvalRunRecord:
-    matches = [
-        e for e in eval_records.values() if e.source_run_id == source_run_id and e.checkpoint_update == ckpt_update
-    ]
-    if len(matches) != 1:
-        raise ValueError(
-            f"Expected exactly 1 eval for {source_run_id} u{ckpt_update:02d}, found {len(matches)}"
-        )
-    return matches[0]
-
-
-def _compare_pair(
-    *,
-    comparison_id: str,
-    category: Literal[
-        "within_seed_repeat_ALL_W",
-        "within_seed_repeat_ALL_PR",
-        "within_seed_repeat_NONE_W",
-        "cross_variant_ALL_W_vs_ALL_PR",
-    ],
-    rec_a: TrainRunRecord,
-    rec_b: TrainRunRecord,
-    eval_records: dict[str, EvalRunRecord],
-    recomputed_eval_means: dict[str, float],
-    out_dir: pathlib.Path,
-    checkpoint_updates: tuple[int, ...],
-    eval_updates: tuple[int, ...],
-    final_upd: int,
-    expect_exact: bool,
-) -> PairwiseRlComparison:
-    ckpt_cmps: dict[str, ArraySetComparison] = {}
-    for u in checkpoint_updates:
-        tag = f"u{u:02d}"
-        ckpt_cmps[tag] = compare_array_sets(
-            load_npz_arrays(str(out_dir / rec_a.checkpoint_rels[tag])),
-            load_npz_arrays(str(out_dir / rec_b.checkpoint_rels[tag])),
-        )
-    roll_cmp = compare_array_sets(
-        load_npz_arrays(str(out_dir / rec_a.rollouts_npz_rel)),
-        load_npz_arrays(str(out_dir / rec_b.rollouts_npz_rel)),
-    )
-    eval_cmps: dict[str, ArraySetComparison] = {}
-    for eu in eval_updates:
-        if eu == 0:
-            continue
-        ea = _find_eval(eval_records, rec_a.run_id, eu)
-        eb = _find_eval(eval_records, rec_b.run_id, eu)
-        eval_cmps[f"u{eu:02d}"] = compare_array_sets(
-            load_npz_arrays(str(out_dir / ea.eval_trace_npz_rel)),
-            load_npz_arrays(str(out_dir / eb.eval_trace_npz_rel)),
-        )
-    ea_final = _find_eval(eval_records, rec_a.run_id, final_upd)
-    eb_final = _find_eval(eval_records, rec_b.run_id, final_upd)
-    ret_a = recomputed_eval_means[ea_final.eval_id]
-    ret_b = recomputed_eval_means[eb_final.eval_id]
-
-    exact_e2e = (
-        all(c.exact_match for c in ckpt_cmps.values())
-        and roll_cmp.exact_match
-        and all(c.exact_match for c in eval_cmps.values())
-    )
-    return PairwiseRlComparison(
-        comparison_id=comparison_id,
-        category=category,
-        run_a=rec_a.run_id,
-        run_b=rec_b.run_id,
-        seed=rec_a.seed,
-        expect_exact_match=expect_exact,
-        checkpoint_cmps=ckpt_cmps,
-        rollouts_cmp=roll_cmp,
-        eval_trace_cmps=eval_cmps,
-        final_eval_return_a=ret_a,
-        final_eval_return_b=ret_b,
-        final_eval_abs_return_gap=abs(ret_a - ret_b),
-        exact_end_to_end=exact_e2e,
-        passed=(exact_e2e if expect_exact else True),
-    )
-
-
-def _compute_retrospective_wall_screen(
-    *,
-    variants: tuple[VariantId, ...],
-    train_records: dict[str, TrainRunRecord],
-    seeds: tuple[int, ...],
-) -> RetrospectiveFixedWallScreen:
-    """Retrospective capped throughput screen at data-derived median ALL_PR loop duration (r0 seeds)."""
-    pr_walls = [
-        r.timing.loop_total_wall_s
-        for r in train_records.values()
-        if r.variant == "ALL_PR" and r.repeat == "r0"
-    ]
-    budget_s = float(np.median(np.asarray(pr_walls, dtype=np.float64)))
-    med_upds: dict[VariantId, float] = {}
-    avail_cnt: dict[VariantId, int] = {}
-    miss_cnt: dict[VariantId, int] = {}
-    med_rets: dict[VariantId, float | None] = {}
-    for var in variants:
-        upds_at_b: list[float] = []
-        rets_at_b: list[float] = []
-        for s in seeds:
-            rec = next(
-                r for r in train_records.values() if r.variant == var and r.seed == s and r.repeat == "r0"
-            )
-            completed = [u for u in rec.update_summaries if u.cumulative_loop_wall_s <= budget_s]
-            upds_at_b.append(float(len(completed)))
-            if completed and completed[-1].mean_episode_return is not None:
-                rets_at_b.append(completed[-1].mean_episode_return)
-        med_upds[var] = float(np.median(np.asarray(upds_at_b, dtype=np.float64)))
-        avail_cnt[var] = len(rets_at_b)
-        miss_cnt[var] = len(seeds) - len(rets_at_b)
-        med_rets[var] = (
-            float(np.median(np.asarray(rets_at_b, dtype=np.float64))) if rets_at_b else None
-        )
-    return RetrospectiveFixedWallScreen(
-        data_derived_wall_budget_s=budget_s,
-        median_updates_completed_by_variant=med_upds,
-        available_return_seed_count_by_variant=avail_cnt,
-        missing_return_seed_count_by_variant=miss_cnt,
-        median_train_return_at_budget_by_variant=med_rets,
-    )
+from navprobe_stage5.witness import verify_train_rollouts_physical_witness
 
 
 def evaluate_stage5_archive(
     *,
     contract_path: pathlib.Path,
     out_dir: pathlib.Path,
+    assets_root: pathlib.Path | None = None,
     verify_cache_chains: bool = True,
     verify_preflight_receipts: bool = True,
     check_gpu_runtime_pins: bool = True,
 ) -> Stage5VerdictsSummary:
-    """Fail-closed Stage 5 v2 archive audit: identities, preflights, pins, raw recomputation, exactness, statistics."""
+    """Fail-closed Stage 5 v3 archive audit: identities, preflights, pins, checkpoints, raw recomputation, VRAM, exactness."""
+    import mujoco
+
     contract_sha = sha256_file(contract_path)
     contract = Stage5Contract.model_validate_json(contract_path.read_text(encoding="utf-8"))
+    assets_dir = assets_root if assets_root is not None else contract_path.parent
+    xml_path = resolve_wheel_scene_xml(contract.env)
+    mjm = mujoco.MjModel.from_xml_path(str(xml_path))
+    qpos0 = np.asarray(mjm.qpos0, dtype=np.float64)
+
+    eval_init_path = assets_dir / contract.env.eval_frozen_init_rel
+    if not eval_init_path.is_file():
+        raise FileNotFoundError(f"Missing frozen eval init asset: {eval_init_path}")
+    if sha256_file(eval_init_path) != contract.env.eval_frozen_init_sha256:
+        raise ValueError(f"Frozen eval init SHA mismatch on {eval_init_path}")
+    with np.load(eval_init_path, allow_pickle=False) as zf:
+        frozen_init_qp = np.ascontiguousarray(zf["qpos"], dtype=np.float32)
+        frozen_init_qv = np.ascontiguousarray(zf["qvel"], dtype=np.float32)
 
     train_records: dict[str, TrainRunRecord] = {}
     train_health_ok = 0
@@ -219,15 +114,29 @@ def evaluate_stage5_archive(
             check_gpu_pins=check_gpu_runtime_pins,
         )
         roll_p = verify_file_digest(out_dir, rec.rollouts_npz_rel, rec.rollouts_npz_sha256, f"{plan.run_id}.rollouts")
-        verify_file_digest(out_dir, rec.metrics_npz_rel, rec.metrics_npz_sha256, f"{plan.run_id}.metrics")
+        met_p = verify_file_digest(out_dir, rec.metrics_npz_rel, rec.metrics_npz_sha256, f"{plan.run_id}.metrics")
         for upd_idx in contract.env.checkpoint_updates:
             tag = f"u{upd_idx:02d}"
             if tag not in rec.checkpoint_rels or tag not in rec.checkpoint_sha256s:
                 raise ValueError(f"Missing checkpoint {tag} in {plan.run_id}")
-            verify_file_digest(out_dir, rec.checkpoint_rels[tag], rec.checkpoint_sha256s[tag], f"{plan.run_id}.{tag}")
+            ck_p = verify_file_digest(out_dir, rec.checkpoint_rels[tag], rec.checkpoint_sha256s[tag], f"{plan.run_id}.{tag}")
+            verify_checkpoint_strict_schema(
+                arrays=load_npz_arrays(str(ck_p)),
+                update_idx=upd_idx, ppo_cfg=contract.ppo, nworld=contract.env.nworld,
+                label=f"{plan.run_id}.{tag}",
+            )
 
-        # Independently re-audit raw rollouts.npz rather than trusting rec.passed!
+        # Recompute telemetry & dual VRAM guard directly from raw numeric fields (never trust booleans!)
+        verify_telemetry_and_vram_recomputed(
+            label=plan.run_id, limits=contract.host_limits,
+            telemetry_pre=rec.telemetry_pre, telemetry_post=rec.telemetry_post,
+            vram_guard_post=rec.vram_guard_post, wp_pool_highwater_mib=rec.wp_pool_highwater_mib,
+            check_gpu_uuid=check_gpu_runtime_pins,
+        )
+
+        # Independently re-audit FULL raw rollouts.npz + metrics.npz + resets + continuity + CPU contact oracle!
         roll_arrs = load_npz_arrays(str(roll_p))
+        met_arrs = load_npz_arrays(str(met_p))
         phys = verify_train_rollouts_physical_witness(
             arrays=roll_arrs,
             env_cfg=contract.env,
@@ -235,15 +144,19 @@ def evaluate_stage5_archive(
             ppo_cfg=contract.ppo,
             nworld=contract.env.nworld,
             num_updates=contract.env.num_updates,
+            xml_path=xml_path,
+            seed=plan.seed,
+            qpos0=qpos0,
+            expected_total_resets=rec.total_resets,
+            expected_final_episode_indices=rec.final_episode_indices,
+            expected_update_summaries=rec.update_summaries,
+            metrics_npz=met_arrs,
         )
         independent_ok = (
             phys.passed
             and rec.mj_overflow_union == 0
             and rec.warp_error_union == 0
             and rec.all_finite
-            and rec.vram_guard_post.passed
-            and rec.telemetry_pre.telemetry_ok
-            and rec.telemetry_post.telemetry_ok
         )
         if rec.passed and not independent_ok:
             raise ValueError(
@@ -306,7 +219,14 @@ def evaluate_stage5_archive(
         trace_p = verify_file_digest(
             out_dir, erec.eval_trace_npz_rel, erec.eval_trace_npz_sha256, f"{eplan.eval_id}.trace"
         )
-        # Independently recompute all evaluation summaries directly from raw eval_trace.npz!
+        # Recompute eval telemetry & VRAM guard directly from raw numeric fields
+        verify_telemetry_and_vram_recomputed(
+            label=eplan.eval_id, limits=contract.host_limits,
+            telemetry_pre=erec.telemetry_pre, telemetry_post=erec.telemetry_post,
+            vram_guard_post=erec.vram_guard_post, wp_pool_highwater_mib=erec.wp_pool_highwater_mib,
+            check_gpu_uuid=check_gpu_runtime_pins,
+        )
+        # Independently recompute all evaluation summaries & CPU contact oracle directly from raw eval_trace.npz!
         trace_arrs = load_npz_arrays(str(trace_p))
         e_phys, rec_mean, rec_med, rec_std, rec_len, rec_tf = verify_eval_trace_physical_witness(
             arrays=trace_arrs,
@@ -314,6 +234,9 @@ def evaluate_stage5_archive(
             reward_cfg=contract.reward,
             ppo_cfg=contract.ppo,
             nworld=contract.env.eval_nworld,
+            xml_path=xml_path,
+            expected_init_qpos=frozen_init_qp,
+            expected_init_qvel=frozen_init_qv,
         )
         for fname, json_v, raw_v in (
             ("mean_return", erec.mean_return, rec_mean),
@@ -411,7 +334,7 @@ def evaluate_stage5_archive(
             ra = by_key[(v_id, seed, "r0")]
             rb = by_key[(v_id, seed, "r1")]
             comparisons.append(
-                _compare_pair(
+                compare_train_eval_pair(
                     comparison_id=f"{v_id}_s{seed}_r0_vs_r1",
                     category=c_id,
                     rec_a=ra,
@@ -428,7 +351,7 @@ def evaluate_stage5_archive(
         ra_w = by_key[("ALL_W", seed, "r0")]
         ra_pr = by_key[("ALL_PR", seed, "r0")]
         comparisons.append(
-            _compare_pair(
+            compare_train_eval_pair(
                 comparison_id=f"ALL_W_vs_ALL_PR_s{seed}_r0",
                 category="cross_variant_ALL_W_vs_ALL_PR",
                 rec_a=ra_w,
@@ -447,11 +370,11 @@ def evaluate_stage5_archive(
     variant_stats: dict[VariantId, VariantSeedStatistics] = {}
     for v_idx, var in enumerate(contract.variants):
         r0_rets = tuple(
-            recomputed_eval_means[_find_eval(eval_records, by_key[(var, s, "r0")].run_id, final_upd).eval_id]
+            recomputed_eval_means[find_eval_record(eval_records, by_key[(var, s, "r0")].run_id, final_upd).eval_id]
             for s in contract.training_seeds
         )
         r1_rets = tuple(
-            recomputed_eval_means[_find_eval(eval_records, by_key[(var, s, "r1")].run_id, final_upd).eval_id]
+            recomputed_eval_means[find_eval_record(eval_records, by_key[(var, s, "r1")].run_id, final_upd).eval_id]
             for s in contract.training_seeds
         )
         gaps = tuple(abs(a - b) for a, b in zip(r0_rets, r1_rets, strict=True))
@@ -551,7 +474,7 @@ def evaluate_stage5_archive(
         required_exactness_all_passed=req_exact_ok,
         variant_stats=variant_stats,
         paired_seed_contrasts=contrasts,
-        retrospective_fixed_wall_screen=_compute_retrospective_wall_screen(
+        retrospective_fixed_wall_screen=compute_retrospective_wall_screen(
             variants=contract.variants, train_records=train_records, seeds=contract.training_seeds
         ),
         speedup_all_w_over_all_pr_sim_step=s_allw.median_sim_step_wall_s / max(s_pr.median_sim_step_wall_s, 1e-9),
@@ -565,12 +488,15 @@ def evaluate_stage5_archive(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Evaluate and verify a frozen Stage 5 v2 archive.")
+    ap = argparse.ArgumentParser(description="Evaluate and verify a frozen Stage 5 v3 archive.")
     ap.add_argument("--contract", type=pathlib.Path, required=True)
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
+    ap.add_argument("--assets-root", type=pathlib.Path, default=None)
     args = ap.parse_args(argv)
 
-    summary = evaluate_stage5_archive(contract_path=args.contract, out_dir=args.out_dir)
+    summary = evaluate_stage5_archive(
+        contract_path=args.contract, out_dir=args.out_dir, assets_root=args.assets_root
+    )
     print(
         f"STAGE5_EVAL_V2 passed={summary.required_exactness_all_passed} "
         f"ALL_W_rep={summary.all_w_repeat_exact_count}/5 "

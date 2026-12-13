@@ -76,6 +76,12 @@ class EnvConfig(StrictModel):
     eval_frozen_init_rel: str
     eval_frozen_init_sha256: str
     eval_checkpoint_updates: tuple[int, ...] = (0, 16, 32)
+    scene_ngeom: int = 20
+    train_contact_witness_cadence: int = 16
+    eval_contact_witness_cadence: int = 1
+    contact_distance_tol_m: float = 0.010
+    deep_penetration_tol_m: float = 0.010
+    min_moving_geom_z_tol_m: float = -0.15
 
 
 class RuntimePins(StrictModel):
@@ -133,9 +139,10 @@ class PlannedEvalRun(StrictModel):
 
 
 class Stage5Contract(StrictModel):
-    schema_version: Literal["stage5_rl_repro_contract_v2"] = "stage5_rl_repro_contract_v2"
+    schema_version: Literal["stage5_rl_repro_contract_v3"] = "stage5_rl_repro_contract_v3"
     created_utc: str
     supersedes_contract_v1_sha256: str
+    supersedes_contract_v2_sha256: str
     executor_task_id: str = "ee2bcd60-5577-4a63-91ba-db2677d2362d"
     auditor_gate_task_id: str = "044187d6-5d1e-40b9-a0b6-e69198b0903a"
     goal_id: str = "e3511441-4ca9-4032-86b2-c0aeee585228"
@@ -216,6 +223,11 @@ class PhysicalWitnessVerdict(StrictModel):
     max_nacon_observed: int
     max_abs_qvel_observed: float
     max_qpos_step_delta: float
+    min_moving_geom_z_m: float
+    max_recorded_contact_dist_m: float
+    missing_deep_contact_count: int
+    contact_csr_ok: bool
+    reset_continuity_ok: bool
     reward_recompute_exact: bool
     obs_recompute_exact: bool
     errors: tuple[str, ...]
@@ -281,7 +293,7 @@ class UpdateMetricSummary(StrictModel):
 
 
 class FailureReceipt(StrictModel):
-    schema_version: Literal["stage5_failure_receipt_v2"] = "stage5_failure_receipt_v2"
+    schema_version: Literal["stage5_failure_receipt_v3"] = "stage5_failure_receipt_v3"
     utc_iso: str
     segment: str
     item_id: str
@@ -291,12 +303,13 @@ class FailureReceipt(StrictModel):
     killed_reason: str | None = None
     partial_prefix_rel: str | None = None
     partial_updates_completed: int = 0
+    partial_steps_completed: int = 0
     stdout_log_rel: str | None = None
     stderr_log_rel: str | None = None
 
 
 class TrainRunRecord(StrictModel):
-    schema_version: Literal["stage5_train_run_record_v2"] = "stage5_train_run_record_v2"
+    schema_version: Literal["stage5_train_run_record_v3"] = "stage5_train_run_record_v3"
     run_id: str
     run_order: int
     segment: str
@@ -350,7 +363,7 @@ class TrainRunRecord(StrictModel):
 
 
 class EvalRunRecord(StrictModel):
-    schema_version: Literal["stage5_eval_run_record_v2"] = "stage5_eval_run_record_v2"
+    schema_version: Literal["stage5_eval_run_record_v3"] = "stage5_eval_run_record_v3"
     eval_id: str
     eval_order: int
     source_run_id: str
@@ -513,7 +526,7 @@ class RetrospectiveFixedWallScreen(StrictModel):
 
 
 class Stage5VerdictsSummary(StrictModel):
-    schema_version: Literal["stage5_verdicts_v2"] = "stage5_verdicts_v2"
+    schema_version: Literal["stage5_verdicts_v3"] = "stage5_verdicts_v3"
     contract_sha256: str
     harness_source_manifest_sha256: str
     train_runs_expected: int

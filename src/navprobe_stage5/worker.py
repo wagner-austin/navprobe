@@ -17,12 +17,12 @@ from navprobe_stage5.guards import (
     evaluate_dual_vram_guard,
     verify_isolated_caches,
 )
-from navprobe_stage5.loops import (
+from navprobe_stage5.io_utils import (
     HealthAbortError,
-    execute_train_loop,
     sha256_file,
     verify_harness_source_manifest,
 )
+from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.provenance_audit import verify_preflight_receipt_on_disk
 from navprobe_stage5.schema import (
     EvalRunRecord,
@@ -47,6 +47,7 @@ def _write_worker_failure_receipt(
     fail_dir.mkdir(parents=True, exist_ok=True)
     partial_rel = exc.partial_prefix_rel if isinstance(exc, HealthAbortError) else None
     partial_upds = exc.updates_completed if isinstance(exc, HealthAbortError) else 0
+    partial_steps = exc.steps_completed if isinstance(exc, HealthAbortError) else 0
     rec = FailureReceipt(
         utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
         segment=segment,
@@ -55,6 +56,7 @@ def _write_worker_failure_receipt(
         reason=f"{type(exc).__name__}:{exc}",
         partial_prefix_rel=partial_rel,
         partial_updates_completed=partial_upds,
+        partial_steps_completed=partial_steps,
     )
     (fail_dir / f"{item_id}_worker_failure_receipt.json").write_text(
         rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
@@ -339,6 +341,7 @@ def _run_eval_live(
                 reward_cfg=contract.reward,
                 ppo_cfg=contract.ppo,
                 out_dir=out_dir,
+                fail_fast_on_health=True,
             )
             pool_mib, pool_src = backend.wp_pool_highwater_mib()
             prov = backend.runtime_provenance(contract.ppo)

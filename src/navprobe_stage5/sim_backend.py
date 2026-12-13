@@ -39,8 +39,12 @@ class StepResult:
     qpos: NDArray[np.float32]
     qvel: NDArray[np.float32]
     qacc: NDArray[np.float32]
+    qpos_coll: NDArray[np.float32]
     nefc: NDArray[np.int32]
     nacon: int
+    contact_worldid: NDArray[np.int32]
+    contact_geom: NDArray[np.int32]
+    per_world_ncon: NDArray[np.int32]
     per_world_mj_overflow: NDArray[np.int32]
     substep_mj_overflow_or: NDArray[np.int32]
     substep_warp_error_or: NDArray[np.int32]
@@ -454,7 +458,10 @@ class GpuMujocoWarpBackend:
         per_world_ov = np.zeros((self._nworld,), dtype=np.int32)
         sub_mj_ov = np.zeros((frame_skip,), dtype=np.int32)
         sub_wp_err = np.zeros((frame_skip,), dtype=np.int32)
+        qpos_coll = np.zeros((self._nworld, self._nq), dtype=np.float32)
         for sub in range(frame_skip):
+            if sub == frame_skip - 1:
+                qpos_coll = np.ascontiguousarray(self._d.qpos.numpy(), dtype=np.float32).copy()
             self._d.overflow.zero_()
             if self._sess is not None:
                 self._sess.d_step_error.zero_()
@@ -474,12 +481,25 @@ class GpuMujocoWarpBackend:
         qacc = np.ascontiguousarray(self._d.qacc.numpy(), dtype=np.float32).copy()
         nefc = np.ascontiguousarray(self._d.nefc.numpy(), dtype=np.int32).copy()
         nacon = int(self._d.nacon.numpy()[0])
+        c_wid = np.ascontiguousarray(
+            np.asarray(self._d.contact.worldid.numpy(), dtype=np.int32)[:nacon].copy()
+        )
+        c_geom = np.ascontiguousarray(
+            np.asarray(self._d.contact.geom.numpy(), dtype=np.int32)[:nacon].copy()
+        )
+        if c_geom.ndim == 1 and nacon == 0:
+            c_geom = np.zeros((0, 2), dtype=np.int32)
+        pw_ncon = np.bincount(c_wid, minlength=self._nworld).astype(np.int32) if nacon > 0 else np.zeros((self._nworld,), dtype=np.int32)
         return StepResult(
             qpos=qp,
             qvel=qv,
             qacc=qacc,
+            qpos_coll=qpos_coll,
             nefc=nefc,
             nacon=nacon,
+            contact_worldid=c_wid,
+            contact_geom=c_geom,
+            per_world_ncon=pw_ncon,
             per_world_mj_overflow=per_world_ov,
             substep_mj_overflow_or=sub_mj_ov,
             substep_warp_error_or=sub_wp_err,

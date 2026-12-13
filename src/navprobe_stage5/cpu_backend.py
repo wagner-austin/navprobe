@@ -116,9 +116,12 @@ class CpuMujocoBackend:
         return self._read_state()
 
     def step(self, ctrl: NDArray[np.float32], frame_skip: int) -> StepResult:
+        qpos_coll = np.zeros((self._nworld, self.nq), dtype=np.float32)
         for w in range(self._nworld):
             self._datas[w].ctrl[:] = ctrl[w].astype(np.float64)
-            for _ in range(frame_skip):
+            for sub in range(frame_skip):
+                if sub == frame_skip - 1:
+                    qpos_coll[w] = self._datas[w].qpos.astype(np.float32)
                 self._mujoco.mj_step(self._mjm, self._datas[w])
             # Synchronize integration state to float32 so snapshot/restore at any update boundary is 0-bit identical.
             self._datas[w].qpos[:] = self._datas[w].qpos.astype(np.float32).astype(np.float64)
@@ -130,13 +133,30 @@ class CpuMujocoBackend:
         qp, qv = self._read_state()
         qacc = np.stack([d.qacc.astype(np.float32) for d in self._datas], axis=0)
         nefc = np.asarray([int(d.nefc) for d in self._datas], dtype=np.int32)
-        nacon = sum(int(d.ncon) for d in self._datas)
+        pw_ncon = np.asarray([int(d.ncon) for d in self._datas], dtype=np.int32)
+        nacon = int(np.sum(pw_ncon))
+        c_wids: list[int] = []
+        c_geoms: list[tuple[int, int]] = []
+        for w, d in enumerate(self._datas):
+            for ci in range(int(d.ncon)):
+                c_wids.append(w)
+                c_geoms.append((int(d.contact[ci].geom1), int(d.contact[ci].geom2)))
+        c_wid_arr = np.asarray(c_wids, dtype=np.int32) if c_wids else np.zeros((0,), dtype=np.int32)
+        c_geom_arr = (
+            np.asarray(c_geoms, dtype=np.int32).reshape(-1, 2)
+            if c_geoms
+            else np.zeros((0, 2), dtype=np.int32)
+        )
         return StepResult(
             qpos=qp,
             qvel=qv,
             qacc=np.ascontiguousarray(qacc, dtype=np.float32),
+            qpos_coll=np.ascontiguousarray(qpos_coll, dtype=np.float32),
             nefc=nefc,
             nacon=nacon,
+            contact_worldid=c_wid_arr,
+            contact_geom=c_geom_arr,
+            per_world_ncon=pw_ncon,
             per_world_mj_overflow=np.zeros((self._nworld,), dtype=np.int32),
             substep_mj_overflow_or=np.zeros((frame_skip,), dtype=np.int32),
             substep_warp_error_or=np.zeros((frame_skip,), dtype=np.int32),
