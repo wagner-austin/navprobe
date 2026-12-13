@@ -1,7 +1,7 @@
 {
   "base_image": "nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43",
   "env_prefix": "/opt/env",
-  "git_commit": "b1f80d14a64c83970f1a7ab064c1daf5c321a842",
+  "git_commit": "9090d6857a7cd773e2c5226571d3b9386d0ff81d",
   "system_packages": [
     "python-is-python3=3.11.4-1",
     "python3.12-venv=3.12.3-1ubuntu0.18"
@@ -126,6 +126,14 @@
     {
       "module": "navprobe_stage3b.phase1_prior_cert_cpu",
       "attribute": "certify_prior_stages_cpu"
+    },
+    {
+      "module": "navprobe_stage3b.phase1_prewarm_isolated",
+      "attribute": "orchestrate_track3b2_prewarm_isolated"
+    },
+    {
+      "module": "navprobe_stage3b.phase1_prewarm_isolated",
+      "attribute": "run_track3b2_prewarm_unit_live"
     }
   ],
   "smoke_commands": [
