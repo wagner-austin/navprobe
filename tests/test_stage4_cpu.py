@@ -414,15 +414,15 @@ def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
     assert "mujoco_warp" not in sys.modules
 
 
-def test_14_contract_v5_2_1_json_validates_strictly_if_present() -> None:
-    """Validate the generated Stage 4 Contract v5.2.1 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
+def test_14_contract_v5_2_2_json_validates_strictly_if_present() -> None:
+    """Validate the generated Stage 4 Contract v5.2.2 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
     import json
 
     from navprobe_stage4.preflight import extract_expected_stack_pins
 
-    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5_2_1.json")
+    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5_2_2.json")
     if not cpath.is_file():
-        pytest.skip("stage4_contract_v5_2_1.json not staged on this host")
+        pytest.skip("stage4_contract_v5_2_2.json not staged on this host")
     raw = json.loads(cpath.read_text(encoding="utf-8"))
     cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]

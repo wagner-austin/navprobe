@@ -662,10 +662,10 @@ def test_27_online_drift_gate_pass_and_stop_exit_4_without_gpu(tmp_path: pathlib
 def test_28_real_immutable_run3_archive_import_cpu_only() -> None:
     """When staged on diphtheria, verify the REAL immutable Run 3 archive (full 66 stopped-prefix AND 16-cell baseline subset) on CPU."""
     scratch = pathlib.Path("/home/corvis/scratch/navprobe-stage4")
-    cpath = scratch / "assets" / "stage4_contract_v5_2_1.json"
+    cpath = scratch / "assets" / "stage4_contract_v5_2_2.json"
     run3_dir = scratch / "runs_v5_1" / "diphtheria"
     if not (cpath.is_file() and (run3_dir / "SHA256SUMS.txt").is_file()):
-        pytest.skip("Staged v5.2.1 contract or immutable Run 3 archive not present on this host")
+        pytest.skip("Staged v5.2.2 contract or immutable Run 3 archive not present on this host")
 
     raw = json.loads(cpath.read_text(encoding="utf-8"))
     all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
