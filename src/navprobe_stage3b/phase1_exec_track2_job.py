@@ -132,7 +132,7 @@ def prepare_trial_sim(
     return m, d, ctrl_seq, init_state, expected_input_bundle_sha256
 
 
-def _build_live_prewarm_hooks(
+def build_live_prewarm_hooks(
     *,
     local_scenes_dir: pathlib.Path,
     overlay_so_path: pathlib.Path,
@@ -204,16 +204,30 @@ def run_track3b2_prewarm_subprocess_live(
     out_path: pathlib.Path,
     require_slurm: bool = True,
     hooks: Track2PrewarmHooks | None = None,
+    subprocess_exec: SubprocessExecFn | None = None,
 ) -> Phase1CacheWarmupRecord:
-    """Exiting prewarm child enforcing pre/post VRAM & pool-source guards on EVERY (nworld, variant) unit (V6-1)."""
-    hk = (
-        _build_live_prewarm_hooks(
-            local_scenes_dir=local_scenes_dir, overlay_so_path=overlay_so_path,
+    """Live prewarm delegates to sequential fresh child processes per unit (v3-a5); hooks keeps unit-test DI."""
+    if hooks is None:
+        from navprobe_stage3b.phase1_prewarm_isolated import orchestrate_track3b2_prewarm_isolated
+
+        wrec, _manifest = orchestrate_track3b2_prewarm_isolated(
+            contract_path=contract_path,
+            expected_contract_sha256=expected_contract_sha256,
+            job_id_logical=job_id_logical,
+            job_provenance_path=job_provenance_path,
+            expected_job_provenance_sha256=expected_job_provenance_sha256,
+            input_manifest_path=input_manifest_path,
+            expected_input_manifest_sha256=expected_input_manifest_sha256,
+            local_scenes_dir=local_scenes_dir,
+            overlay_so_path=overlay_so_path,
             stage3a_t350_ckpt_path=stage3a_t350_ckpt_path,
+            artifacts_root=artifacts_root,
+            out_path=out_path,
+            require_slurm=require_slurm,
+            subprocess_exec=subprocess_exec,
         )
-        if hooks is None
-        else hooks
-    )
+        return wrec
+    hk = hooks
     contract, _ = load_and_verify_frozen_contract(contract_path, expected_contract_sha256)
     job = next(j for j in contract.track3b2_jobs if j.job_id_logical == job_id_logical)
     gpu_uuid = hk.init_gpu_uuid()
@@ -390,11 +404,18 @@ def execute_track3b2_job_live(
                 "--prior-cert-receipt", str(prior_cert_options.receipt_path),
                 "--expected-prior-cert-receipt-sha256", prior_cert_options.expected_receipt_sha256,
             ])
+            if prior_cert_options.expected_producer_image_sha256 is not None:
+                pf_cmd.extend([
+                    "--expected-prior-cert-producer-image-sha256",
+                    prior_cert_options.expected_producer_image_sha256,
+                ])
             if prior_cert_options.reviewed_image_bridge is not None:
                 pf_cmd.extend([
                     "--bridge-source-image-sha256", prior_cert_options.reviewed_image_bridge.source_image_sha256,
                     "--bridge-reason", prior_cert_options.reviewed_image_bridge.bridge_reason,
                 ])
+                for extra_src in prior_cert_options.reviewed_image_bridge.additional_source_image_sha256s:
+                    pf_cmd.extend(["--bridge-additional-source-image-sha256", extra_src])
         if not require_slurm:
             pf_cmd.append("--no-require-slurm")
         if allow_unprobed_vram_profile:

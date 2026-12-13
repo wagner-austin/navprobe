@@ -151,9 +151,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--prior-rollouts-dirs", nargs="+")
     p.add_argument("--prior-cert-receipt")
     p.add_argument("--expected-prior-cert-receipt-sha256")
+    p.add_argument("--expected-prior-cert-producer-image-sha256")
     p.add_argument("--expected-source-image-sha256")
     p.add_argument("--expected-certified-stages")
     p.add_argument("--bridge-source-image-sha256")
+    p.add_argument("--bridge-additional-source-image-sha256", action="append")
     p.add_argument("--bridge-reason")
     p.add_argument("--approved-image-sha256")
     p.add_argument("--approved-overlay-sha256")
@@ -182,11 +184,17 @@ def _build_prior_cert_options(args: argparse.Namespace) -> PriorCertBridgeOption
             source_image_sha256=_req(args.bridge_source_image_sha256, "--bridge-source-image-sha256"),
             consumer_image_sha256=consumer_sha,
             bridge_reason=_req(args.bridge_reason, "--bridge-reason"),
+            additional_source_image_sha256s=tuple(args.bridge_additional_source_image_sha256 or ()),
         )
     return PriorCertBridgeOptions(
         receipt_path=pathlib.Path(args.prior_cert_receipt),
         expected_receipt_sha256=exp_sha,
         reviewed_image_bridge=bridge,
+        expected_producer_image_sha256=(
+            str(args.expected_prior_cert_producer_image_sha256).strip()
+            if args.expected_prior_cert_producer_image_sha256
+            else None
+        ),
     )
 
 

@@ -118,16 +118,25 @@ def make_preverified_rollout_entry(
 
 
 class ReviewedImageBridge(StrictPhase1Model):
-    """Explicitly reviewed two-image bridge (never a wildcard) separating prior source image from consumer image."""
+    """Explicitly reviewed source-to-consumer image bridge (never a wildcard) separating prior source image(s)."""
 
     source_image_sha256: str = Field(min_length=64, max_length=64)
     consumer_image_sha256: str = Field(min_length=64, max_length=64)
     bridge_reason: str = Field(min_length=16)
+    additional_source_image_sha256s: tuple[str, ...] = ()
 
     @field_validator("source_image_sha256", "consumer_image_sha256")
     @classmethod
     def _v_hex(cls, v: str) -> str:
         return _validate_hex64(v, "image_sha256")
+
+    @field_validator("additional_source_image_sha256s")
+    @classmethod
+    def _v_extra_hex(cls, vals: tuple[str, ...]) -> tuple[str, ...]:
+        out = tuple(_validate_hex64(v, "additional_source_image_sha256") for v in vals)
+        if len(set(out)) != len(out):
+            raise ValueError("Duplicate entries in additional_source_image_sha256s")
+        return out
 
 
 def image_pair_explicitly_bridged(
@@ -135,12 +144,13 @@ def image_pair_explicitly_bridged(
     sha_b: str,
     bridge: ReviewedImageBridge | None,
 ) -> bool:
-    """Return True iff sha_a == sha_b OR (bridge explicitly pairs {sha_a, sha_b}). Never allows arbitrary images."""
+    """Return True iff sha_a == sha_b OR bridge explicitly pairs {sha_a, sha_b} with consumer_image_sha256."""
     if sha_a == sha_b:
         return True
     if bridge is None:
         return False
-    return {sha_a, sha_b} == {bridge.source_image_sha256, bridge.consumer_image_sha256}
+    allowed_sources = (bridge.source_image_sha256, *bridge.additional_source_image_sha256s)
+    return any({sha_a, sha_b} == {src, bridge.consumer_image_sha256} for src in allowed_sources)
 
 
 @dataclass(frozen=True)
@@ -382,6 +392,10 @@ def verify_and_materialize_prior_cert_receipt(
     if bridge is not None and bridge.consumer_image_sha256 != consumer_image_sha256:
         raise RuntimeError(
             f"ReviewedImageBridge consumer_image_sha256 {bridge.consumer_image_sha256} != live {consumer_image_sha256}"
+        )
+    if not image_pair_explicitly_bridged(receipt.producer_image_sha256, consumer_image_sha256, bridge):
+        raise RuntimeError(
+            f"Unbridged prior cert producer image {receipt.producer_image_sha256} vs consumer {consumer_image_sha256}"
         )
     if not image_pair_explicitly_bridged(receipt.source_image_sha256, consumer_image_sha256, bridge):
         raise RuntimeError(
