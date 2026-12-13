@@ -17,6 +17,7 @@ from navprobe_stage4.schema import (
 )
 
 Float32Array = NDArray[np.float32]
+FloatInputArray = NDArray[np.float32] | NDArray[np.float64]
 Int32Array = NDArray[np.int32]
 UInt32Array = NDArray[np.uint32]
 
@@ -32,13 +33,20 @@ def _float32_to_ordered_int64(u32: UInt32Array) -> NDArray[np.int64]:
     return np.where(sign_mask, -mag, mag)
 
 
-def compute_float32_ulp_distance(a: Float32Array, b: Float32Array) -> tuple[int | None, int, int, int]:
+def _require_f32_contiguous(arr: FloatInputArray, label: str) -> Float32Array:
+    """Strictly verify native little-endian float32 dtype without silent casting."""
+    if arr.dtype != np.dtype("<f4"):
+        raise ValueError(f"{label}: expected strict <f4 dtype without casting, got {arr.dtype}")
+    return np.ascontiguousarray(arr)
+
+
+def compute_float32_ulp_distance(a: FloatInputArray, b: FloatInputArray) -> tuple[int | None, int, int, int]:
     """Return (max_ulp_on_finite_pairs, signed_zero_diff_count, nonfinite_a, nonfinite_b).
 
     Signed zero (+0.0 vs -0.0) has ULP numerical distance 0, while still counting as 1 raw-bit difference.
     """
-    a_c = np.ascontiguousarray(a, dtype=np.dtype("<f4"))
-    b_c = np.ascontiguousarray(b, dtype=np.dtype("<f4"))
+    a_c = _require_f32_contiguous(a, "ulp_a")
+    b_c = _require_f32_contiguous(b, "ulp_b")
     ua: UInt32Array = a_c.view(np.uint32)
     ub: UInt32Array = b_c.view(np.uint32)
 
@@ -62,8 +70,8 @@ def compute_float32_ulp_distance(a: Float32Array, b: Float32Array) -> tuple[int 
 
 def compare_traces_raw_u32(
     *,
-    fields_a: Mapping[str, Float32Array],
-    fields_b: Mapping[str, Float32Array],
+    fields_a: Mapping[str, FloatInputArray],
+    fields_b: Mapping[str, FloatInputArray],
     logical_env_ids_a: tuple[int, ...],
     logical_env_ids_b: tuple[int, ...],
     shared_logical_env_ids: tuple[int, ...] | None = None,
@@ -77,7 +85,15 @@ def compare_traces_raw_u32(
     slot_b = {eid: idx for idx, eid in enumerate(logical_env_ids_b)}
     if len(slot_a) != len(logical_env_ids_a) or len(slot_b) != len(logical_env_ids_b):
         raise ValueError("Duplicate logical_env_ids in trace comparison")
-    shared = tuple(sorted(set(logical_env_ids_a) & set(logical_env_ids_b))) if shared_logical_env_ids is None else shared_logical_env_ids
+    if shared_logical_env_ids is None:
+        if set(logical_env_ids_a) != set(logical_env_ids_b):
+            raise ValueError(
+                f"Mismatched logical_env_ids without explicit shared_logical_env_ids: "
+                f"{logical_env_ids_a} vs {logical_env_ids_b}"
+            )
+        shared = tuple(sorted(logical_env_ids_a))
+    else:
+        shared = shared_logical_env_ids
     if not shared:
         raise ValueError("Empty shared_logical_env_ids in trace comparison")
     for eid in shared:
@@ -97,12 +113,12 @@ def compare_traces_raw_u32(
     max_ulp: int | None = None
     first_div: FirstDivergenceRecord | None = None
 
-    # Pre-slice all 7 fields aligned to shared logical_env_ids
+    # Pre-slice all 7 fields aligned to shared logical_env_ids WITHOUT any dtype casting!
     aligned_a: dict[str, Float32Array] = {}
     aligned_b: dict[str, Float32Array] = {}
     for fname in TRACKED_SEVEN_FIELDS:
-        arr_a = np.ascontiguousarray(fields_a[fname], dtype=np.dtype("<f4"))
-        arr_b = np.ascontiguousarray(fields_b[fname], dtype=np.dtype("<f4"))
+        arr_a = _require_f32_contiguous(fields_a[fname], f"trace_a.{fname}")
+        arr_b = _require_f32_contiguous(fields_b[fname], f"trace_b.{fname}")
         if arr_a.ndim != 3 or arr_b.ndim != 3:
             raise ValueError(f"Field {fname}: expected 3D (T+1, W, D), got {arr_a.shape} and {arr_b.shape}")
         if arr_a.shape[0] != n_frames or arr_b.shape[0] != n_frames:
@@ -111,8 +127,8 @@ def compare_traces_raw_u32(
             raise ValueError(f"Field {fname}: nworld mismatch vs logical_env_ids")
         if arr_a.shape[2] != arr_b.shape[2]:
             raise ValueError(f"Field {fname}: component dim mismatch {arr_a.shape[2]} vs {arr_b.shape[2]}")
-        sub_a = np.ascontiguousarray(arr_a[:, idx_a, :], dtype=np.dtype("<f4"))
-        sub_b = np.ascontiguousarray(arr_b[:, idx_b, :], dtype=np.dtype("<f4"))
+        sub_a = np.ascontiguousarray(arr_a[:, idx_a, :])
+        sub_b = np.ascontiguousarray(arr_b[:, idx_b, :])
         aligned_a[fname] = sub_a
         aligned_b[fname] = sub_b
 
@@ -247,9 +263,22 @@ def compare_contact_multisets_csr(
     )
     slot_a = {eid: idx for idx, eid in enumerate(logical_env_ids_a)}
     slot_b = {eid: idx for idx, eid in enumerate(logical_env_ids_b)}
-    shared = tuple(sorted(set(logical_env_ids_a) & set(logical_env_ids_b))) if shared_logical_env_ids is None else shared_logical_env_ids
+    if len(slot_a) != len(logical_env_ids_a) or len(slot_b) != len(logical_env_ids_b):
+        raise ValueError("Duplicate logical_env_ids in contact CSR comparison")
+    if shared_logical_env_ids is None:
+        if set(logical_env_ids_a) != set(logical_env_ids_b):
+            raise ValueError(
+                f"Mismatched logical_env_ids in contact CSR without explicit shared_logical_env_ids: "
+                f"{logical_env_ids_a} vs {logical_env_ids_b}"
+            )
+        shared = tuple(sorted(logical_env_ids_a))
+    else:
+        shared = shared_logical_env_ids
     if not shared:
         raise ValueError("Empty shared_logical_env_ids in contact CSR comparison")
+    for eid in shared:
+        if eid not in slot_a or eid not in slot_b:
+            raise ValueError(f"Shared logical_env_id {eid} missing in contact CSR comparison")
 
     cum_a = [0 for _ in shared]
     cum_b = [0 for _ in shared]

@@ -480,12 +480,9 @@ class PureWheelObserver:
         import warp._src.deterministic as wdet
         from warp._src import context as wp_ctx
 
-        def _acc_err_impl(ov_buf: wp.array[wp.int32], step_err: wp.array[wp.int32]) -> None:
-            v = ov_buf[0]
-            if v != 0:
-                step_err[0] = step_err[0] | v
+        from navprobe_stage4.wheel_kernel import accumulate_error_wp_kernel
 
-        _acc_err: object = wp.kernel(_acc_err_impl)
+        _acc_err: object = accumulate_error_wp_kernel
         self._acc_kernel = _acc_err
         self._orig_launch = wdet.launch_deterministic
         orig_launch: _LaunchDetFn = wdet.launch_deterministic

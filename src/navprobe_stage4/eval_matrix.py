@@ -1,20 +1,26 @@
-"""Cross-host Stage 4 119-edge matrix evaluator reading strictly from frozen raw traces on disk."""
+"""Cross-host Stage 4 119-edge matrix evaluator enforcing strict raw schema, hash bindings, and fail-closed exit."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import pathlib
 
 from navprobe_stage4.guards import validate_schedule_and_edges
-from navprobe_stage4.orchestrator import evaluate_edge_from_disk
+from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
+from navprobe_stage4.preflight import (
+    StrictLoadedTrace,
+    load_trace_npz_strict,
+    sha256_file_bytes,
+    verify_live_cell_record_and_artifacts,
+)
 from navprobe_stage4.schema import (
     Stage4CellRecord,
     Stage4CellSpec,
     Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
+from navprobe_stage4.witness import verify_and_load_frozen_input_bundle
 
 
 def evaluate_full_matrix(
@@ -22,32 +28,51 @@ def evaluate_full_matrix(
     contract_path: pathlib.Path,
     run_artifacts_dir: pathlib.Path,
     archives_root: pathlib.Path,
+    assets_root: pathlib.Path,
     out_path: pathlib.Path,
-) -> tuple[list[Stage4EdgeVerdict], dict[str, dict[str, int]]]:
-    """Evaluate all 119 planned edges (live + archived A30 job 60524975) from frozen on-disk NPZs."""
+) -> tuple[list[Stage4EdgeVerdict], dict[str, dict[str, int]], bool]:
+    """Verify all live cell records/raw NPZs and evaluate all 119 edges; return (verdicts, summary, all_ok)."""
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
     cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
     validate_schedule_and_edges(cells, edges)
     cell_by_id = {c.cell_id: c for c in cells}
 
-    records: dict[str, Stage4CellRecord] = {}
+    # Pre-verify frozen input bundles so applied_ctrl_seq is checked bit-for-bit on every cell
+    ctrl_by_sha = {}
     for c in cells:
-        rp = run_artifacts_dir / c.host / f"{c.cell_id}_record.json"
+        if c.input_bundle_sha256 not in ctrl_by_sha:
+            loaded_in = verify_and_load_frozen_input_bundle(
+                assets_root / c.input_bundle_rel, c.input_bundle_sha256,
+                scene=c.scene, nworld=c.nworld, steps=c.steps,
+            )
+            ctrl_by_sha[c.input_bundle_sha256] = loaded_in.ctrl_seq
+
+    records: dict[str, Stage4CellRecord] = {}
+    loaded_live: dict[str, StrictLoadedTrace] = {}
+    for c in cells:
+        host_dir = run_artifacts_dir / c.host
+        rp = host_dir / f"{c.cell_id}_record.json"
         if not rp.is_file():
             raise FileNotFoundError(f"Missing cell record for {c.cell_id}: {rp}")
-        records[c.cell_id] = Stage4CellRecord.model_validate_json(rp.read_text(encoding="utf-8"))
+        rec = Stage4CellRecord.model_validate_json(rp.read_text(encoding="utf-8"))
+        loaded = verify_live_cell_record_and_artifacts(
+            cell=c, record=rec, cell_dir=host_dir, expected_ctrl_seq=ctrl_by_sha[c.input_bundle_sha256]
+        )
+        records[c.cell_id] = rec
+        loaded_live[c.cell_id] = loaded
 
     verdicts: list[Stage4EdgeVerdict] = []
     stratum_counts: dict[str, dict[str, int]] = {}
+    any_failure = False
+
     for e in edges:
         ca = cell_by_id[e.cell_a]
         ra = records[e.cell_a]
-        trace_a = run_artifacts_dir / ca.host / ra.trace_npz_rel
+        la = loaded_live[e.cell_a]
         if e.cell_b is not None:
-            cb = cell_by_id[e.cell_b]
             rb = records[e.cell_b]
-            trace_b = run_artifacts_dir / cb.host / rb.trace_npz_rel
+            lb = loaded_live[e.cell_b]
             b_label = e.cell_b
             t0_b: str | None = rb.t0_post_restore_eleven_field_sha256
         else:
@@ -57,24 +82,30 @@ def evaluate_full_matrix(
             assert e.cell_b_archived_record_sha256 is not None
             trace_b = archives_root / e.cell_b_archived_trace_rel_from_archives
             rec_b = archives_root / e.cell_b_archived_record_rel_from_archives
-            if hashlib.sha256(trace_b.read_bytes()).hexdigest() != e.cell_b_archived_trace_sha256:
+            if sha256_file_bytes(trace_b) != e.cell_b_archived_trace_sha256:
                 raise ValueError(f"Archived trace SHA-256 mismatch for {e.edge_id}: {trace_b}")
-            if hashlib.sha256(rec_b.read_bytes()).hexdigest() != e.cell_b_archived_record_sha256:
+            if sha256_file_bytes(rec_b) != e.cell_b_archived_record_sha256:
                 raise ValueError(f"Archived record SHA-256 mismatch for {e.edge_id}: {rec_b}")
+            lb = load_trace_npz_strict(
+                trace_b, scene=ca.scene, expected_steps=ca.steps, expected_nworld=ca.nworld,
+                require_stage4_nefc_nacon=False,
+            )
             b_label = e.cell_b_archived_producer or "archived_a30_60524975"
             rec_b_obj = json.loads(rec_b.read_text(encoding="utf-8"))
             t0_b = str(rec_b_obj.get("t0_post_restore_sha256", "")) or None
 
-        ev = evaluate_edge_from_disk(
+        ev = evaluate_edge_from_loaded(
             edge=e,
             cell_a=ca,
-            trace_a_path=trace_a,
-            trace_b_path=trace_b,
+            loaded_a=la,
+            loaded_b=lb,
             cell_b_label=b_label,
             t0_sha_a=ra.t0_post_restore_eleven_field_sha256,
             t0_sha_b=t0_b,
         )
         verdicts.append(ev)
+        if not ev.edge_passed or ev.stop_triggered:
+            any_failure = True
         sc = stratum_counts.setdefault(
             e.stratum, {"total": 0, "exact_match": 0, "differed": 0, "passed": 0, "stop_triggered": 0}
         )
@@ -88,15 +119,17 @@ def evaluate_full_matrix(
         if ev.stop_triggered:
             sc["stop_triggered"] += 1
 
+    all_ok = not any_failure
     payload = {
         "schema_version": "stage4_edge_verdicts_v1",
         "evaluated_edge_count": len(verdicts),
+        "all_passed": all_ok,
         "stratum_summary": stratum_counts,
         "verdicts": [v.model_dump() for v in verdicts],
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return verdicts, stratum_counts
+    return verdicts, stratum_counts, all_ok
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -104,16 +137,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--contract", type=pathlib.Path, required=True)
     ap.add_argument("--run-artifacts-dir", type=pathlib.Path, required=True)
     ap.add_argument("--archives-root", type=pathlib.Path, default=pathlib.Path("/home/corvis/archives"))
+    ap.add_argument("--assets-root", type=pathlib.Path, required=True)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     args = ap.parse_args(argv)
-    _verdicts, summary = evaluate_full_matrix(
+    _verdicts, summary, all_ok = evaluate_full_matrix(
         contract_path=args.contract,
         run_artifacts_dir=args.run_artifacts_dir,
         archives_root=args.archives_root,
+        assets_root=args.assets_root,
         out_path=args.out,
     )
-    print(json.dumps(summary, indent=2))
-    return 0
+    print(json.dumps({"all_passed": all_ok, "stratum_summary": summary}, indent=2))
+    return 0 if all_ok else 2
 
 
 if __name__ == "__main__":

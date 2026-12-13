@@ -1,4 +1,4 @@
-"""Host-level sequential Stage 4 orchestrator with strict DAG order, watchdogs, GPU lock, and edge evaluator."""
+"""Host-level sequential Stage 4 orchestrator with shared wall-clock deadline, in-flight VRAM monitor, and strict gates."""
 
 from __future__ import annotations
 
@@ -11,12 +11,10 @@ import shutil
 import signal
 import subprocess
 import time
-
-import numpy as np
+from collections.abc import Callable
+from typing import Literal
 
 from navprobe_stage4.compare import (
-    Float32Array,
-    Int32Array,
     compare_contact_multisets_csr,
     compare_traces_raw_u32,
 )
@@ -27,77 +25,61 @@ from navprobe_stage4.guards import (
     query_resident_compute_apps,
     validate_schedule_and_edges,
 )
+from navprobe_stage4.preflight import (
+    StrictLoadedTrace,
+    sha256_file_bytes,
+    verify_live_cell_record_and_artifacts,
+    verify_staged_harness_manifest,
+)
 from navprobe_stage4.schema import (
-    TRACKED_SEVEN_FIELDS,
+    GpuTelemetrySnapshot,
     HostId,
+    HostVramLimits,
     Stage4CellRecord,
     Stage4CellSpec,
     Stage4EdgeSpec,
     Stage4EdgeVerdict,
     Stage4TimeoutReceipt,
+    Stage4VramStopReceipt,
 )
+from navprobe_stage4.witness import verify_and_load_frozen_input_bundle
 
 
-def _load_trace_for_edge(trace_path: pathlib.Path) -> tuple[
-    dict[str, Float32Array],
-    tuple[int, ...],
-    Int32Array,
-    Int32Array,
-    Int32Array,
-    int,
-]:
-    with np.load(str(trace_path), allow_pickle=False) as z:
-        fields: dict[str, Float32Array] = {
-            f: np.ascontiguousarray(z[f], dtype=np.dtype("<f4")) for f in TRACKED_SEVEN_FIELDS
-        }
-        lids = tuple(int(x) for x in np.asarray(z["logical_env_ids"], dtype=np.int32).tolist())
-        offs: Int32Array = np.ascontiguousarray(z["contact_offsets"], dtype=np.dtype("<i4"))
-        wflat: Int32Array = np.ascontiguousarray(z["contact_worldid_flat"], dtype=np.dtype("<i4"))
-        gflat: Int32Array = np.ascontiguousarray(z["contact_geom_flat"], dtype=np.dtype("<i4"))
-        steps = int(offs.shape[0]) - 1
-    return fields, lids, offs, wflat, gflat, steps
-
-
-def evaluate_edge_from_disk(
+def evaluate_edge_from_loaded(
     *,
     edge: Stage4EdgeSpec,
     cell_a: Stage4CellSpec,
-    trace_a_path: pathlib.Path,
-    trace_b_path: pathlib.Path,
+    loaded_a: StrictLoadedTrace,
+    loaded_b: StrictLoadedTrace,
     cell_b_label: str,
     t0_sha_a: str | None = None,
     t0_sha_b: str | None = None,
 ) -> Stage4EdgeVerdict:
-    """Evaluate one comparison edge strictly from raw on-disk trace NPZs."""
-    fa, lids_a, off_a, wf_a, gf_a, steps_a = _load_trace_for_edge(trace_a_path)
-    fb, lids_b, off_b, wf_b, gf_b, steps_b = _load_trace_for_edge(trace_b_path)
-    if steps_a != steps_b:
-        raise ValueError(f"Edge {edge.edge_id}: step count mismatch {steps_a} vs {steps_b}")
+    """Evaluate one comparison edge strictly from pre-verified raw trace arrays."""
+    if loaded_a.steps != loaded_b.steps:
+        raise ValueError(f"Edge {edge.edge_id}: step count mismatch {loaded_a.steps} vs {loaded_b.steps}")
 
     tv = compare_traces_raw_u32(
-        fields_a=fa,
-        fields_b=fb,
-        logical_env_ids_a=lids_a,
-        logical_env_ids_b=lids_b,
+        fields_a=loaded_a.fields,
+        fields_b=loaded_b.fields,
+        logical_env_ids_a=loaded_a.logical_env_ids,
+        logical_env_ids_b=loaded_b.logical_env_ids,
     )
     cv = compare_contact_multisets_csr(
         scene=cell_a.scene,
-        offsets_a=off_a,
-        worldid_flat_a=wf_a,
-        geom_flat_a=gf_a,
-        offsets_b=off_b,
-        worldid_flat_b=wf_b,
-        geom_flat_b=gf_b,
-        steps=steps_a,
-        logical_env_ids_a=lids_a,
-        logical_env_ids_b=lids_b,
+        offsets_a=loaded_a.contact_offsets,
+        worldid_flat_a=loaded_a.contact_worldid_flat,
+        geom_flat_a=loaded_a.contact_geom_flat,
+        offsets_b=loaded_b.contact_offsets,
+        worldid_flat_b=loaded_b.contact_worldid_flat,
+        geom_flat_b=loaded_b.contact_geom_flat,
+        steps=loaded_a.steps,
+        logical_env_ids_a=loaded_a.logical_env_ids,
+        logical_env_ids_b=loaded_b.logical_env_ids,
     )
     both_exact = tv.exact_match and cv.matched
     t0_match = (t0_sha_a == t0_sha_b) if (t0_sha_a is not None and t0_sha_b is not None) else None
-    if edge.expect_exact_match is True:
-        passed = both_exact
-    else:
-        passed = True
+    passed = both_exact if (edge.expect_exact_match is True) else True
     stop_trig = bool(edge.triggers_stop_on_diff and not both_exact)
     note = "exact_match" if both_exact else f"diff_words={tv.unequal_float32_words},diff_contact_ws={cv.differing_world_steps}"
     return Stage4EdgeVerdict(
@@ -117,17 +99,39 @@ def evaluate_edge_from_disk(
     )
 
 
-def _run_cell_with_watchdog(
+def _terminate_process_group(proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> int:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        return proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return proc.wait()
+
+
+def run_cell_with_guards(
     *,
     cell: Stage4CellSpec,
+    limits: HostVramLimits,
     venv_python: pathlib.Path,
     contract_path: pathlib.Path,
+    contract_sha256: str,
+    harness_root: pathlib.Path,
+    harness_manifest_path: pathlib.Path,
     scratch_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
-    gpu_uuid: str,
-) -> tuple[int, Stage4TimeoutReceipt | None]:
-    """Launch fresh-process worker with isolated empty caches, nice -n 10, OMP_NUM_THREADS=4, and hard watchdog."""
+    host_deadline_monotonic: float,
+    poll_interval_s: float = 1.0,
+    telemetry_fn: Callable[[str], GpuTelemetrySnapshot] = capture_gpu_telemetry,
+    cmd_override: list[str] | None = None,
+) -> tuple[int, Stage4TimeoutReceipt | None, Stage4VramStopReceipt | None]:
+    """Run fresh-process worker enforcing BOTH shared host wall-clock deadline AND in-flight total-device VRAM cap."""
     cache_base = scratch_root / "caches" / cell.stack_id / cell.cell_id
     if cache_base.exists():
         shutil.rmtree(cache_base)
@@ -144,71 +148,115 @@ def _run_cell_with_watchdog(
     env = dict(os.environ)
     env["XDG_CACHE_HOME"] = str(xdg_dir)
     env["CUDA_CACHE_PATH"] = str(cuda_dir)
-    env["CUDA_VISIBLE_DEVICES"] = gpu_uuid
+    env["CUDA_VISIBLE_DEVICES"] = limits.gpu_uuid
     env["OMP_NUM_THREADS"] = "4"
     env["OPENBLAS_NUM_THREADS"] = "4"
     env["MKL_NUM_THREADS"] = "4"
     env["PYTHONUNBUFFERED"] = "1"
-    src_dir = scratch_root / "src_navprobe_stage4" / "src"
-    if src_dir.is_dir():
-        prev_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{src_dir}:{prev_pp}" if prev_pp else str(src_dir)
+    src_dir = harness_root / "src"
+    # Replace inherited PYTHONPATH strictly with staged harness src_dir (no inherited foreign path injection!)
+    env["PYTHONPATH"] = str(src_dir)
 
-    cmd = [
-        "nice", "-n", "10",
-        str(venv_python), "-m", "navprobe_stage4.worker",
-        "--contract", str(contract_path),
-        "--cell-id", cell.cell_id,
-        "--scratch-root", str(scratch_root),
-        "--assets-root", str(assets_root),
-        "--out-dir", str(out_dir),
-    ]
+    cmd = (
+        list(cmd_override)
+        if cmd_override is not None
+        else [
+            "nice", "-n", "10",
+            str(venv_python), "-m", "navprobe_stage4.worker",
+            "--contract", str(contract_path),
+            "--expected-contract-sha256", contract_sha256,
+            "--harness-root", str(harness_root),
+            "--harness-manifest", str(harness_manifest_path),
+            "--cell-id", cell.cell_id,
+            "--scratch-root", str(scratch_root),
+            "--assets-root", str(assets_root),
+            "--out-dir", str(out_dir),
+        ]
+    )
+
     t0 = time.monotonic()
+    remaining_host_s = host_deadline_monotonic - t0
+    if remaining_host_s <= 0.0:
+        raise RuntimeError(f"Shared host wall-clock deadline already exhausted before {cell.cell_id}")
+    cell_cap_s = float(cell.watchdog_timeout_s)
+    if remaining_host_s < cell_cap_s:
+        effective_timeout_s = remaining_host_s
+        timeout_reason: Literal["cell_watchdog", "host_wall_cap"] = "host_wall_cap"
+    else:
+        effective_timeout_s = cell_cap_s
+        timeout_reason = "cell_watchdog"
+    effective_deadline = t0 + effective_timeout_s
+
     with stdout_p.open("w", encoding="utf-8") as fout, stderr_p.open("w", encoding="utf-8") as ferr:
         proc = subprocess.Popen(cmd, env=env, stdout=fout, stderr=ferr, start_new_session=True)
-        try:
-            rc = proc.wait(timeout=float(cell.watchdog_timeout_s))
-            return rc, None
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                rc = proc.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                rc = proc.wait()
-            receipt = Stage4TimeoutReceipt(
-                cell_id=cell.cell_id,
-                execution_order=cell.execution_order,
-                host=cell.host,
-                stack_id=cell.stack_id,
-                watchdog_timeout_s=cell.watchdog_timeout_s,
-                elapsed_wall_s=time.monotonic() - t0,
-                terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-                exit_code=rc,
-                stdout_log_rel=f"logs/{stdout_p.name}",
-                stderr_log_rel=f"logs/{stderr_p.name}",
-            )
-            (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(
-                receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
-            )
-            return rc, receipt
+        while True:
+            rc_opt = proc.poll()
+            if rc_opt is not None:
+                return rc_opt, None, None
+
+            now = time.monotonic()
+            if now >= effective_deadline:
+                rc = _terminate_process_group(proc)
+                receipt = Stage4TimeoutReceipt(
+                    cell_id=cell.cell_id,
+                    execution_order=cell.execution_order,
+                    host=cell.host,
+                    stack_id=cell.stack_id,
+                    watchdog_timeout_s=cell.watchdog_timeout_s,
+                    effective_timeout_s=effective_timeout_s,
+                    timeout_reason=timeout_reason,
+                    elapsed_wall_s=time.monotonic() - t0,
+                    terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                    exit_code=rc,
+                    stdout_log_rel=f"logs/{stdout_p.name}",
+                    stderr_log_rel=f"logs/{stderr_p.name}",
+                )
+                (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(
+                    receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+                )
+                return rc, receipt, None
+
+            # In-flight total-device VRAM monitor enforcing hard cap while child is running
+            tel = telemetry_fn(limits.gpu_uuid)
+            if tel.telemetry_ok and tel.mem_used_mib is not None and tel.mem_used_mib > limits.max_total_device_used_mib:
+                rc = _terminate_process_group(proc)
+                v_receipt = Stage4VramStopReceipt(
+                    cell_id=cell.cell_id,
+                    execution_order=cell.execution_order,
+                    host=cell.host,
+                    stack_id=cell.stack_id,
+                    max_total_device_used_mib=limits.max_total_device_used_mib,
+                    observed_mem_used_mib=tel.mem_used_mib,
+                    observed_mem_free_mib=tel.mem_free_mib,
+                    elapsed_wall_s=time.monotonic() - t0,
+                    terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                    exit_code=rc,
+                    stdout_log_rel=f"logs/{stdout_p.name}",
+                    stderr_log_rel=f"logs/{stderr_p.name}",
+                )
+                (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(
+                    v_receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+                )
+                return rc, None, v_receipt
+
+            sleep_s = min(poll_interval_s, max(0.01, effective_deadline - time.monotonic()))
+            time.sleep(sleep_s)
 
 
 def run_host_matrix(
     *,
     contract_path: pathlib.Path,
+    harness_root: pathlib.Path,
+    harness_manifest_path: pathlib.Path,
     host: HostId,
     scratch_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
 ) -> int:
     """Execute all planned Stage 4 cells for host in strict execution_order with fail-closed gates."""
+    contract_sha = sha256_file_bytes(contract_path)
+    verify_staged_harness_manifest(harness_root=harness_root, manifest_path=harness_manifest_path)
+
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
     all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     all_edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
@@ -221,52 +269,105 @@ def run_host_matrix(
     limits = limits_for_host(host)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Check live resident GPU apps & pre-run telemetry before starting
+    # Pre-verify frozen input bundles for all host cells
+    ctrl_by_bundle_sha = {}
+    for c in host_cells:
+        if c.input_bundle_sha256 not in ctrl_by_bundle_sha:
+            loaded_in = verify_and_load_frozen_input_bundle(
+                assets_root / c.input_bundle_rel, c.input_bundle_sha256,
+                scene=c.scene, nworld=c.nworld, steps=c.steps,
+            )
+            ctrl_by_bundle_sha[c.input_bundle_sha256] = loaded_in.ctrl_seq
+
+    # Live resident compute-app + VRAM preflight gate (fail-closed!)
     apps = query_resident_compute_apps(limits.gpu_uuid)
     pre_tel = capture_gpu_telemetry(limits.gpu_uuid)
     preflight_obj = {
         "host": host,
         "gpu_uuid": limits.gpu_uuid,
+        "contract_sha256": contract_sha,
         "captured_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
         "resident_compute_apps": [a.model_dump() for a in apps],
         "telemetry": pre_tel.model_dump(),
         "planned_cell_count": len(host_cells),
         "host_wall_cap_minutes": limits.host_wall_cap_minutes,
+        "max_total_device_used_mib": limits.max_total_device_used_mib,
+        "vram_poll_interval_s": 1.0,
+        "vram_monitor_scope_note": "1 Hz discrete in-flight total-device VRAM sampling + termination guard; does not prove absence of sub-second transient spikes.",
         "max_retries": 0,
     }
     (out_dir / f"host_preflight_{host}.json").write_text(json.dumps(preflight_obj, indent=2) + "\n", encoding="utf-8")
-    if not pre_tel.telemetry_ok or pre_tel.mem_free_mib is None or pre_tel.mem_free_mib < limits.preflight_min_free_mib:
+    if host in ("diphtheria", "lavender") and len(apps) > 0:
+        raise RuntimeError(f"Host {host} has active foreign GPU compute apps; refusing launch: {apps}")
+    if (
+        not pre_tel.telemetry_ok
+        or pre_tel.mem_free_mib is None
+        or pre_tel.mem_used_mib is None
+        or pre_tel.mem_free_mib < limits.preflight_min_free_mib
+        or pre_tel.mem_used_mib > limits.max_total_device_used_mib
+    ):
         raise RuntimeError(f"Host {host} failed preflight VRAM/telemetry check: {pre_tel}")
 
     host_t0 = time.monotonic()
     host_wall_cap_s = float(limits.host_wall_cap_minutes * 60)
+    host_deadline = host_t0 + host_wall_cap_s
     completed_records: dict[str, Stage4CellRecord] = {}
+    loaded_traces: dict[str, StrictLoadedTrace] = {}
     within_verdicts: list[Stage4EdgeVerdict] = []
     evaluated_edges: set[str] = set()
 
     with exclusive_gpu_lock(scratch_root / "gpu_locks", limits.gpu_uuid):
         for cell in host_cells:
-            elapsed_host = time.monotonic() - host_t0
-            if elapsed_host >= host_wall_cap_s:
-                raise RuntimeError(f"Host wall cap reached on {host}: {elapsed_host:.1f}s >= {host_wall_cap_s:.1f}s before {cell.cell_id}")
+            remaining_s = host_deadline - time.monotonic()
+            if remaining_s <= 0.0:
+                print(f"[{host}] STOP: Shared host wall-clock cap exhausted before {cell.cell_id}", flush=True)
+                return 3
+
+            # Per-cell fresh resident compute-app & VRAM check (never kills foreign services; halts cleanly)
+            cell_apps = query_resident_compute_apps(limits.gpu_uuid)
+            cell_tel = capture_gpu_telemetry(limits.gpu_uuid)
+            if host in ("diphtheria", "lavender") and len(cell_apps) > 0:
+                print(f"[{host}] STOP: Foreign compute apps appeared before {cell.cell_id}: {cell_apps}", flush=True)
+                return 5
+            if (
+                not cell_tel.telemetry_ok
+                or cell_tel.mem_free_mib is None
+                or cell_tel.mem_used_mib is None
+                or cell_tel.mem_free_mib < limits.preflight_min_free_mib
+                or cell_tel.mem_used_mib > limits.max_total_device_used_mib
+            ):
+                print(f"[{host}] STOP: Pre-cell VRAM freshness check failed before {cell.cell_id}: {cell_tel}", flush=True)
+                return 5
 
             venv_py = scratch_root / "venvs" / cell.stack_id / "bin" / "python"
             if not venv_py.is_file():
                 raise FileNotFoundError(f"Missing isolated venv python: {venv_py}")
 
-            print(f"[{host}] ({cell.execution_order}) Running {cell.cell_id} (watchdog={cell.watchdog_timeout_s}s) ...", flush=True)
-            rc, timeout_rec = _run_cell_with_watchdog(
+            eff_s = min(float(cell.watchdog_timeout_s), remaining_s)
+            print(f"[{host}] ({cell.execution_order}) Running {cell.cell_id} (eff_timeout={eff_s:.1f}s) ...", flush=True)
+            rc, timeout_rec, vram_rec = run_cell_with_guards(
                 cell=cell,
+                limits=limits,
                 venv_python=venv_py,
                 contract_path=contract_path,
+                contract_sha256=contract_sha,
+                harness_root=harness_root,
+                harness_manifest_path=harness_manifest_path,
                 scratch_root=scratch_root,
                 assets_root=assets_root,
                 out_dir=out_dir,
-                gpu_uuid=limits.gpu_uuid,
+                host_deadline_monotonic=host_deadline,
             )
             if timeout_rec is not None:
-                print(f"[{host}] STOP: Watchdog timeout on {cell.cell_id} (receipt written, max_retries=0)", flush=True)
+                print(f"[{host}] STOP: {timeout_rec.timeout_reason} on {cell.cell_id} (max_retries=0)", flush=True)
                 return 3
+            if vram_rec is not None:
+                print(
+                    f"[{host}] STOP: In-flight VRAM cap exceeded on {cell.cell_id}: "
+                    f"{vram_rec.observed_mem_used_mib:.1f} > {vram_rec.max_total_device_used_mib:.1f} MiB",
+                    flush=True,
+                )
+                return 5
 
             rec_path = out_dir / f"{cell.cell_id}_record.json"
             if rc != 0 or not rec_path.is_file():
@@ -274,25 +375,27 @@ def run_host_matrix(
                 return 2
 
             rec = Stage4CellRecord.model_validate_json(rec_path.read_text(encoding="utf-8"))
+            loaded = verify_live_cell_record_and_artifacts(
+                cell=cell,
+                record=rec,
+                cell_dir=out_dir,
+                expected_ctrl_seq=ctrl_by_bundle_sha[cell.input_bundle_sha256],
+            )
             completed_records[cell.cell_id] = rec
-            if not rec.passed and cell.variant != "NONE_W":
-                print(f"[{host}] STOP: Cell {cell.cell_id} failed checks: {rec.failure_reason}", flush=True)
-                return 2
+            loaded_traces[cell.cell_id] = loaded
 
-            # Immediately evaluate any ready triggers_stop_on_diff edge (repeatability / W-vs-PR / drift) BEFORE advancing!
+            # Immediately evaluate any ready triggers_stop_on_diff edge BEFORE advancing to next cell/stack!
             for edge in all_edges:
                 if edge.edge_id in evaluated_edges or edge.cell_b is None:
                     continue
-                if edge.cell_a in completed_records and edge.cell_b in completed_records:
-                    if not edge.triggers_stop_on_diff:
-                        continue
+                if edge.cell_a in completed_records and edge.cell_b in completed_records and edge.triggers_stop_on_diff:
                     ra = completed_records[edge.cell_a]
                     rb = completed_records[edge.cell_b]
-                    ev = evaluate_edge_from_disk(
+                    ev = evaluate_edge_from_loaded(
                         edge=edge,
                         cell_a=cell_by_id[edge.cell_a],
-                        trace_a_path=out_dir / ra.trace_npz_rel,
-                        trace_b_path=out_dir / rb.trace_npz_rel,
+                        loaded_a=loaded_traces[edge.cell_a],
+                        loaded_b=loaded_traces[edge.cell_b],
                         cell_b_label=edge.cell_b,
                         t0_sha_a=ra.t0_post_restore_eleven_field_sha256,
                         t0_sha_b=rb.t0_post_restore_eleven_field_sha256,
@@ -332,6 +435,8 @@ def run_host_matrix(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run Stage 4 host benchmark matrix in strict execution order.")
     ap.add_argument("--contract", type=pathlib.Path, required=True)
+    ap.add_argument("--harness-root", type=pathlib.Path, required=True)
+    ap.add_argument("--harness-manifest", type=pathlib.Path, required=True)
     ap.add_argument("--host", type=str, choices=("diphtheria", "demure", "lavender"), required=True)
     ap.add_argument("--scratch-root", type=pathlib.Path, required=True)
     ap.add_argument("--assets-root", type=pathlib.Path, required=True)
@@ -340,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
     host_lit: HostId = args.host
     return run_host_matrix(
         contract_path=args.contract,
+        harness_root=args.harness_root,
+        harness_manifest_path=args.harness_manifest,
         host=host_lit,
         scratch_root=args.scratch_root,
         assets_root=args.assets_root,
