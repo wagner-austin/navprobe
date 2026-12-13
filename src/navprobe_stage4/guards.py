@@ -25,8 +25,7 @@ from navprobe_stage4.schema import (
     VramGuardVerdict,
 )
 
-VRAM_SUM_TOLERANCE_MIN_MIB: float = 256.0
-VRAM_SUM_TOLERANCE_REL: float = 0.05
+VRAM_ACCOUNTING_TOLERANCE_MIB: float = 16.0
 
 
 def _parse_opt_int(raw: str) -> tuple[int | None, bool]:
@@ -56,14 +55,14 @@ def _parse_opt_float(raw: str) -> tuple[float | None, bool]:
 
 
 def parse_nvidia_smi_csv(csv_line: str, expected_gpu_uuid: str, captured_utc_iso: str) -> GpuTelemetrySnapshot:
-    """Parse and range-validate one nvidia-smi CSV telemetry row."""
+    """Parse and strictly range-validate one 10-column nvidia-smi CSV row (including driver-reserved memory.reserved)."""
     parts = [p.strip() for p in csv_line.strip().split(",")]
-    if len(parts) != 9:
+    if len(parts) != 10:
         return GpuTelemetrySnapshot(
             captured_utc_iso=captured_utc_iso, gpu_uuid="", sm_clock_mhz=None, mem_clock_mhz=None,
             temp_c=None, power_w=None, gpu_util_pct=None, mem_used_mib=None, mem_free_mib=None,
-            mem_total_mib=None, telemetry_ok=False, unavailable_fields=("all",),
-            error=f"expected_9_csv_fields_got_{len(parts)}",
+            mem_reserved_mib=None, mem_total_mib=None, telemetry_ok=False, unavailable_fields=("all",),
+            error=f"expected_10_csv_fields_got_{len(parts)}",
         )
     gpu_uuid = parts[0]
     sm_clk, sm_bad = _parse_opt_int(parts[1])
@@ -73,45 +72,46 @@ def parse_nvidia_smi_csv(csv_line: str, expected_gpu_uuid: str, captured_utc_iso
     util_pct, u_bad = _parse_opt_int(parts[5])
     mem_used, mu_bad = _parse_opt_float(parts[6])
     mem_free, mf_bad = _parse_opt_float(parts[7])
-    mem_total, mt_bad = _parse_opt_float(parts[8])
+    mem_reserved, mr_bad = _parse_opt_float(parts[8])
+    mem_total, mt_bad = _parse_opt_float(parts[9])
 
     unavailable = tuple(
         name for name, val in (
             ("sm_clock_mhz", sm_clk), ("mem_clock_mhz", mem_clk), ("temp_c", temp_c),
             ("power_w", power_w), ("gpu_util_pct", util_pct), ("mem_used_mib", mem_used),
-            ("mem_free_mib", mem_free), ("mem_total_mib", mem_total),
+            ("mem_free_mib", mem_free), ("mem_reserved_mib", mem_reserved), ("mem_total_mib", mem_total),
         ) if val is None
     )
     errs: list[str] = []
     if not gpu_uuid or gpu_uuid != expected_gpu_uuid:
         errs.append(f"gpu_uuid_mismatch:{gpu_uuid}!={expected_gpu_uuid}")
-    if any((sm_bad, mc_bad, t_bad, p_bad, u_bad, mu_bad, mf_bad, mt_bad)):
+    if any((sm_bad, mc_bad, t_bad, p_bad, u_bad, mu_bad, mf_bad, mr_bad, mt_bad)):
         errs.append("malformed_telemetry_field")
-    if mem_used is None or mem_free is None or mem_total is None:
+    if mem_used is None or mem_free is None or mem_reserved is None or mem_total is None:
         errs.append("missing_required_vram_fields")
     else:
-        if mem_total <= 0.0 or mem_used < 0.0 or mem_free < 0.0:
+        if mem_total <= 0.0 or mem_used < 0.0 or mem_free < 0.0 or mem_reserved < 0.0:
             errs.append("negative_or_nonpositive_vram")
-        elif mem_used > mem_total or mem_free > mem_total:
+        elif mem_used > mem_total or mem_free > mem_total or mem_reserved > mem_total:
             errs.append("vram_exceeds_total")
         else:
-            tol = max(VRAM_SUM_TOLERANCE_MIN_MIB, VRAM_SUM_TOLERANCE_REL * mem_total)
-            if abs((mem_used + mem_free) - mem_total) > tol:
-                errs.append(f"vram_sum_inconsistent:{mem_used + mem_free:.1f}_vs_{mem_total:.1f}")
+            accounted = mem_used + mem_free + mem_reserved
+            if abs(accounted - mem_total) > VRAM_ACCOUNTING_TOLERANCE_MIB:
+                errs.append(f"vram_sum_inconsistent:{accounted:.1f}_vs_{mem_total:.1f}")
     return GpuTelemetrySnapshot(
         captured_utc_iso=captured_utc_iso, gpu_uuid=gpu_uuid, sm_clock_mhz=sm_clk, mem_clock_mhz=mem_clk,
         temp_c=temp_c, power_w=power_w, gpu_util_pct=util_pct, mem_used_mib=mem_used,
-        mem_free_mib=mem_free, mem_total_mib=mem_total, telemetry_ok=(len(errs) == 0),
-        unavailable_fields=unavailable, error=";".join(errs),
+        mem_free_mib=mem_free, mem_reserved_mib=mem_reserved, mem_total_mib=mem_total,
+        telemetry_ok=(len(errs) == 0), unavailable_fields=unavailable, error=";".join(errs),
     )
 
 
 def capture_gpu_telemetry(expected_gpu_uuid: str, *, timeout_s: float = 5.0) -> GpuTelemetrySnapshot:
-    """Query nvidia-smi for point-in-time GPU telemetry on expected_gpu_uuid with bounded timeout."""
+    """Query nvidia-smi for point-in-time GPU telemetry (including driver-reserved memory.reserved) with bounded timeout."""
     now_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
     cmd = [
         "nvidia-smi", f"--id={expected_gpu_uuid}",
-        "--query-gpu=uuid,clocks.current.sm,clocks.current.memory,temperature.gpu,power.draw,utilization.gpu,memory.used,memory.free,memory.total",
+        "--query-gpu=uuid,clocks.current.sm,clocks.current.memory,temperature.gpu,power.draw,utilization.gpu,memory.used,memory.free,memory.reserved,memory.total",
         "--format=csv,noheader,nounits",
     ]
     bounded_t = max(0.2, float(timeout_s))
@@ -121,14 +121,14 @@ def capture_gpu_telemetry(expected_gpu_uuid: str, *, timeout_s: float = 5.0) -> 
         return GpuTelemetrySnapshot(
             captured_utc_iso=now_iso, gpu_uuid="", sm_clock_mhz=None, mem_clock_mhz=None,
             temp_c=None, power_w=None, gpu_util_pct=None, mem_used_mib=None, mem_free_mib=None,
-            mem_total_mib=None, telemetry_ok=False, unavailable_fields=("all",),
+            mem_reserved_mib=None, mem_total_mib=None, telemetry_ok=False, unavailable_fields=("all",),
             error=f"nvidia_smi_exception:{type(exc).__name__}:{exc}",
         )
     if proc.returncode != 0 or not proc.stdout.strip():
         return GpuTelemetrySnapshot(
             captured_utc_iso=now_iso, gpu_uuid="", sm_clock_mhz=None, mem_clock_mhz=None,
             temp_c=None, power_w=None, gpu_util_pct=None, mem_used_mib=None, mem_free_mib=None,
-            mem_total_mib=None, telemetry_ok=False, unavailable_fields=("all",),
+            mem_reserved_mib=None, mem_total_mib=None, telemetry_ok=False, unavailable_fields=("all",),
             error=f"nvidia_smi_rc_{proc.returncode}:{proc.stderr.strip()}",
         )
     return parse_nvidia_smi_csv(proc.stdout.strip().splitlines()[0], expected_gpu_uuid, now_iso)

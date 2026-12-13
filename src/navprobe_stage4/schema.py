@@ -182,6 +182,7 @@ class GpuTelemetrySnapshot(StrictStage4Model):
     gpu_util_pct: int | None
     mem_used_mib: float | None
     mem_free_mib: float | None
+    mem_reserved_mib: float | None = None
     mem_total_mib: float | None
     telemetry_ok: bool
     unavailable_fields: tuple[str, ...] = ()
