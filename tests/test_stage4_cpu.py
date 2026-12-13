@@ -407,8 +407,8 @@ def test_14_contract_v2_json_validates_strictly_if_present() -> None:
     if not cpath.is_file():
         pytest.skip("stage4_contract_v2.json not staged on this host")
     raw = json.loads(cpath.read_text(encoding="utf-8"))
-    cells = [Stage4CellSpec.model_validate(c) for c in raw["planned_cells"]]
-    edges = [Stage4EdgeSpec.model_validate(e) for e in raw["planned_edges"]]
+    cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
+    edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
     assert len(cells) == 112
     assert len(edges) == 119
     validate_schedule_and_edges(cells, edges)
