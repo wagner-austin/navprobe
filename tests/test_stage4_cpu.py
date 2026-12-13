@@ -399,19 +399,25 @@ def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
     assert "mujoco_warp" not in sys.modules
 
 
-def test_14_contract_v2_json_validates_strictly_if_present() -> None:
-    """Validate the generated Stage 4 Contract v2 JSON against all strict Pydantic cell/edge/DAG invariants."""
+def test_14_contract_v4_json_validates_strictly_if_present() -> None:
+    """Validate the generated Stage 4 Contract v4 JSON against all strict Pydantic cell/edge/DAG/stack-pin invariants."""
     import json
 
-    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v3.json")
+    from navprobe_stage4.preflight import extract_expected_stack_pins
+
+    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v4.json")
     if not cpath.is_file():
-        pytest.skip("stage4_contract_v3.json not staged on this host")
+        pytest.skip("stage4_contract_v4.json not staged on this host")
     raw = json.loads(cpath.read_text(encoding="utf-8"))
     cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
     assert len(cells) == 112
     assert len(edges) == 119
     validate_schedule_and_edges(cells, edges)
+    for sid in ("S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201", "S4_MJW401", "OBS_DEMURE_S0", "OBS_LAVENDER_S0"):
+        pins = extract_expected_stack_pins(raw, sid)
+        assert pins.stack_id == sid
+        assert len(pins.expected_distributions) >= 21
     strata: dict[str, int] = {}
     for e in edges:
         strata[e.stratum] = strata.get(e.stratum, 0) + 1
@@ -489,12 +495,13 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
     out1 = tmp_path / "out_deadline"
     rc1, t_rec, v_rec = run_cell_with_guards(
         cell=cell, limits=limits, venv_python=pathlib.Path(sys.executable),
-        contract_path=tmp_path / "c.json", contract_sha256=sha,
+        contract_path=tmp_path / "c.json", expected_contract_sha256=sha,
         harness_root=tmp_path, harness_manifest_path=tmp_path / "m.txt",
+        expected_harness_manifest_sha256="c" * 64,
         scratch_root=tmp_path / "scratch1", assets_root=tmp_path, out_dir=out1,
         host_deadline_monotonic=time.monotonic() + 0.4,
         poll_interval_s=0.05,
-        telemetry_fn=lambda _u: ok_tel,
+        telemetry_fn=lambda _u, _t: ok_tel,
         cmd_override=[sys.executable, "-c", "import time; time.sleep(30)"],
     )
     assert rc1 != 0 and t_rec is not None and v_rec is None
@@ -507,15 +514,17 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
     out2 = tmp_path / "out_vram"
     rc2, t_rec2, v_rec2 = run_cell_with_guards(
         cell=cell, limits=limits, venv_python=pathlib.Path(sys.executable),
-        contract_path=tmp_path / "c.json", contract_sha256=sha,
+        contract_path=tmp_path / "c.json", expected_contract_sha256=sha,
         harness_root=tmp_path, harness_manifest_path=tmp_path / "m.txt",
+        expected_harness_manifest_sha256="c" * 64,
         scratch_root=tmp_path / "scratch2", assets_root=tmp_path, out_dir=out2,
         host_deadline_monotonic=time.monotonic() + 30.0,
         poll_interval_s=0.05,
-        telemetry_fn=lambda _u: breach_tel,
+        telemetry_fn=lambda _u, _t: breach_tel,
         cmd_override=[sys.executable, "-c", "import time; time.sleep(30)"],
     )
     assert rc2 != 0 and t_rec2 is None and v_rec2 is not None
+    assert v_rec2.stop_reason == "vram_cap_exceeded"
     assert v_rec2.observed_mem_used_mib == 15000.0
     assert v_rec2.max_total_device_used_mib == 14336.0
     assert (out2 / f"{cell.cell_id}_vram_stop_receipt.json").is_file()
@@ -626,7 +635,7 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
     import json
 
     from navprobe_stage4.eval_matrix import main as eval_main
-    from navprobe_stage4.preflight import verify_live_cell_record_and_artifacts
+    from navprobe_stage4.preflight import extract_expected_stack_pins, verify_live_cell_record_and_artifacts
     from navprobe_stage4.schema import (
         PINNED_SCENE_CLOSURE_SHA256,
         ExecutionPhaseId,
@@ -639,7 +648,7 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
         Stage4PreflightReceipt,
         VramGuardVerdict,
     )
-    from navprobe_stage4.witness import compute_final_seven_field_sha256
+    from navprobe_stage4.witness import LoadedFrozenInputs, compute_final_seven_field_sha256
 
     dims = SCENE_DIMS["unitree_g1_with_hands"]
     steps, nworld = 100, 9
@@ -652,6 +661,10 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
     lids = np.arange(nworld, dtype=np.dtype("<i4"))
     np.savez(str(bundle_p), qpos0=qpos0, qvel0=qvel0, ctrl_seq=ctrl_seq, logical_env_ids=lids)
     bundle_sha = hashlib.sha256(bundle_p.read_bytes()).hexdigest()
+    expected_inputs = LoadedFrozenInputs(
+        qpos0=qpos0, qvel0=qvel0, ctrl_seq=ctrl_seq,
+        logical_env_ids=tuple(range(nworld)), bundle_sha256=bundle_sha,
+    )
 
     def _make_cell(order: int, phase: ExecutionPhaseId, cid: str, sid: StackId, rep: RepeatId) -> Stage4CellSpec:
         return Stage4CellSpec(
@@ -672,15 +685,31 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
         stratum="within_stack_repeatability", cell_a=c0.cell_id, cell_b=c1.cell_id,
         expect_exact_match=True, triggers_stop_on_diff=True,
     )
+
+    def _stack_def(sid: str, wver: str) -> dict[str, object]:
+        return {
+            "stack_id": sid, "host": "diphtheria", "gpu_uuid": "GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4",
+            "gpu_arch": "sm_86", "driver_version": "615.78.08", "python_version": "3.12.15",
+            "warp_version": wver, "mujoco_warp_version": "4.1.0",
+            "venv_installed_tree_sha256": "e" * 64, "overlay_so_staged_rel": None, "overlay_so_sha256": None,
+            "warp_pins": {
+                "warp_so_sha256": "f" * 64, "warp_clang_so_sha256": "1" * 64, "static_wp_cuda_toolkit_version": 12090,
+            },
+        }
+
+    common_19 = [{"package": "mujoco", "version": "4.1.0"}, {"package": "numpy", "version": "2.5.5"}] + [
+        {"package": f"dep-{i:02d}", "version": "1.0.0"} for i in range(17)
+    ]
+    contract_raw: dict[str, object] = {
+        "common_transitive_wheels_19": common_19,
+        "stacks": [_stack_def("S0_BASE", "1.20.0+cu12"), _stack_def("S2_WARP119", "1.19.0+cu12")],
+        "planned_cells": [c.model_dump() for c in (c0, c1, c2, c3)],
+        "planned_edges": [edge_rep.model_dump()],
+    }
     contract_p = tmp_path / "contract.json"
-    contract_p.write_text(
-        json.dumps({
-            "planned_cells": [c.model_dump() for c in (c0, c1, c2, c3)],
-            "planned_edges": [edge_rep.model_dump()],
-        }),
-        encoding="utf-8",
-    )
+    contract_p.write_text(json.dumps(contract_raw), encoding="utf-8")
     c_sha = hashlib.sha256(contract_p.read_bytes()).hexdigest()
+    m_sha = "d" * 64
 
     run_dir = tmp_path / "runs" / "diphtheria"
     run_dir.mkdir(parents=True)
@@ -722,9 +751,10 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             post_time=st_11["time"], post_qfrc_applied=st_11["qfrc_applied"],
             post_xfrc_applied=st_11["xfrc_applied"], post_sensordata=st_11["sensordata"],
         )
+        wver = "1.20.0+cu12" if cell.stack_id == "S0_BASE" else "1.19.0+cu12"
         pre_rec = Stage4PreflightReceipt(
             cell_id=cell.cell_id, stack_id=cell.stack_id, host=cell.host, contract_sha256=c_sha,
-            harness_source_manifest_sha256="d" * 64, navprobe_stage4_module_file="/src/navprobe_stage4/__init__.py",
+            harness_source_manifest_sha256=m_sha, navprobe_stage4_module_file="/src/navprobe_stage4/__init__.py",
             python_version="3.12.15", python_executable="/venv/bin/python", installed_tree_sha256="e" * 64,
             installed_distribution_count=21, warp_so_sha256="f" * 64, warp_clang_so_sha256="1" * 64,
             overlay_so_sha256=None, verified_utc_iso="2026-12-13T00:00:00Z",
@@ -748,7 +778,7 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             process_uuid="u", pid=123, start_utc_iso="2026-12-13T00:00:00Z", end_utc_iso="2026-12-13T00:00:01Z",
             elapsed_wall_s=1.0, compile_and_capture_wall_s=0.5, rollout_wall_s=0.5,
             input_bundle_sha256=bundle_sha, scene_closure_sha256=PINNED_SCENE_CLOSURE_SHA256,
-            contract_sha256=c_sha, harness_source_manifest_sha256="d" * 64,
+            contract_sha256=c_sha, harness_source_manifest_sha256=m_sha,
             preflight_receipt_rel=pre_p.name, preflight_receipt_sha256=hashlib.sha256(pre_p.read_bytes()).hexdigest(),
             xdg_cache_home="/x", cuda_cache_path="/c", xdg_cache_init_entries=0, cuda_cache_init_entries=0,
             trace_npz_rel=tr_p.name, trace_npz_sha256=hashlib.sha256(tr_p.read_bytes()).hexdigest(),
@@ -759,7 +789,7 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             runtime_provenance=RuntimeProvenanceRecord(
                 python_executable="/venv/bin/python", python_version="3.12.15", hostname="diphtheria",
                 gpu_uuid="GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4", gpu_name="RTX A2000", gpu_arch="sm_86",
-                driver_version="615.78.08", warp_version="1.20.0+cu12", warp_cuda_toolkit_version=12090,
+                driver_version="615.78.08", warp_version=wver, warp_cuda_toolkit_version=12090,
                 warp_nvrtc_version="12.9", warp_config_mode="release", warp_config_enable_backward=False,
                 warp_config_verify_cuda=False, mujoco_version="4.1.0", mujoco_warp_version="4.1.0",
                 numpy_version="2.5.5", loaded_cuda_nvrtc_maps=("/venv/warp/bin/warp.so", "/usr/lib/libcuda.so.1"),
@@ -780,19 +810,31 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
     for c in (c0, c1, c2, c3):
         _write_cell_artifacts(c)
     out_verdicts = tmp_path / "verdicts.json"
-    assert eval_main(["--contract", str(contract_p), "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(out_verdicts)]) == 0
+    eval_argv = [
+        "--contract", str(contract_p), "--expected-contract-sha256", c_sha,
+        "--expected-harness-manifest-sha256", m_sha,
+        "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(out_verdicts),
+    ]
+    assert eval_main(eval_argv) == 0
 
     # 1) Required within-stack repeatability diff -> CLI MUST return nonzero (2)!
     _write_cell_artifacts(c1, qpos_bump=1.0)
-    assert eval_main(["--contract", str(contract_p), "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(out_verdicts)]) == 2
+    assert eval_main(eval_argv) == 2
 
-    # 2) Failed physical witness on deterministic cell -> verify_live_cell_record_and_artifacts rejects!
+    pins_s0 = extract_expected_stack_pins(contract_raw, "S0_BASE")
+    # 2) Failed physical witness on cell -> verify_live_cell_record_and_artifacts rejects!
     bad_rec = _write_cell_artifacts(c1, qpos_bump=0.0, phys_passed=False)
-    with pytest.raises(ValueError, match="failed gate checks"):
-        verify_live_cell_record_and_artifacts(cell=c1, record=bad_rec, cell_dir=run_dir, expected_ctrl_seq=ctrl_seq)
+    with pytest.raises(ValueError, match="failed execution health gate"):
+        verify_live_cell_record_and_artifacts(
+            cell=c1, pins=pins_s0, expected_contract_sha256=c_sha, expected_harness_manifest_sha256=m_sha,
+            record=bad_rec, cell_dir=run_dir, expected_inputs=expected_inputs,
+        )
 
     # 3) Corrupted live trace digest on disk -> verify_live_cell_record_and_artifacts rejects!
     good_rec = _write_cell_artifacts(c1, qpos_bump=0.0, phys_passed=True)
     (run_dir / good_rec.trace_npz_rel).write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="Trace NPZ SHA-256 mismatch"):
-        verify_live_cell_record_and_artifacts(cell=c1, record=good_rec, cell_dir=run_dir, expected_ctrl_seq=ctrl_seq)
+        verify_live_cell_record_and_artifacts(
+            cell=c1, pins=pins_s0, expected_contract_sha256=c_sha, expected_harness_manifest_sha256=m_sha,
+            record=good_rec, cell_dir=run_dir, expected_inputs=expected_inputs,
+        )
