@@ -33,7 +33,7 @@ ignore_missing_imports = true
 follow_imports = "skip"
 
 [[tool.mypy.overrides]]
-module = ["pytest"]
+module = ["pytest", "scipy.stats"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
