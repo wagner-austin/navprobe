@@ -401,6 +401,7 @@ def test_strict_schema_reset_init_vram_metrics_and_r0_online_gate_counterexample
     contract = Stage5Contract(
         created_utc="2026-12-13T00:00:00Z", supersedes_contract_v1_sha256="0" * 64,
         supersedes_contract_v2_sha256="9" * 64, supersedes_contract_v3_sha256="8" * 64,
+        supersedes_contract_v4_sha256="7" * 64, v4_halt_archive_sha256="6" * 64,
         harness_git_commit="t", harness_source_manifest_sha256="a" * 64,
         wheelhouse_sha256sums_sha256="b" * 64, venv_manifest_rel="v", venv_manifest_sha256="c" * 64,
         venv_files_tsv_rel="t", venv_files_tsv_sha256="d" * 64, venv_installed_tree_sha256="e" * 64,
@@ -423,7 +424,9 @@ def test_strict_schema_reset_init_vram_metrics_and_r0_online_gate_counterexample
         rollouts_npz_rel=tres.rollouts_npz_rel, rollouts_npz_sha256=tres.rollouts_npz_sha256,
         metrics_npz_rel=tres.metrics_npz_rel, metrics_npz_sha256=tres.metrics_npz_sha256,
         checkpoint_rels=tres.checkpoint_rels, checkpoint_sha256s=tres.checkpoint_sha256s,
-        mj_overflow_union=0, warp_error_union=0, all_finite=True, physical_witness=tres.physical_witness,
+        mj_overflow_union=0, mj_fatal_or_unknown_overflow_union=0,
+        mj_overflow_summary=tres.physical_witness.mj_overflow_summary,
+        warp_error_union=0, all_finite=True, physical_witness=tres.physical_witness,
         total_resets=tres.total_resets, final_episode_indices=tres.final_episode_indices,
         timing=tres.timing, update_summaries=tres.update_summaries,
         runtime_provenance=b.runtime_provenance(ppo_cfg), telemetry_pre=tel_ok, telemetry_post=tel_over,
