@@ -1,4 +1,4 @@
-"""Raw bit-exact IEEE-754 array-set comparator and Agarwal et al. (2021) rliable seed-level estimators."""
+"""Raw bit-exact IEEE-754 array-set comparator (rejecting same-NaN) and exact rliable/scipy floor-trimmed IQM."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def compare_array_sets(
     *,
     key_order: Sequence[str] | None = None,
 ) -> ArraySetComparison:
-    """Compare two mappings of contiguous raw arrays bit-for-bit across float32/int/uint/bool dtypes."""
+    """Compare two mappings of contiguous raw arrays bit-for-bit; same-NaN/Inf tensors NEVER pass exact_match."""
     keys_a = set(arrays_a.keys())
     keys_b = set(arrays_b.keys())
     if keys_a != keys_b:
@@ -47,6 +47,8 @@ def compare_array_sets(
     total_words = 0
     unequal_words = 0
     signed_zero_diffs = 0
+    nonfin_a_total = 0
+    nonfin_b_total = 0
     max_abs_f64 = 0.0
     sum_sq_diff_f64 = 0.0
     max_ulp = 0
@@ -75,11 +77,14 @@ def compare_array_sets(
 
             a_f64 = a.astype(np.float64)
             b_f64 = b.astype(np.float64)
-            both_fin = np.isfinite(a_f64) & np.isfinite(b_f64)
+            fin_a = np.isfinite(a_f64)
+            fin_b = np.isfinite(b_f64)
+            nonfin_a_total += int(np.count_nonzero(~fin_a))
+            nonfin_b_total += int(np.count_nonzero(~fin_b))
+            both_fin = fin_a & fin_b
             if bool(np.any(both_fin)):
                 d_f64 = a_f64[both_fin] - b_f64[both_fin]
-                abs_d = np.abs(d_f64)
-                m_abs = float(np.max(abs_d))
+                m_abs = float(np.max(np.abs(d_f64)))
                 if m_abs > max_abs_f64:
                     max_abs_f64 = m_abs
                 sum_sq_diff_f64 += float(np.sum(d_f64 * d_f64))
@@ -98,6 +103,36 @@ def compare_array_sets(
                     dtype=str(a.dtype),
                     u32_hex_a=f"0x{int(ua.reshape(-1)[flat_idx]):08x}",
                     u32_hex_b=f"0x{int(ub.reshape(-1)[flat_idx]):08x}",
+                    val_a=float(a.reshape(-1)[flat_idx]),
+                    val_b=float(b.reshape(-1)[flat_idx]),
+                )
+        elif a.dtype == np.dtype("<f8"):
+            ua64 = a.view(np.uint64)
+            ub64 = b.view(np.uint64)
+            diff_mask = ua64 != ub64
+            n_neq = int(np.count_nonzero(diff_mask))
+            unequal_words += n_neq
+            fin_a = np.isfinite(a)
+            fin_b = np.isfinite(b)
+            nonfin_a_total += int(np.count_nonzero(~fin_a))
+            nonfin_b_total += int(np.count_nonzero(~fin_b))
+            both_fin = fin_a & fin_b
+            if bool(np.any(both_fin)):
+                d_f64 = a[both_fin] - b[both_fin]
+                m_abs = float(np.max(np.abs(d_f64)))
+                if m_abs > max_abs_f64:
+                    max_abs_f64 = m_abs
+                sum_sq_diff_f64 += float(np.sum(d_f64 * d_f64))
+            if n_neq > 0 and first_div is None:
+                flat_idx = int(np.flatnonzero(diff_mask.reshape(-1))[0])
+                coord = tuple(int(c) for c in np.unravel_index(flat_idx, a.shape))
+                first_div = FirstArrayDivergence(
+                    array_key=key,
+                    flat_index=flat_idx,
+                    coord=coord,
+                    dtype=str(a.dtype),
+                    u32_hex_a=f"0x{int(ua64.reshape(-1)[flat_idx]):016x}",
+                    u32_hex_b=f"0x{int(ub64.reshape(-1)[flat_idx]):016x}",
                     val_a=float(a.reshape(-1)[flat_idx]),
                     val_b=float(b.reshape(-1)[flat_idx]),
                 )
@@ -126,11 +161,13 @@ def compare_array_sets(
                     )
 
     return ArraySetComparison(
-        exact_match=(unequal_words == 0),
+        exact_match=(unequal_words == 0 and nonfin_a_total == 0 and nonfin_b_total == 0),
         compared_arrays=len(ordered_keys),
         compared_words=total_words,
         unequal_words=unequal_words,
         signed_zero_diff_count=signed_zero_diffs,
+        nonfinite_count_a=nonfin_a_total,
+        nonfinite_count_b=nonfin_b_total,
         max_abs_diff_f64=max_abs_f64,
         l2_diff_f64=math.sqrt(sum_sq_diff_f64),
         max_ulp_distance=max_ulp,
@@ -145,27 +182,22 @@ def load_npz_arrays(path: str) -> dict[str, NDArray[np.generic]]:
 
 
 def compute_iqm(values: Sequence[float]) -> float:
-    """Compute exact 25%-trimmed interquartile mean (Agarwal et al., 2021 / scipy trim_mean(0.25))."""
+    """Compute exact rliable / scipy.stats.trim_mean(proportiontocut=0.25) floor-trimmed IQM.
+
+    Removes floor(0.25 * n) observations from each tail and takes the arithmetic mean of the middle
+    n - 2 * floor(0.25 * n) order statistics (matches google-research/rliable aggregate_iqm).
+    """
     if not values:
         raise ValueError("Cannot compute IQM of empty sequence")
     arr = np.sort(np.asarray(values, dtype=np.float64))
     n = int(arr.shape[0])
-    # Exact fractional 25% trimming matching rliable / weighted middle 50%:
-    # For each order statistic i in 0..n-1 spanning [i/n, (i+1)/n], weight is overlap with [0.25, 0.75].
-    total_w = 0.0
-    total_v = 0.0
-    for i in range(n):
-        lo = i / n
-        hi = (i + 1) / n
-        ov = max(0.0, min(hi, 0.75) - max(lo, 0.25))
-        if ov > 0.0:
-            total_w += ov
-            total_v += ov * float(arr[i])
-    return total_v / total_w
+    k = int(math.floor(0.25 * n))
+    trimmed = arr[k : n - k] if k > 0 else arr
+    return float(np.mean(trimmed))
 
 
 def compute_sample_sd(values: Sequence[float]) -> float:
-    """Compute unbiased sample standard deviation (ddof=1 if len >= 2 else 0.0)."""
+    """Compute sample standard deviation (ddof=1; square root of unbiased sample variance, not itself unbiased)."""
     if not values:
         raise ValueError("Cannot compute sample SD of empty sequence")
     if len(values) < 2:
@@ -191,7 +223,7 @@ def bootstrap_stat_95ci(
     num_resamples: int,
     bootstrap_seed: int,
 ) -> BootstrapInterval:
-    """Deterministic percentile bootstrap 95% CI over independent seed scores (r0 only)."""
+    """Deterministic percentile bootstrap 95% CI over independent seed scores (r0 only; K=5 small-pilot uncertainty)."""
     if not values:
         raise ValueError("Cannot bootstrap empty values")
     if num_resamples <= 0:
@@ -199,16 +231,15 @@ def bootstrap_stat_95ci(
     arr = np.asarray(values, dtype=np.float64)
     n = int(arr.shape[0])
 
-    def _eval_one(sample: NDArray[np.float64]) -> float:
-        if stat_name == "mean":
-            return float(np.mean(sample))
-        if stat_name == "median":
-            return float(np.median(sample))
-        if stat_name == "iqm":
-            return compute_iqm([float(x) for x in sample.tolist()])
+    if stat_name == "mean":
+        point = float(np.mean(arr))
+    elif stat_name == "median":
+        point = float(np.median(arr))
+    elif stat_name == "iqm":
+        point = compute_iqm([float(x) for x in arr.tolist()])
+    else:
         raise ValueError(f"Unsupported bootstrap stat_name: {stat_name!r}")
 
-    point = _eval_one(arr)
     rng = np.random.Generator(np.random.PCG64(bootstrap_seed))
     idx = rng.integers(0, n, size=(num_resamples, n))
     samples = arr[idx]
@@ -219,11 +250,9 @@ def bootstrap_stat_95ci(
         boot = np.median(samples, axis=1)
     elif stat_name == "iqm":
         sorted_s = np.sort(samples, axis=1)
-        weights = np.zeros(n, dtype=np.float64)
-        for i in range(n):
-            weights[i] = max(0.0, min((i + 1) / n, 0.75) - max(i / n, 0.25))
-        weights /= np.sum(weights)
-        boot = sorted_s @ weights
+        k = int(math.floor(0.25 * n))
+        trimmed = sorted_s[:, k : n - k] if k > 0 else sorted_s
+        boot = np.mean(trimmed, axis=1)
     else:
         raise ValueError(f"Unsupported bootstrap stat_name: {stat_name!r}")
 

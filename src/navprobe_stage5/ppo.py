@@ -1,4 +1,4 @@
-"""Deterministic single-threaded CPU PyTorch PPO-Clip + GAE learner (ZERO GPU)."""
+"""Deterministic single-threaded CPU PyTorch PPO-Clip + GAE learner (separate terminated/truncated bootstrap)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,10 @@ import torch
 import torch.nn as nn
 
 from navprobe_stage5.schema import PpoConfig
+
+CheckpointArray = (
+    NDArray[np.float32] | NDArray[np.float64] | NDArray[np.int32] | NDArray[np.int64] | NDArray[np.uint8]
+)
 
 
 def configure_deterministic_cpu_torch(cfg: PpoConfig) -> None:
@@ -80,7 +84,7 @@ class ActorCriticMlp(nn.Module):
         std = torch.exp(self.log_std).expand_as(mean)
         eps = torch.randn(mean.shape, generator=gen, dtype=torch.float32)
         raw_action = mean + std * eps
-        log_prob = _gaussian_log_prob(raw_action, mean, self.log_std)
+        log_prob = gaussian_log_prob(raw_action, mean, self.log_std)
         value = self.critic_value(obs)
         return raw_action, log_prob, value
 
@@ -88,14 +92,14 @@ class ActorCriticMlp(nn.Module):
         self, obs: torch.Tensor, raw_action: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         mean = self.actor_mean(obs)
-        log_prob = _gaussian_log_prob(raw_action, mean, self.log_std)
+        log_prob = gaussian_log_prob(raw_action, mean, self.log_std)
         half_log_2pi = 0.5 * (1.0 + math.log(2.0 * math.pi))
         entropy = (half_log_2pi + self.log_std).sum()
         value = self.critic_value(obs)
         return log_prob, entropy, value
 
 
-def _gaussian_log_prob(
+def gaussian_log_prob(
     raw_action: torch.Tensor,
     mean: torch.Tensor,
     log_std: torch.Tensor,
@@ -113,9 +117,11 @@ class RolloutBatch:
     raw_actions: NDArray[np.float32]  # (T, N, act_dim)
     log_probs: NDArray[np.float32]  # (T, N)
     rewards: NDArray[np.float32]  # (T, N)
-    dones: NDArray[np.float32]  # (T, N) 1.0 when terminated or truncated
+    terminated: NDArray[np.bool_]  # (T, N) true environment termination (no bootstrap)
+    truncated: NDArray[np.bool_]  # (T, N) external time-limit truncation (bootstrap from final obs)
     values: NDArray[np.float32]  # (T, N)
-    next_value: NDArray[np.float32]  # (N,)
+    trunc_bootstrap_values: NDArray[np.float32]  # (T, N) critic value of pre-reset final_obs
+    next_value: NDArray[np.float32]  # (N,) critic value of post-rollout obs at t = T
 
 
 @dataclass(frozen=True)
@@ -129,26 +135,54 @@ class PpoUpdateStats:
     last_grads: dict[str, NDArray[np.float32]]
 
 
+@dataclass(frozen=True)
+class ResumableCheckpointEnvState:
+    episode_indices: NDArray[np.int64]
+    episode_lengths: NDArray[np.int32]
+    episode_returns: NDArray[np.float64]
+    total_resets: int
+    sim_qpos: NDArray[np.float32]
+    sim_qvel: NDArray[np.float32]
+    sim_qacc_warmstart: NDArray[np.float32]
+    sim_time: NDArray[np.float32]
+
+
 def compute_gae(
+    *,
     rewards: NDArray[np.float32],
     values: NDArray[np.float32],
-    dones: NDArray[np.float32],
+    terminated: NDArray[np.bool_],
+    truncated: NDArray[np.bool_],
+    trunc_bootstrap_values: NDArray[np.float32],
     next_value: NDArray[np.float32],
     gamma: float,
     gae_lambda: float,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """Compute float32 Generalized Advantage Estimation and returns."""
+    """Compute float32 GAE with separate terminated (0 bootstrap) vs truncated (final-obs bootstrap) masks."""
+    if bool(np.any(terminated & truncated)):
+        raise ValueError("terminated and truncated masks must be mutually exclusive")
     t_steps, nworld = rewards.shape
     advantages = np.zeros((t_steps, nworld), dtype=np.float32)
     last_gae = np.zeros(nworld, dtype=np.float32)
     g = np.float32(gamma)
     lam = np.float32(gae_lambda)
+    zero = np.float32(0.0)
     one = np.float32(1.0)
+
     for t in range(t_steps - 1, -1, -1):
-        nonterm = one - dones[t]
-        next_v = next_value if t == t_steps - 1 else values[t + 1]
-        delta = rewards[t] + g * next_v * nonterm - values[t]
-        last_gae = delta + g * lam * nonterm * last_gae
+        term_t = terminated[t]
+        trunc_t = truncated[t]
+        done_t = term_t | trunc_t
+        non_done = np.where(done_t, zero, one).astype(np.float32)
+        next_v_cont = next_value if t == t_steps - 1 else values[t + 1]
+        # True terminal -> 0.0; external time-limit truncation -> pre-reset V(final_obs); else V(s_{t+1})
+        next_v_eff = np.where(
+            term_t,
+            zero,
+            np.where(trunc_t, trunc_bootstrap_values[t], next_v_cont),
+        ).astype(np.float32)
+        delta = (rewards[t] + g * next_v_eff - values[t]).astype(np.float32)
+        last_gae = (delta + g * lam * non_done * last_gae).astype(np.float32)
         advantages[t] = last_gae
     returns = (advantages + values).astype(np.float32)
     return (
@@ -168,7 +202,9 @@ def run_ppo_update(
     adv_np, ret_np = compute_gae(
         rewards=batch.rewards,
         values=batch.values,
-        dones=batch.dones,
+        terminated=batch.terminated,
+        truncated=batch.truncated,
+        trunc_bootstrap_values=batch.trunc_bootstrap_values,
         next_value=batch.next_value,
         gamma=cfg.gamma,
         gae_lambda=cfg.gae_lambda,
@@ -217,9 +253,7 @@ def run_ppo_update(
             torch.autograd.backward(loss)
             grad_norm = float(nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm))
             last_grads = {
-                name: np.ascontiguousarray(
-                    param.grad.detach().cpu().numpy(), dtype=np.float32
-                )
+                name: np.ascontiguousarray(param.grad.detach().cpu().numpy(), dtype=np.float32)
                 for name, param in model.named_parameters()
                 if param.grad is not None
             }
@@ -227,7 +261,9 @@ def run_ppo_update(
 
             with torch.no_grad():
                 approx_kl = float(((ratio - 1.0) - log_ratio).mean().detach().item())
-                clip_frac = float(((ratio - 1.0).abs() > cfg.clip_eps).float().mean().detach().item())
+                clip_frac = float(
+                    ((ratio - 1.0).abs() > cfg.clip_eps).float().mean().detach().item()
+                )
             pg_losses.append(float(pg_loss.detach().item()))
             v_losses.append(float(v_loss.detach().item()))
             entropies.append(float(entropy.detach().item()))
@@ -246,27 +282,25 @@ def run_ppo_update(
     )
 
 
-CheckpointArray = NDArray[np.float32] | NDArray[np.int64] | NDArray[np.uint8]
-
-
 def export_checkpoint_arrays(
     model: ActorCriticMlp,
     optimizer: torch.optim.Adam,
     rng_gen: torch.Generator,
-    episode_indices: NDArray[np.int64],
+    env_state: ResumableCheckpointEnvState,
     last_grads: dict[str, NDArray[np.float32]] | None = None,
 ) -> dict[str, CheckpointArray]:
-    """Export canonical contiguous raw arrays for params, Adam state, RNG, env counters, and grads."""
+    """Export canonical resumable raw arrays: params, Adam state, RNG, RL counters, native sim state, grads."""
     out: dict[str, CheckpointArray] = {}
-    named_params = list(model.named_parameters())
-    for name, param in named_params:
+    for name, param in model.named_parameters():
         out[f"param.{name}"] = np.ascontiguousarray(
             param.detach().cpu().numpy(), dtype=np.float32
         )
         state = optimizer.state.get(param)
         if state:
             step_val = state["step"]
-            step_int = int(step_val.item()) if isinstance(step_val, torch.Tensor) else int(step_val)
+            step_int = (
+                int(step_val.item()) if isinstance(step_val, torch.Tensor) else int(step_val)
+            )
             out[f"opt.{name}.step"] = np.asarray([step_int], dtype=np.int64)
             out[f"opt.{name}.exp_avg"] = np.ascontiguousarray(
                 state["exp_avg"].detach().cpu().numpy(), dtype=np.float32
@@ -277,7 +311,16 @@ def export_checkpoint_arrays(
     out["rng.torch_generator_state"] = np.ascontiguousarray(
         rng_gen.get_state().cpu().numpy(), dtype=np.uint8
     )
-    out["env.episode_indices"] = np.ascontiguousarray(episode_indices, dtype=np.int64)
+    out["env.episode_indices"] = np.ascontiguousarray(env_state.episode_indices, dtype=np.int64)
+    out["env.episode_lengths"] = np.ascontiguousarray(env_state.episode_lengths, dtype=np.int32)
+    out["env.episode_returns"] = np.ascontiguousarray(env_state.episode_returns, dtype=np.float64)
+    out["env.total_resets"] = np.asarray([env_state.total_resets], dtype=np.int64)
+    out["sim.qpos"] = np.ascontiguousarray(env_state.sim_qpos, dtype=np.float32)
+    out["sim.qvel"] = np.ascontiguousarray(env_state.sim_qvel, dtype=np.float32)
+    out["sim.qacc_warmstart"] = np.ascontiguousarray(
+        env_state.sim_qacc_warmstart, dtype=np.float32
+    )
+    out["sim.time"] = np.ascontiguousarray(env_state.sim_time, dtype=np.float32)
     if last_grads:
         for name, arr in sorted(last_grads.items()):
             out[f"grad.{name}"] = np.ascontiguousarray(arr, dtype=np.float32)
@@ -301,3 +344,47 @@ def load_policy_weights_from_npz(
                         f"Shape mismatch for {key}: got {arr.shape}, expected {tuple(param.shape)}"
                     )
                 param.copy_(torch.from_numpy(arr))
+
+
+def restore_training_checkpoint_from_npz(
+    *,
+    model: ActorCriticMlp,
+    optimizer: torch.optim.Adam,
+    rng_gen: torch.Generator,
+    npz_path: str,
+) -> ResumableCheckpointEnvState:
+    """Restore model weights, Adam state, CPU RNG state, RL counters, and native simulator integration state."""
+    load_policy_weights_from_npz(model, npz_path)
+    with np.load(npz_path, allow_pickle=False) as zf:
+        optimizer.state.clear()
+        for name, param in model.named_parameters():
+            step_k = f"opt.{name}.step"
+            if step_k in zf.files:
+                step_int = int(np.asarray(zf[step_k], dtype=np.int64).reshape(-1)[0])
+                exp_avg = torch.from_numpy(
+                    np.ascontiguousarray(zf[f"opt.{name}.exp_avg"], dtype=np.float32).copy()
+                )
+                exp_avg_sq = torch.from_numpy(
+                    np.ascontiguousarray(zf[f"opt.{name}.exp_avg_sq"], dtype=np.float32).copy()
+                )
+                optimizer.state[param] = {
+                    "step": torch.tensor(float(step_int), dtype=torch.float32),
+                    "exp_avg": exp_avg,
+                    "exp_avg_sq": exp_avg_sq,
+                }
+        rng_bytes = np.ascontiguousarray(zf["rng.torch_generator_state"], dtype=np.uint8).copy()
+        rng_gen.set_state(torch.from_numpy(rng_bytes))
+        return ResumableCheckpointEnvState(
+            episode_indices=np.ascontiguousarray(zf["env.episode_indices"], dtype=np.int64).copy(),
+            episode_lengths=np.ascontiguousarray(zf["env.episode_lengths"], dtype=np.int32).copy(),
+            episode_returns=np.ascontiguousarray(
+                zf["env.episode_returns"], dtype=np.float64
+            ).copy(),
+            total_resets=int(np.asarray(zf["env.total_resets"], dtype=np.int64).reshape(-1)[0]),
+            sim_qpos=np.ascontiguousarray(zf["sim.qpos"], dtype=np.float32).copy(),
+            sim_qvel=np.ascontiguousarray(zf["sim.qvel"], dtype=np.float32).copy(),
+            sim_qacc_warmstart=np.ascontiguousarray(
+                zf["sim.qacc_warmstart"], dtype=np.float32
+            ).copy(),
+            sim_time=np.ascontiguousarray(zf["sim.time"], dtype=np.float32).copy(),
+        )

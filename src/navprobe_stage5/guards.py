@@ -1,4 +1,4 @@
-"""Stage 5 host safety guards: 10-col telemetry, dual VRAM guard, GPU lockfile, isolated caches, and subprocess watchdog."""
+"""Stage 5 v2 host safety guards: 10-col telemetry, dual VRAM guard, GPU lockfile, isolated caches, live-draining watchdog."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import os
 import pathlib
 import signal
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -392,7 +393,7 @@ class MonitoredSubprocessResult:
     samples_checked: int
 
 
-def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+def _terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
     try:
         pgid = os.getpgid(proc.pid)
         os.killpg(pgid, signal.SIGTERM)
@@ -417,54 +418,96 @@ def run_monitored_subprocess(
     max_total_device_used_mib: float,
     telemetry_fn: Callable[[float], GpuTelemetrySnapshot],
     poll_interval_s: float = 1.0,
+    stdout_log_path: pathlib.Path | None = None,
+    stderr_log_path: pathlib.Path | None = None,
 ) -> MonitoredSubprocessResult:
-    """Run a child process in its own process group with fail-closed 1 Hz VRAM + wall watchdog."""
+    """Run child in its own process group, writing stdout/stderr directly to files (zero PIPE deadlock) with 1 Hz guard."""
+    if watchdog_s <= 0.0:
+        raise ValueError(f"watchdog_s must be positive, got {watchdog_s}")
+
+    cleanup_tmp = False
+    if stdout_log_path is None or stderr_log_path is None:
+        tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="s5_mon_"))
+        cleanup_tmp = True
+        out_p = stdout_log_path or (tmp_dir / "stdout.log")
+        err_p = stderr_log_path or (tmp_dir / "stderr.log")
+    else:
+        out_p = stdout_log_path
+        err_p = stderr_log_path
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        err_p.parent.mkdir(parents=True, exist_ok=True)
+
     t0 = time.monotonic()
-    proc = subprocess.Popen(
-        list(cmd),
-        env=dict(env),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
     killed_reason: str | None = None
     peak_used_mib = -1.0
     samples = 0
+    returncode = -9
+
     try:
-        while True:
-            rc = proc.poll()
-            if rc is not None:
-                break
-            elapsed = time.monotonic() - t0
-            if elapsed > watchdog_s:
-                killed_reason = f"watchdog_exceeded:{elapsed:.1f}s>{watchdog_s:.1f}s"
-                _terminate_process_group(proc)
-                break
-            rem = max(0.2, min(5.0, watchdog_s - elapsed))
-            snap = telemetry_fn(rem)
-            samples += 1
-            if not snap.telemetry_ok or snap.mem_used_mib is None:
-                killed_reason = f"inflight_telemetry_unhealthy:{snap.error}"
-                _terminate_process_group(proc)
-                break
-            if snap.mem_used_mib > peak_used_mib:
-                peak_used_mib = snap.mem_used_mib
-            if snap.mem_used_mib > max_total_device_used_mib:
-                killed_reason = (
-                    f"inflight_vram_exceeded:{snap.mem_used_mib:.1f}>{max_total_device_used_mib:.1f}"
-                )
-                _terminate_process_group(proc)
-                break
-            time.sleep(min(poll_interval_s, max(0.05, watchdog_s - (time.monotonic() - t0))))
+        with out_p.open("wb") as fout, err_p.open("wb") as ferr:
+            proc = subprocess.Popen(
+                list(cmd),
+                env=dict(env),
+                stdout=fout,
+                stderr=ferr,
+                start_new_session=True,
+            )
+            try:
+                while True:
+                    rc = proc.poll()
+                    if rc is not None:
+                        returncode = int(rc)
+                        break
+                    elapsed = time.monotonic() - t0
+                    if elapsed >= watchdog_s:
+                        killed_reason = f"watchdog_exceeded:{elapsed:.2f}s>={watchdog_s:.2f}s"
+                        _terminate_process_group(proc)
+                        returncode = int(proc.returncode if proc.returncode is not None else -9)
+                        break
+                    rem = max(0.2, min(5.0, watchdog_s - elapsed))
+                    try:
+                        snap = telemetry_fn(rem)
+                    except Exception as exc:
+                        killed_reason = f"inflight_telemetry_exception:{type(exc).__name__}:{exc}"
+                        _terminate_process_group(proc)
+                        returncode = int(proc.returncode if proc.returncode is not None else -9)
+                        break
+                    samples += 1
+                    if not snap.telemetry_ok or snap.mem_used_mib is None:
+                        killed_reason = f"inflight_telemetry_unhealthy:{snap.error}"
+                        _terminate_process_group(proc)
+                        returncode = int(proc.returncode if proc.returncode is not None else -9)
+                        break
+                    if snap.mem_used_mib > peak_used_mib:
+                        peak_used_mib = snap.mem_used_mib
+                    if snap.mem_used_mib > max_total_device_used_mib:
+                        killed_reason = (
+                            f"inflight_vram_exceeded:{snap.mem_used_mib:.1f}>{max_total_device_used_mib:.1f}"
+                        )
+                        _terminate_process_group(proc)
+                        returncode = int(proc.returncode if proc.returncode is not None else -9)
+                        break
+                    rem_after = watchdog_s - (time.monotonic() - t0)
+                    if rem_after > 0.0:
+                        time.sleep(min(poll_interval_s, rem_after))
+            finally:
+                if proc.poll() is None:
+                    _terminate_process_group(proc)
+                    returncode = int(proc.returncode if proc.returncode is not None else -9)
+
+        stdout_txt = out_p.read_text(encoding="utf-8", errors="replace")
+        stderr_txt = err_p.read_text(encoding="utf-8", errors="replace")
     finally:
-        if proc.poll() is None:
-            _terminate_process_group(proc)
-    stdout, stderr = proc.communicate()
+        if cleanup_tmp:
+            for p in (out_p, err_p):
+                p.unlink(missing_ok=True)
+            if out_p.parent.is_dir():
+                out_p.parent.rmdir()
+
     return MonitoredSubprocessResult(
-        returncode=int(proc.returncode if proc.returncode is not None else -9),
-        stdout=stdout,
-        stderr=stderr,
+        returncode=returncode,
+        stdout=stdout_txt,
+        stderr=stderr_txt,
         elapsed_s=time.monotonic() - t0,
         killed_reason=killed_reason,
         peak_device_used_mib=peak_used_mib,

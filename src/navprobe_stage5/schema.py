@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 schemas for NavProbe Stage 5 RL seed-reproducibility study."""
+"""Strict Pydantic v2 schemas for NavProbe Stage 5 v2 RL seed-reproducibility study."""
 
 from __future__ import annotations
 
@@ -78,6 +78,17 @@ class EnvConfig(StrictModel):
     eval_checkpoint_updates: tuple[int, ...] = (0, 16, 32)
 
 
+class RuntimePins(StrictModel):
+    python_version_prefix: str = "3.12.15"
+    mujoco_version: str = "4.1.0"
+    mujoco_warp_version: str = "4.1.0"
+    warp_version: str = "1.20.0+cu12"
+    warp_cuda_toolkit_version: int = 12090
+    warp_nvrtc_version: str = "12.9"
+    torch_version: str = "2.9.1+cpu"
+    numpy_version: str = "2.5.5"
+
+
 class HostLimits(StrictModel):
     host: str = "diphtheria"
     gpu_name: str = "NVIDIA RTX A2000 12GB"
@@ -122,8 +133,9 @@ class PlannedEvalRun(StrictModel):
 
 
 class Stage5Contract(StrictModel):
-    schema_version: Literal["stage5_rl_repro_contract_v1"] = "stage5_rl_repro_contract_v1"
+    schema_version: Literal["stage5_rl_repro_contract_v2"] = "stage5_rl_repro_contract_v2"
     created_utc: str
+    supersedes_contract_v1_sha256: str
     executor_task_id: str = "ee2bcd60-5577-4a63-91ba-db2677d2362d"
     auditor_gate_task_id: str = "044187d6-5d1e-40b9-a0b6-e69198b0903a"
     goal_id: str = "e3511441-4ca9-4032-86b2-c0aeee585228"
@@ -146,8 +158,10 @@ class Stage5Contract(StrictModel):
     training_seeds: tuple[int, ...] = (1001, 2002, 3003, 4004, 5005)
     repeats: tuple[RepeatId, ...] = ("r0", "r1")
     variants: tuple[VariantId, ...] = ("NONE_W", "ALL_W", "ALL_PR")
+    iqm_estimator: Literal["scipy_rliable_floor_trim_0.25"] = "scipy_rliable_floor_trim_0.25"
     bootstrap_resamples: int = 10000
     bootstrap_seed: int = 20261213
+    runtime_pins: RuntimePins = Field(default_factory=RuntimePins)
     env: EnvConfig
     reward: RewardConfig
     ppo: PpoConfig
@@ -192,6 +206,21 @@ class VramGuardVerdict(StrictModel):
     reasons: tuple[str, ...]
 
 
+class PhysicalWitnessVerdict(StrictModel):
+    passed: bool
+    all_native_finite: bool
+    mj_overflow_union: int
+    warp_error_union: int
+    max_quat_norm_err: float
+    max_nefc_observed: int
+    max_nacon_observed: int
+    max_abs_qvel_observed: float
+    max_qpos_step_delta: float
+    reward_recompute_exact: bool
+    obs_recompute_exact: bool
+    errors: tuple[str, ...]
+
+
 class RuntimeProvenanceRecord(StrictModel):
     python_executable: str
     python_version: str
@@ -218,16 +247,22 @@ class RuntimeProvenanceRecord(StrictModel):
 
 
 class TimingDecomposition(StrictModel):
+    """Strictly disjoint wall-time breakdown: loop_total_wall_s == sum(loop components)."""
+
     compile_and_capture_wall_s: float
+    initial_reset_and_ckpt0_wall_s: float
     sim_step_wall_s: float
     sim_reset_wall_s: float
     policy_infer_wall_s: float
     ppo_update_wall_s: float
-    io_checkpoint_wall_s: float
-    total_train_wall_s: float
-    env_steps_total: int
-    sim_substeps_total: int
-    env_steps_per_sec: float
+    io_checkpoint_and_rollout_wall_s: float
+    loop_overhead_wall_s: float
+    loop_total_wall_s: float
+    end_to_end_train_wall_s: float
+    world_transitions_total: int
+    vector_physics_steps_total: int
+    world_physics_substeps_total: int
+    world_transitions_per_sec_loop: float
 
 
 class UpdateMetricSummary(StrictModel):
@@ -242,11 +277,26 @@ class UpdateMetricSummary(StrictModel):
     approx_kl: float
     clip_fraction: float
     grad_norm_mean: float
-    cumulative_train_wall_s: float
+    cumulative_loop_wall_s: float
+
+
+class FailureReceipt(StrictModel):
+    schema_version: Literal["stage5_failure_receipt_v2"] = "stage5_failure_receipt_v2"
+    utc_iso: str
+    segment: str
+    item_id: str
+    failed_phase: str
+    reason: str
+    returncode: int | None = None
+    killed_reason: str | None = None
+    partial_prefix_rel: str | None = None
+    partial_updates_completed: int = 0
+    stdout_log_rel: str | None = None
+    stderr_log_rel: str | None = None
 
 
 class TrainRunRecord(StrictModel):
-    schema_version: Literal["stage5_train_run_record_v1"] = "stage5_train_run_record_v1"
+    schema_version: Literal["stage5_train_run_record_v2"] = "stage5_train_run_record_v2"
     run_id: str
     run_order: int
     segment: str
@@ -285,6 +335,7 @@ class TrainRunRecord(StrictModel):
     mj_overflow_union: int
     warp_error_union: int
     all_finite: bool
+    physical_witness: PhysicalWitnessVerdict
     total_resets: int
     final_episode_indices: tuple[int, ...]
     timing: TimingDecomposition
@@ -299,7 +350,7 @@ class TrainRunRecord(StrictModel):
 
 
 class EvalRunRecord(StrictModel):
-    schema_version: Literal["stage5_eval_run_record_v1"] = "stage5_eval_run_record_v1"
+    schema_version: Literal["stage5_eval_run_record_v2"] = "stage5_eval_run_record_v2"
     eval_id: str
     eval_order: int
     source_run_id: str
@@ -338,6 +389,7 @@ class EvalRunRecord(StrictModel):
     mj_overflow_union: int
     warp_error_union: int
     all_finite: bool
+    physical_witness: PhysicalWitnessVerdict
     mean_return: float
     median_return: float
     std_return: float
@@ -370,10 +422,25 @@ class ArraySetComparison(StrictModel):
     compared_words: int
     unequal_words: int
     signed_zero_diff_count: int
+    nonfinite_count_a: int
+    nonfinite_count_b: int
     max_abs_diff_f64: float
     l2_diff_f64: float
     max_ulp_distance: int
     first_divergence: FirstArrayDivergence | None
+
+
+class OnlineStopVerdict(StrictModel):
+    schema_version: Literal["stage5_online_stop_verdict_v2"] = "stage5_online_stop_verdict_v2"
+    utc_iso: str
+    segment: str
+    trigger_item_id: str
+    edge_id: str
+    peer_item_id: str
+    completed_items_before_stop: tuple[str, ...]
+    unstarted_items_skipped: tuple[str, ...]
+    failing_artifact: str
+    comparison: ArraySetComparison
 
 
 class PairwiseRlComparison(StrictModel):
@@ -388,11 +455,9 @@ class PairwiseRlComparison(StrictModel):
     run_b: str
     seed: int
     expect_exact_match: bool
-    init_checkpoint_cmp: ArraySetComparison
-    update1_checkpoint_cmp: ArraySetComparison
-    final_checkpoint_cmp: ArraySetComparison
+    checkpoint_cmps: dict[str, ArraySetComparison]
     rollouts_cmp: ArraySetComparison
-    final_eval_trace_cmp: ArraySetComparison
+    eval_trace_cmps: dict[str, ArraySetComparison]
     final_eval_return_a: float
     final_eval_return_b: float
     final_eval_abs_return_gap: float
@@ -415,14 +480,15 @@ class VariantSeedStatistics(StrictModel):
     within_seed_max_abs_gap: float
     within_seed_mean_abs_gap: float
     between_seed_mean: BootstrapInterval
-    between_seed_median: BootstrapInterval
-    between_seed_iqm: BootstrapInterval
-    between_seed_sample_sd: float
+    between_seed_seed_median: BootstrapInterval
+    between_seed_iqm_rliable_floor: BootstrapInterval
+    between_seed_sample_sd_ddof1: float
     between_seed_iqr: float
-    median_train_wall_s: float
+    median_loop_train_wall_s: float
+    median_end_to_end_train_wall_s: float
     median_sim_step_wall_s: float
     median_ppo_update_wall_s: float
-    median_env_steps_per_sec: float
+    median_world_transitions_per_sec: float
 
 
 class PairedSeedContrast(StrictModel):
@@ -434,17 +500,20 @@ class PairedSeedContrast(StrictModel):
     median_diff: BootstrapInterval
 
 
-class FixedWallProductivitySummary(StrictModel):
-    """Strictly separate fixed-wall productivity readout (NOT a fixed-update exactness criterion)."""
+class RetrospectiveFixedWallScreen(StrictModel):
+    """Retrospective capped throughput screen extracted from fixed-update runs (NOT an equal-wall experiment)."""
 
+    is_retrospective_screen_from_fixed_update_runs: Literal[True] = True
     separate_from_fixed_update_exactness: Literal[True] = True
-    wall_budget_s: float
+    data_derived_wall_budget_s: float
     median_updates_completed_by_variant: dict[VariantId, float]
+    available_return_seed_count_by_variant: dict[VariantId, int]
+    missing_return_seed_count_by_variant: dict[VariantId, int]
     median_train_return_at_budget_by_variant: dict[VariantId, float | None]
 
 
 class Stage5VerdictsSummary(StrictModel):
-    schema_version: Literal["stage5_verdicts_v1"] = "stage5_verdicts_v1"
+    schema_version: Literal["stage5_verdicts_v2"] = "stage5_verdicts_v2"
     contract_sha256: str
     harness_source_manifest_sha256: str
     train_runs_expected: int
@@ -461,9 +530,9 @@ class Stage5VerdictsSummary(StrictModel):
     required_exactness_all_passed: bool
     variant_stats: dict[VariantId, VariantSeedStatistics]
     paired_seed_contrasts: tuple[PairedSeedContrast, ...]
-    fixed_wall_productivity: FixedWallProductivitySummary
+    retrospective_fixed_wall_screen: RetrospectiveFixedWallScreen
     speedup_all_w_over_all_pr_sim_step: float
-    speedup_all_w_over_all_pr_total_train: float
-    overhead_all_w_over_none_w_total_train: float
-    overhead_all_pr_over_none_w_total_train: float
+    speedup_all_w_over_all_pr_loop_train: float
+    overhead_all_w_over_none_w_loop_train: float
+    overhead_all_pr_over_none_w_loop_train: float
     pairwise_comparisons: tuple[PairwiseRlComparison, ...] = Field(default_factory=tuple)

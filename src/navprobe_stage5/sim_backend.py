@@ -1,4 +1,4 @@
-"""Vectorized MuJoCo simulation backends: CPU Mujoco (tests, zero GPU) and GPU MuJoCo-Warp (Stage 5)."""
+"""Vectorized MuJoCo simulation backends: CPU Mujoco (tests, zero GPU) and GPU MuJoCo-Warp (Stage 5 v2)."""
 
 from __future__ import annotations
 
@@ -17,13 +17,33 @@ import numpy as np
 from numpy.typing import NDArray
 
 from navprobe_stage5.overlay import OverlayPRSession, PureWheelObserver, WarpArrayLike
-from navprobe_stage5.schema import EnvConfig, PpoConfig, RuntimeProvenanceRecord, VariantId
+from navprobe_stage5.schema import (
+    EnvConfig,
+    PpoConfig,
+    RuntimePins,
+    RuntimeProvenanceRecord,
+    VariantId,
+)
+
+
+@dataclass(frozen=True)
+class ResumableSimState:
+    qpos: NDArray[np.float32]
+    qvel: NDArray[np.float32]
+    qacc_warmstart: NDArray[np.float32]
+    time: NDArray[np.float32]
 
 
 @dataclass(frozen=True)
 class StepResult:
     qpos: NDArray[np.float32]
     qvel: NDArray[np.float32]
+    qacc: NDArray[np.float32]
+    nefc: NDArray[np.int32]
+    nacon: int
+    per_world_mj_overflow: NDArray[np.int32]
+    substep_mj_overflow_or: NDArray[np.int32]
+    substep_warp_error_or: NDArray[np.int32]
     mj_overflow_mask: int
     warp_error_mask: int
 
@@ -61,6 +81,10 @@ class VectorSimBackend(Protocol):
         qvel_reset: NDArray[np.float32],
     ) -> tuple[NDArray[np.float32], NDArray[np.float32]]: ...
 
+    def snapshot_resumable_state(self) -> ResumableSimState: ...
+
+    def restore_resumable_state(self, state: ResumableSimState) -> tuple[NDArray[np.float32], NDArray[np.float32]]: ...
+
     def step(self, ctrl: NDArray[np.float32], frame_skip: int) -> StepResult: ...
 
     def wp_pool_highwater_mib(self) -> tuple[float, str]: ...
@@ -97,7 +121,7 @@ def _fmt_ver_tuple(ver: object) -> str:
     return ""
 
 
-def _effective_model_options_sha(
+def effective_model_options_sha(
     mjm: object, det_mode_str: str, nconmax: int, njmax: int
 ) -> str:
     opt = getattr(mjm, "opt")
@@ -150,120 +174,57 @@ def resolve_wheel_scene_xml(env_cfg: EnvConfig) -> pathlib.Path:
     return xml_path
 
 
-class CpuMujocoBackend:
-    """Pure CPU MuJoCo vectorized backend (ZERO Warp/GPU imports; for CPU behavioral tests)."""
+def verify_live_gpu_runtime_pins(
+    *,
+    pins: RuntimePins,
+    variant: VariantId,
+    expected_driver_version: str,
+    live_driver: str,
+    live_tk: int,
+    live_nvrtc: str,
+    loaded_maps: tuple[str, ...],
+    venv_root: pathlib.Path,
+) -> None:
+    """Fail-closed live assertion of Python, package, CUDA toolkit, NVRTC, and loaded shared-library pins."""
+    py_ver = sys.version.splitlines()[0]
+    if not py_ver.startswith(pins.python_version_prefix):
+        raise RuntimeError(f"Python version {py_ver!r} != expected prefix {pins.python_version_prefix!r}")
+    if live_driver != expected_driver_version:
+        raise RuntimeError(f"Live driver {live_driver!r} != expected {expected_driver_version!r}")
+    for pkg, exp_v in (
+        ("mujoco", pins.mujoco_version),
+        ("mujoco-warp", pins.mujoco_warp_version),
+        ("warp-lang", pins.warp_version),
+        ("numpy", pins.numpy_version),
+    ):
+        got_v = importlib.metadata.version(pkg)
+        if got_v != exp_v:
+            raise RuntimeError(f"Installed {pkg}=={got_v} != pinned {exp_v}")
+    import torch
 
-    def __init__(self, xml_path: pathlib.Path, nworld: int) -> None:
-        import mujoco
-
-        self._mujoco = mujoco
-        self._mjm = mujoco.MjModel.from_xml_path(str(xml_path))
-        self._mjm.opt.jacobian = mujoco.mjtJacobian.mjJAC_SPARSE
-        self._nworld = nworld
-        self._datas = [mujoco.MjData(self._mjm) for _ in range(nworld)]
-        self._qpos0 = np.asarray(self._mjm.qpos0, dtype=np.float64).copy()
-        self._eff_sha = _effective_model_options_sha(self._mjm, "CPU_TEST", 0, 0)
-
-    @property
-    def qpos0(self) -> NDArray[np.float64]:
-        return self._qpos0
-
-    @property
-    def nq(self) -> int:
-        return int(self._mjm.nq)
-
-    @property
-    def nv(self) -> int:
-        return int(self._mjm.nv)
-
-    @property
-    def nu(self) -> int:
-        return int(self._mjm.nu)
-
-    @property
-    def nworld(self) -> int:
-        return self._nworld
-
-    @property
-    def compile_and_capture_wall_s(self) -> float:
-        return 0.0
-
-    @property
-    def effective_model_options_sha256(self) -> str:
-        return self._eff_sha
-
-    def _read_state(self) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-        qpos = np.stack([d.qpos.astype(np.float32) for d in self._datas], axis=0)
-        qvel = np.stack([d.qvel.astype(np.float32) for d in self._datas], axis=0)
-        return np.ascontiguousarray(qpos, dtype=np.float32), np.ascontiguousarray(
-            qvel, dtype=np.float32
+    if str(torch.__version__) != pins.torch_version:
+        raise RuntimeError(f"torch.__version__={torch.__version__!r} != pinned {pins.torch_version!r}")
+    if torch.cuda.is_available():
+        raise RuntimeError("Live GPU worker requires CPU-only PyTorch (torch.cuda.is_available() must be False)")
+    if live_tk != pins.warp_cuda_toolkit_version:
+        raise RuntimeError(
+            f"Live Warp CUDA toolkit {live_tk} != pinned {pins.warp_cuda_toolkit_version}"
         )
-
-    def reset_all(
-        self, qpos: NDArray[np.float32], qvel: NDArray[np.float32]
-    ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-        for w in range(self._nworld):
-            self._mujoco.mj_resetData(self._mjm, self._datas[w])
-            self._datas[w].qpos[:] = qpos[w].astype(np.float64)
-            self._datas[w].qvel[:] = qvel[w].astype(np.float64)
-            self._mujoco.mj_forward(self._mjm, self._datas[w])
-        return self._read_state()
-
-    def reset_worlds(
-        self,
-        mask: NDArray[np.bool_],
-        qpos_reset: NDArray[np.float32],
-        qvel_reset: NDArray[np.float32],
-    ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-        for w in range(self._nworld):
-            if bool(mask[w]):
-                self._mujoco.mj_resetData(self._mjm, self._datas[w])
-                self._datas[w].qpos[:] = qpos_reset[w].astype(np.float64)
-                self._datas[w].qvel[:] = qvel_reset[w].astype(np.float64)
-                self._mujoco.mj_forward(self._mjm, self._datas[w])
-        return self._read_state()
-
-    def step(self, ctrl: NDArray[np.float32], frame_skip: int) -> StepResult:
-        for w in range(self._nworld):
-            self._datas[w].ctrl[:] = ctrl[w].astype(np.float64)
-            for _ in range(frame_skip):
-                self._mujoco.mj_step(self._mjm, self._datas[w])
-        qp, qv = self._read_state()
-        return StepResult(qpos=qp, qvel=qv, mj_overflow_mask=0, warp_error_mask=0)
-
-    def wp_pool_highwater_mib(self) -> tuple[float, str]:
-        return 0.0, "cpu_test_backend"
-
-    def runtime_provenance(self, ppo_cfg: PpoConfig) -> RuntimeProvenanceRecord:
-        import torch
-
-        return RuntimeProvenanceRecord(
-            python_executable=sys.executable,
-            python_version=sys.version.splitlines()[0],
-            hostname=platform.node(),
-            gpu_uuid="CPU-TEST",
-            gpu_name="CPU-TEST",
-            gpu_arch="cpu",
-            driver_version="none",
-            warp_version="unimported_cpu_test",
-            warp_cuda_toolkit_version=0,
-            warp_nvrtc_version="none",
-            mujoco_version=importlib.metadata.version("mujoco"),
-            mujoco_warp_version="unimported_cpu_test",
-            torch_version=str(torch.__version__),
-            torch_cuda_available=bool(torch.cuda.is_available()),
-            torch_num_threads=int(torch.get_num_threads()),
-            torch_num_interop_threads=int(torch.get_num_interop_threads()),
-            torch_deterministic_algorithms=bool(torch.are_deterministic_algorithms_enabled()),
-            numpy_version=importlib.metadata.version("numpy"),
-            loaded_cuda_nvrtc_maps=(),
-            overlay_so_sha256=None,
-            overlay_abi_version=None,
-            effective_model_options_sha256=self._eff_sha,
+    if not live_nvrtc or live_nvrtc != pins.warp_nvrtc_version:
+        raise RuntimeError(f"Live NVRTC {live_nvrtc!r} != pinned {pins.warp_nvrtc_version!r}")
+    if not loaded_maps:
+        raise RuntimeError("Empty loaded_cuda_nvrtc_maps in live GPU worker")
+    if not any(f"libcuda.so.{expected_driver_version}" in m for m in loaded_maps):
+        raise RuntimeError(
+            f"Expected libcuda.so.{expected_driver_version} not found in loaded maps: {loaded_maps}"
         )
-
-    def close(self) -> None:
-        return None
+    if not any(m.startswith(str(venv_root)) and m.endswith("warp.so") for m in loaded_maps):
+        raise RuntimeError(f"Expected venv warp.so under {venv_root} not found in loaded maps: {loaded_maps}")
+    has_overlay = any("libwarp_det_overlay" in m for m in loaded_maps)
+    if variant == "ALL_PR" and not has_overlay:
+        raise RuntimeError("ALL_PR missing libwarp_det_overlay in loaded maps")
+    if variant != "ALL_PR" and has_overlay:
+        raise RuntimeError(f"Non-PR variant {variant} unexpectedly loaded libwarp_det_overlay")
 
 
 class GpuMujocoWarpBackend:
@@ -273,6 +234,7 @@ class GpuMujocoWarpBackend:
         self,
         *,
         env_cfg: EnvConfig,
+        runtime_pins: RuntimePins,
         variant: VariantId,
         nworld: int,
         expected_gpu_uuid: str,
@@ -291,7 +253,6 @@ class GpuMujocoWarpBackend:
         self._mjw = mjw
         self._variant = variant
         self._nworld = nworld
-
         venv_root = pathlib.Path(sys.prefix).resolve()
         for mod_name, mod_obj in (
             ("warp", wp),
@@ -301,12 +262,8 @@ class GpuMujocoWarpBackend:
             ("numpy", np),
         ):
             mod_file = getattr(mod_obj, "__file__", None)
-            if not isinstance(mod_file, str):
-                raise RuntimeError(f"Module {mod_name} missing __file__")
-            if not pathlib.Path(mod_file).resolve().is_relative_to(venv_root):
-                raise RuntimeError(
-                    f"Module {mod_name} imported outside venv {venv_root}: {mod_file}"
-                )
+            if not isinstance(mod_file, str) or not pathlib.Path(mod_file).resolve().is_relative_to(venv_root):
+                raise RuntimeError(f"Module {mod_name} imported outside venv {venv_root}: {mod_file}")
 
         wp.config.mode = "release"
         wp.config.enable_backward = False
@@ -317,40 +274,20 @@ class GpuMujocoWarpBackend:
         self._live_uuid = str(getattr(dev, "uuid", ""))
         self._gpu_arch = f"sm_{int(getattr(dev, 'arch', 0))}"
         self._gpu_name = str(getattr(dev, "name", ""))
-        if self._live_uuid != expected_gpu_uuid:
+        if self._live_uuid != expected_gpu_uuid or self._gpu_arch != expected_gpu_arch:
             raise RuntimeError(
-                f"Live GPU UUID {self._live_uuid!r} != expected {expected_gpu_uuid!r}"
-            )
-        if self._gpu_arch != expected_gpu_arch:
-            raise RuntimeError(
-                f"Live GPU arch {self._gpu_arch!r} != expected {expected_gpu_arch!r}"
+                f"Live GPU ({self._live_uuid}, {self._gpu_arch}) != expected ({expected_gpu_uuid}, {expected_gpu_arch})"
             )
 
         drv_res = subprocess.run(
-            [
-                "nvidia-smi",
-                f"--id={expected_gpu_uuid}",
-                "--query-gpu=driver_version",
-                "--format=csv,noheader",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=True,
+            ["nvidia-smi", f"--id={expected_gpu_uuid}", "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=15, check=True,
         )
         self._live_driver = drv_res.stdout.strip().splitlines()[0].strip()
-        if self._live_driver != expected_driver_version:
-            raise RuntimeError(
-                f"Live driver {self._live_driver!r} != expected {expected_driver_version!r}"
-            )
         if wp_ctx.runtime is None:
             raise RuntimeError("Warp runtime is None after wp.init()")
         self._tk_ver = int(wp_ctx.runtime.core.wp_cuda_toolkit_version())
-        self._nvrtc_ver = (
-            _fmt_ver_tuple(wp_ctx.get_nvrtc_version())
-            if hasattr(wp_ctx, "get_nvrtc_version")
-            else ""
-        )
+        self._nvrtc_ver = _fmt_ver_tuple(wp_ctx.get_nvrtc_version()) if hasattr(wp_ctx, "get_nvrtc_version") else ""
 
         xml_path = resolve_wheel_scene_xml(env_cfg)
         mjm = mujoco.MjModel.from_xml_path(str(xml_path))
@@ -358,38 +295,28 @@ class GpuMujocoWarpBackend:
         mjd = mujoco.MjData(mjm)
         mujoco.mj_forward(mjm, mjd)
         self._qpos0 = np.asarray(mjm.qpos0, dtype=np.float64).copy()
-        self._nq = int(mjm.nq)
-        self._nv = int(mjm.nv)
-        self._nu = int(mjm.nu)
-
+        self._nq, self._nv, self._nu = int(mjm.nq), int(mjm.nv), int(mjm.nu)
         det_mode_str = "NONE" if variant == "NONE_W" else "ALL"
-        self._eff_sha = _effective_model_options_sha(
-            mjm, det_mode_str, env_cfg.nconmax, env_cfg.njmax
-        )
+        self._eff_sha = effective_model_options_sha(mjm, det_mode_str, env_cfg.nconmax, env_cfg.njmax)
 
         t_cap0 = time.monotonic()
         self._m = mjw.put_model(mjm)
         self._m.opt.deterministic = (
             mjw.DeterminismType.ALL if det_mode_str == "ALL" else mjw.DeterminismType.NONE
         )
-        self._d = mjw.put_data(
-            mjm, mjd, nworld=nworld, nconmax=env_cfg.nconmax, njmax=env_cfg.njmax
-        )
+        self._d = mjw.put_data(mjm, mjd, nworld=nworld, nconmax=env_cfg.nconmax, njmax=env_cfg.njmax)
         self._d_reset_mask = wp.zeros((nworld,), dtype=wp.bool)
 
         self._sess: OverlayPRSession | None = None
         self._pure_obs: PureWheelObserver | None = None
         self._overlay_sha: str | None = None
         self._overlay_abi: int | None = None
-
         if variant == "ALL_PR":
             if overlay_so_path is None or overlay_so_sha256 is None:
                 raise ValueError("ALL_PR requires pinned overlay_so_path and overlay_so_sha256")
             d_err: WarpArrayLike = wp.zeros((1,), dtype=wp.int32)
             self._sess = OverlayPRSession(
-                so_path=overlay_so_path,
-                expected_so_sha256=overlay_so_sha256,
-                d_step_error=d_err,
+                so_path=overlay_so_path, expected_so_sha256=overlay_so_sha256, d_step_error=d_err
             )
             self._sess.install()
             self._overlay_sha = self._sess.overlay.so_sha256
@@ -398,7 +325,18 @@ class GpuMujocoWarpBackend:
             self._pure_obs = PureWheelObserver()
             self._pure_obs.install()
 
-        # Warm-compile both reset_data(reset=mask) and step(m, d), then capture step CUDA graph.
+        # Verify authoritative runtime pins & loaded maps IMMEDIATELY after overlay/init BEFORE any simulation!
+        verify_live_gpu_runtime_pins(
+            pins=runtime_pins,
+            variant=variant,
+            expected_driver_version=expected_driver_version,
+            live_driver=self._live_driver,
+            live_tk=self._tk_ver,
+            live_nvrtc=self._nvrtc_ver,
+            loaded_maps=_read_loaded_cuda_nvrtc_maps(),
+            venv_root=venv_root,
+        )
+
         self._d_reset_mask.assign(wp.array(np.ones((nworld,), dtype=np.bool_), dtype=wp.bool))
         mjw.reset_data(self._m, self._d, reset=self._d_reset_mask)
         mjw.step(self._m, self._d)
@@ -411,7 +349,6 @@ class GpuMujocoWarpBackend:
         self._graph = cap.graph
         wp.synchronize()
 
-        # Clean post-capture reset of buffers and error accumulators.
         mjw.reset_data(self._m, self._d, reset=self._d_reset_mask)
         self._d.overflow.zero_()
         if self._sess is not None:
@@ -487,22 +424,68 @@ class GpuMujocoWarpBackend:
         self._wp.synchronize()
         return self._read_state()
 
+    def snapshot_resumable_state(self) -> ResumableSimState:
+        qp, qv = self._read_state()
+        qw = np.ascontiguousarray(self._d.qacc_warmstart.numpy(), dtype=np.float32).copy()
+        tm = np.ascontiguousarray(self._d.time.numpy(), dtype=np.float32).copy()
+        return ResumableSimState(qpos=qp, qvel=qv, qacc_warmstart=qw, time=tm)
+
+    def restore_resumable_state(
+        self, state: ResumableSimState
+    ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        self._d_reset_mask.assign(
+            self._wp.array(np.ones((self._nworld,), dtype=np.bool_), dtype=self._wp.bool)
+        )
+        self._mjw.reset_data(self._m, self._d, reset=self._d_reset_mask)
+        self._d.qpos.assign(self._wp.array(np.ascontiguousarray(state.qpos, dtype=np.float32), dtype=self._wp.float32))
+        self._d.qvel.assign(self._wp.array(np.ascontiguousarray(state.qvel, dtype=np.float32), dtype=self._wp.float32))
+        self._d.qacc_warmstart.assign(
+            self._wp.array(np.ascontiguousarray(state.qacc_warmstart, dtype=np.float32), dtype=self._wp.float32)
+        )
+        self._d.time.assign(self._wp.array(np.ascontiguousarray(state.time, dtype=np.float32), dtype=self._wp.float32))
+        self._d.overflow.zero_()
+        self._wp.synchronize()
+        return self._read_state()
+
     def step(self, ctrl: NDArray[np.float32], frame_skip: int) -> StepResult:
         self._d.ctrl.assign(
             self._wp.array(np.ascontiguousarray(ctrl, dtype=np.float32), dtype=self._wp.float32)
         )
-        self._d.overflow.zero_()
-        for _ in range(frame_skip):
+        per_world_ov = np.zeros((self._nworld,), dtype=np.int32)
+        sub_mj_ov = np.zeros((frame_skip,), dtype=np.int32)
+        sub_wp_err = np.zeros((frame_skip,), dtype=np.int32)
+        for sub in range(frame_skip):
+            self._d.overflow.zero_()
+            if self._sess is not None:
+                self._sess.d_step_error.zero_()
+            elif self._pure_obs is not None:
+                self._pure_obs.step_error_buf.zero_()
             self._wp.capture_launch(self._graph)
-        self._wp.synchronize()
-        mj_ov = int(np.bitwise_or.reduce(np.asarray(self._d.overflow.numpy(), dtype=np.int32)))
-        wp_err = 0
-        if self._sess is not None:
-            wp_err = self._sess.read_warp_error_union()
-        elif self._pure_obs is not None:
-            wp_err = self._pure_obs.read_warp_error_union()
+            self._wp.synchronize()
+            ov_w = np.asarray(self._d.overflow.numpy(), dtype=np.int32)
+            per_world_ov |= ov_w
+            sub_mj_ov[sub] = int(np.bitwise_or.reduce(ov_w))
+            if self._sess is not None:
+                sub_wp_err[sub] = self._sess.read_warp_error_union()
+            elif self._pure_obs is not None:
+                sub_wp_err[sub] = self._pure_obs.read_warp_error_union()
+
         qp, qv = self._read_state()
-        return StepResult(qpos=qp, qvel=qv, mj_overflow_mask=mj_ov, warp_error_mask=wp_err)
+        qacc = np.ascontiguousarray(self._d.qacc.numpy(), dtype=np.float32).copy()
+        nefc = np.ascontiguousarray(self._d.nefc.numpy(), dtype=np.int32).copy()
+        nacon = int(self._d.nacon.numpy()[0])
+        return StepResult(
+            qpos=qp,
+            qvel=qv,
+            qacc=qacc,
+            nefc=nefc,
+            nacon=nacon,
+            per_world_mj_overflow=per_world_ov,
+            substep_mj_overflow_or=sub_mj_ov,
+            substep_warp_error_or=sub_wp_err,
+            mj_overflow_mask=int(np.bitwise_or.reduce(sub_mj_ov)),
+            warp_error_mask=int(np.bitwise_or.reduce(sub_wp_err)),
+        )
 
     def wp_pool_highwater_mib(self) -> tuple[float, str]:
         if hasattr(self._wp, "get_mempool_used_mem_high"):

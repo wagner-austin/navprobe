@@ -1,4 +1,4 @@
-"""Segment orchestrator for Stage 5 fresh-process GPU runs with exclusive lock, 1 Hz VRAM monitor, and Option A cache chain."""
+"""Segment orchestrator for Stage 5 v2 with stripped PYTHONPATH, per-item app check, hard deadline, and online ALL stop gates."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pathlib
 import sys
 import time
 import uuid
+from collections.abc import Callable
 
 from navprobe_stage5.cache_audit import persist_cache_snapshot
 from navprobe_stage5.guards import (
@@ -20,19 +21,27 @@ from navprobe_stage5.guards import (
     query_resident_compute_apps,
     run_monitored_subprocess,
 )
+from navprobe_stage5.loops import sha256_file, verify_harness_source_manifest
+from navprobe_stage5.online_gates import (
+    OnlineStopGateError,
+    check_online_required_eval_edges,
+    check_online_required_train_edges,
+)
 from navprobe_stage5.schema import (
     EvalRunRecord,
+    FailureReceipt,
+    GpuTelemetrySnapshot,
     PlannedEvalRun,
     PlannedTrainRun,
+    ResidentComputeProcess,
     SegmentId,
     Stage5Contract,
     TrainRunRecord,
 )
-from navprobe_stage5.loops import sha256_file, verify_harness_source_manifest
 
 
 def compute_venv_tree_sha256(venv_root: pathlib.Path) -> tuple[int, str]:
-    """Compute full-leaf sorted SHA-256 over all regular files under venv_root/lib."""
+    """Compute full-leaf sorted SHA-256 over all regular files under venv_root/lib (excluding __pycache__/*.pyc)."""
     lib_root = (venv_root / "lib").resolve()
     if not lib_root.is_dir():
         raise FileNotFoundError(f"Missing venv lib directory: {lib_root}")
@@ -59,7 +68,11 @@ def _build_worker_env(
     harness_src: pathlib.Path,
     num_threads: int,
 ) -> dict[str, str]:
+    """Build sanitized worker environment stripping inherited PYTHONPATH to prevent search injection."""
     env = dict(base_env)
+    env.pop("PYTHONPATH", None)
+    env["PYTHONPATH"] = str(harness_src)
+    env["PYTHONNOUSERSITE"] = "1"
     env["XDG_CACHE_HOME"] = str(xdg_dir)
     env["CUDA_CACHE_PATH"] = str(cuda_dir)
     env["CUDA_CACHE_DISABLE"] = "0"
@@ -67,9 +80,37 @@ def _build_worker_env(
     env["MKL_NUM_THREADS"] = str(num_threads)
     env["OPENBLAS_NUM_THREADS"] = str(num_threads)
     env["PYTHONHASHSEED"] = "0"
-    prev_py = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{harness_src}:{prev_py}" if prev_py else str(harness_src)
     return env
+
+
+def _persist_orch_failure_receipt(
+    *,
+    out_dir: pathlib.Path,
+    segment: str,
+    item_id: str,
+    failed_phase: str,
+    reason: str,
+    returncode: int | None = None,
+    killed_reason: str | None = None,
+    stdout_log_rel: str | None = None,
+    stderr_log_rel: str | None = None,
+) -> None:
+    fail_dir = out_dir / "failures"
+    fail_dir.mkdir(parents=True, exist_ok=True)
+    rec = FailureReceipt(
+        utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        segment=segment,
+        item_id=item_id,
+        failed_phase=failed_phase,
+        reason=reason,
+        returncode=returncode,
+        killed_reason=killed_reason,
+        stdout_log_rel=stdout_log_rel,
+        stderr_log_rel=stderr_log_rel,
+    )
+    (fail_dir / f"{item_id}_orchestrator_failure_receipt.json").write_text(
+        rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def run_segment(
@@ -84,17 +125,23 @@ def run_segment(
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
     python_executable: str | None = None,
+    telemetry_fn: Callable[[float], GpuTelemetrySnapshot] | None = None,
+    apps_fn: Callable[[], tuple[ResidentComputeProcess, ...]] | None = None,
+    worker_cmd_override: Callable[[str, str, str, str], list[str]] | None = None,
+    verify_venv_tree: bool = True,
 ) -> pathlib.Path:
-    """Execute one Stage 5 segment on diphtheria with fail-closed guards and Option A cache chaining."""
+    """Execute one Stage 5 v2 segment with fail-closed guards, Option A cache chaining, and online ALL stop gates."""
     contract_sha = sha256_file(contract_path)
     if contract_sha != expected_contract_sha256:
         raise ValueError(
             f"Contract SHA-256 mismatch: {contract_sha} != {expected_contract_sha256}"
         )
-    harness_sha = verify_harness_source_manifest(
-        harness_root, harness_manifest, expected_harness_manifest_sha256
-    )
     contract = Stage5Contract.model_validate_json(contract_path.read_text(encoding="utf-8"))
+    if expected_harness_manifest_sha256 != contract.harness_source_manifest_sha256:
+        raise ValueError("Supplied harness manifest SHA disagrees with contract")
+    harness_sha = verify_harness_source_manifest(
+        harness_root, harness_manifest, contract.harness_source_manifest_sha256
+    )
     limits = contract.host_limits
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -118,24 +165,30 @@ def run_segment(
         if python_executable is None
         else pathlib.Path(python_executable).parent.parent.resolve()
     )
-    venv_leaf_count, venv_tree_sha = compute_venv_tree_sha256(venv_root)
-    if venv_tree_sha != contract.venv_installed_tree_sha256:
-        raise ValueError(
-            f"Venv installed tree SHA-256 mismatch for {venv_root}: "
-            f"{venv_tree_sha} != {contract.venv_installed_tree_sha256}"
+    if verify_venv_tree:
+        venv_leaf_count, venv_tree_sha = compute_venv_tree_sha256(venv_root)
+        if venv_tree_sha != contract.venv_installed_tree_sha256:
+            raise ValueError(
+                f"Venv installed tree SHA-256 mismatch for {venv_root}: "
+                f"{venv_tree_sha} != {contract.venv_installed_tree_sha256}"
+            )
+    else:
+        venv_leaf_count, venv_tree_sha = 0, contract.venv_installed_tree_sha256
+
+    tel_query = telemetry_fn or (
+        lambda t_s: capture_gpu_telemetry(
+            limits.gpu_uuid, timeout_s=t_s, tolerance_mib=limits.mem_accounting_tolerance_mib
         )
+    )
+    apps_query = apps_fn or (lambda: query_resident_compute_apps(limits.gpu_uuid))
     seg_cap_s = float(limits.segment_wall_caps_minutes[segment]) * 60.0
     t_seg0 = time.monotonic()
 
     with exclusive_gpu_lock(scratch_root / "locks", limits.gpu_uuid):
-        apps = query_resident_compute_apps(limits.gpu_uuid)
+        apps = apps_query()
         if apps:
-            raise RuntimeError(
-                f"Refusing to start {segment}: resident GPU compute apps present on {limits.host}: {apps}"
-            )
-        tel_pre = capture_gpu_telemetry(
-            limits.gpu_uuid, tolerance_mib=limits.mem_accounting_tolerance_mib
-        )
+            raise RuntimeError(f"Resident GPU compute apps present on {limits.host}: {apps}")
+        tel_pre = tel_query(5.0)
         vram_pre = evaluate_dual_vram_guard(
             limits=limits,
             phase="prelaunch",
@@ -149,7 +202,7 @@ def run_segment(
         utc_stamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         cache_run_id = f"{segment}_{utc_stamp}_{uuid.uuid4().hex[:8]}"
         preflight_obj = {
-            "schema_version": "stage5_segment_preflight_v1",
+            "schema_version": "stage5_segment_preflight_v2",
             "captured_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
             "host": limits.host,
             "gpu_uuid": limits.gpu_uuid,
@@ -167,14 +220,13 @@ def run_segment(
         }
         preflight_rel = f"host_preflight_{limits.host}_{segment}.json"
         preflight_path = out_dir / preflight_rel
-        preflight_bytes = (json.dumps(preflight_obj, indent=2, sort_keys=True) + "\n").encode(
-            "utf-8"
-        )
+        preflight_bytes = (json.dumps(preflight_obj, indent=2, sort_keys=True) + "\n").encode("utf-8")
         preflight_path.write_bytes(preflight_bytes)
         preflight_sha = hashlib.sha256(preflight_bytes).hexdigest()
 
         chain_rows: list[dict[str, object]] = []
         chain_path = out_dir / f"host_cache_chain_{limits.host}_{segment}.json"
+        completed_ids: list[str] = []
 
         def _exec_item(
             *,
@@ -185,11 +237,22 @@ def run_segment(
             cache_role: str,
             watchdog_s: float,
         ) -> None:
-            elapsed_seg = time.monotonic() - t_seg0
-            if elapsed_seg >= seg_cap_s:
-                raise RuntimeError(
-                    f"Segment {segment} wall cap exceeded before {item_id}: {elapsed_seg:.1f}s >= {seg_cap_s:.1f}s"
+            remaining = seg_cap_s - (time.monotonic() - t_seg0)
+            if remaining <= 0.0:
+                _persist_orch_failure_receipt(
+                    out_dir=out_dir, segment=segment, item_id=item_id,
+                    failed_phase="segment_deadline", reason=f"segment_wall_cap_exceeded:{remaining:.2f}s",
                 )
+                raise RuntimeError(f"Segment {segment} wall cap exceeded before {item_id}")
+
+            live_apps = apps_query()
+            if live_apps:
+                _persist_orch_failure_receipt(
+                    out_dir=out_dir, segment=segment, item_id=item_id,
+                    failed_phase="per_item_app_check", reason=f"resident_apps_detected:{live_apps}",
+                )
+                raise RuntimeError(f"Resident GPU compute apps detected before {item_id}: {live_apps}")
+
             cohort_dir = scratch_root / "caches" / cache_run_id / limits.host / cohort_id
             xdg_dir = cohort_dir / "xdg"
             cuda_dir = cohort_dir / "cuda"
@@ -201,35 +264,24 @@ def run_segment(
             elif not (xdg_dir.is_dir() and cuda_dir.is_dir()):
                 raise RuntimeError(f"Missing reuse cohort dirs for {item_id}: {cohort_dir}")
 
-            cmd = [
-                py_exe,
-                "-m",
-                "navprobe_stage5.worker",
-                "--mode",
-                mode,
-                "--contract",
-                str(contract_path),
-                "--expected-contract-sha256",
-                expected_contract_sha256,
-                "--harness-root",
-                str(harness_root),
-                "--harness-manifest",
-                str(harness_manifest),
-                "--expected-harness-manifest-sha256",
-                expected_harness_manifest_sha256,
-                "--preflight-receipt-rel",
-                preflight_rel,
-                "--preflight-receipt-sha256",
-                preflight_sha,
-                "--item-id",
-                item_id,
-                "--scratch-root",
-                str(scratch_root),
-                "--assets-root",
-                str(assets_root),
-                "--out-dir",
-                str(out_dir),
-            ]
+            if worker_cmd_override is not None:
+                cmd = worker_cmd_override(mode, item_id, preflight_rel, preflight_sha)
+            else:
+                cmd = [
+                    py_exe, "-m", "navprobe_stage5.worker",
+                    "--mode", mode,
+                    "--contract", str(contract_path),
+                    "--expected-contract-sha256", expected_contract_sha256,
+                    "--harness-root", str(harness_root),
+                    "--harness-manifest", str(harness_manifest),
+                    "--expected-harness-manifest-sha256", expected_harness_manifest_sha256,
+                    "--preflight-receipt-rel", preflight_rel,
+                    "--preflight-receipt-sha256", preflight_sha,
+                    "--item-id", item_id,
+                    "--scratch-root", str(scratch_root),
+                    "--assets-root", str(assets_root),
+                    "--out-dir", str(out_dir),
+                ]
             env = _build_worker_env(
                 base_env=dict(os.environ),
                 xdg_dir=xdg_dir,
@@ -237,67 +289,58 @@ def run_segment(
                 harness_src=harness_root / "src",
                 num_threads=contract.ppo.torch_num_threads,
             )
-            eff_watchdog = min(watchdog_s, max(10.0, seg_cap_s - elapsed_seg))
+            log_dir = out_dir / "logs"
+            out_log = log_dir / f"{item_id}.stdout.log"
+            err_log = log_dir / f"{item_id}.stderr.log"
+            eff_watchdog = min(watchdog_s, remaining)
             res = run_monitored_subprocess(
                 cmd,
                 env=env,
                 watchdog_s=eff_watchdog,
                 max_total_device_used_mib=limits.max_total_device_used_mib,
-                telemetry_fn=lambda t_s: capture_gpu_telemetry(
-                    limits.gpu_uuid,
-                    timeout_s=t_s,
-                    tolerance_mib=limits.mem_accounting_tolerance_mib,
-                ),
+                telemetry_fn=tel_query,
                 poll_interval_s=1.0,
+                stdout_log_path=out_log,
+                stderr_log_path=err_log,
             )
-            log_dir = out_dir / "logs"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            (log_dir / f"{item_id}.stdout.log").write_text(res.stdout, encoding="utf-8")
-            (log_dir / f"{item_id}.stderr.log").write_text(res.stderr, encoding="utf-8")
-
-            if res.killed_reason is not None or res.returncode != 0:
-                raise RuntimeError(
-                    f"Worker failed for {item_id} (rc={res.returncode}, killed={res.killed_reason}, "
-                    f"peak_vram={res.peak_device_used_mib:.1f} MiB): stderr_tail={res.stderr[-600:]!r}"
-                )
-
             post_x = persist_cache_snapshot(
-                cache_dir=xdg_dir,
-                out_dir=out_dir,
+                cache_dir=xdg_dir, out_dir=out_dir,
                 manifest_rel=f"cache_manifests/{item_id}_post_exit_xdg_leaves.tsv",
             )
             post_c = persist_cache_snapshot(
-                cache_dir=cuda_dir,
-                out_dir=out_dir,
+                cache_dir=cuda_dir, out_dir=out_dir,
                 manifest_rel=f"cache_manifests/{item_id}_post_exit_cuda_leaves.tsv",
             )
+            if res.killed_reason is not None or res.returncode != 0:
+                _persist_orch_failure_receipt(
+                    out_dir=out_dir, segment=segment, item_id=item_id,
+                    failed_phase="worker_execution",
+                    reason=f"worker_rc={res.returncode};killed={res.killed_reason}",
+                    returncode=res.returncode,
+                    killed_reason=res.killed_reason,
+                    stdout_log_rel=out_log.relative_to(out_dir).as_posix(),
+                    stderr_log_rel=err_log.relative_to(out_dir).as_posix(),
+                )
+                raise RuntimeError(
+                    f"Worker failed for {item_id} (rc={res.returncode}, killed={res.killed_reason}, "
+                    f"peak_vram={res.peak_device_used_mib:.1f} MiB): stderr_tail={res.stderr[-500:]!r}"
+                )
+
             if mode == "train":
                 rec_t = TrainRunRecord.model_validate_json(
                     (out_dir / "runs" / item_id / "run_record.json").read_text(encoding="utf-8")
                 )
-                pre_x_n, pre_x_sha, pre_x_rel = (
-                    rec_t.xdg_cache_init_entries,
-                    rec_t.xdg_cache_pre_sha256,
-                    rec_t.xdg_cache_pre_manifest_rel,
-                )
-                pre_c_n, pre_c_sha, pre_c_rel = (
-                    rec_t.cuda_cache_init_entries,
-                    rec_t.cuda_cache_pre_sha256,
-                    rec_t.cuda_cache_pre_manifest_rel,
+                pre_tuple = (
+                    rec_t.xdg_cache_init_entries, rec_t.xdg_cache_pre_sha256, rec_t.xdg_cache_pre_manifest_rel,
+                    rec_t.cuda_cache_init_entries, rec_t.cuda_cache_pre_sha256, rec_t.cuda_cache_pre_manifest_rel,
                 )
             else:
                 rec_e = EvalRunRecord.model_validate_json(
                     (out_dir / "evals" / item_id / "eval_record.json").read_text(encoding="utf-8")
                 )
-                pre_x_n, pre_x_sha, pre_x_rel = (
-                    rec_e.xdg_cache_init_entries,
-                    rec_e.xdg_cache_pre_sha256,
-                    rec_e.xdg_cache_pre_manifest_rel,
-                )
-                pre_c_n, pre_c_sha, pre_c_rel = (
-                    rec_e.cuda_cache_init_entries,
-                    rec_e.cuda_cache_pre_sha256,
-                    rec_e.cuda_cache_pre_manifest_rel,
+                pre_tuple = (
+                    rec_e.xdg_cache_init_entries, rec_e.xdg_cache_pre_sha256, rec_e.xdg_cache_pre_manifest_rel,
+                    rec_e.cuda_cache_init_entries, rec_e.cuda_cache_pre_sha256, rec_e.cuda_cache_pre_manifest_rel,
                 )
 
             chain_rows.append(
@@ -307,12 +350,12 @@ def run_segment(
                     "cache_run_id": cache_run_id,
                     "cache_cohort_id": cohort_id,
                     "cache_role": cache_role,
-                    "pre_xdg_entries": pre_x_n,
-                    "pre_xdg_sha256": pre_x_sha,
-                    "pre_xdg_manifest_rel": pre_x_rel,
-                    "pre_cuda_entries": pre_c_n,
-                    "pre_cuda_sha256": pre_c_sha,
-                    "pre_cuda_manifest_rel": pre_c_rel,
+                    "pre_xdg_entries": pre_tuple[0],
+                    "pre_xdg_sha256": pre_tuple[1],
+                    "pre_xdg_manifest_rel": pre_tuple[2],
+                    "pre_cuda_entries": pre_tuple[3],
+                    "pre_cuda_sha256": pre_tuple[4],
+                    "pre_cuda_manifest_rel": pre_tuple[5],
                     "post_exit_xdg_entries": post_x.entries,
                     "post_exit_xdg_sha256": post_x.tree_sha256,
                     "post_exit_xdg_manifest_rel": post_x.manifest_rel,
@@ -323,9 +366,8 @@ def run_segment(
                     "peak_device_used_mib": res.peak_device_used_mib,
                 }
             )
-            chain_path.write_text(
-                json.dumps(chain_rows, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-            )
+            chain_path.write_text(json.dumps(chain_rows, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            completed_ids.append(item_id)
             print(
                 f"SEG_ITEM_OK {segment} {item_id} elapsed={res.elapsed_s:.2f}s "
                 f"peak_vram={res.peak_device_used_mib:.1f}MiB",
@@ -333,35 +375,45 @@ def run_segment(
             )
 
         if train_items:
-            for item in train_items:
+            for idx, item in enumerate(train_items):
                 _exec_item(
-                    mode="train",
-                    order=item.run_order,
-                    item_id=item.run_id,
-                    cohort_id=item.cache_cohort_id,
-                    cache_role=item.cache_role,
+                    mode="train", order=item.run_order, item_id=item.run_id,
+                    cohort_id=item.cache_cohort_id, cache_role=item.cache_role,
                     watchdog_s=float(limits.per_run_watchdog_s),
                 )
+                rec_t = TrainRunRecord.model_validate_json(
+                    (out_dir / "runs" / item.run_id / "run_record.json").read_text(encoding="utf-8")
+                )
+                rem_ids = [r.run_id for r in train_items[idx + 1 :]]
+                stop_v = check_online_required_train_edges(
+                    completed_plan=item, completed_rec=rec_t, contract=contract,
+                    out_dir=out_dir, segment=segment, completed_items=completed_ids, remaining_items=rem_ids,
+                )
+                if stop_v is not None:
+                    raise OnlineStopGateError(stop_v)
         else:
-            for e_item in eval_items:
+            for idx, e_item in enumerate(eval_items):
                 _exec_item(
-                    mode="eval",
-                    order=e_item.eval_order,
-                    item_id=e_item.eval_id,
-                    cohort_id=e_item.cache_cohort_id,
-                    cache_role=e_item.cache_role,
+                    mode="eval", order=e_item.eval_order, item_id=e_item.eval_id,
+                    cohort_id=e_item.cache_cohort_id, cache_role=e_item.cache_role,
                     watchdog_s=float(limits.per_eval_watchdog_s),
                 )
+                rec_e = EvalRunRecord.model_validate_json(
+                    (out_dir / "evals" / e_item.eval_id / "eval_record.json").read_text(encoding="utf-8")
+                )
+                rem_ids = [e.eval_id for e in eval_items[idx + 1 :]]
+                stop_v = check_online_required_eval_edges(
+                    completed_plan=e_item, completed_rec=rec_e, out_dir=out_dir,
+                    segment=segment, completed_items=completed_ids, remaining_items=rem_ids,
+                )
+                if stop_v is not None:
+                    raise OnlineStopGateError(stop_v)
     return chain_path
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Execute one Stage 5 segment on diphtheria.")
-    ap.add_argument(
-        "--segment",
-        choices=("seg1_none_and_pr", "seg2_all_w", "seg3_heldout_eval"),
-        required=True,
-    )
+    ap = argparse.ArgumentParser(description="Execute one Stage 5 v2 segment on diphtheria.")
+    ap.add_argument("--segment", choices=("seg1_none_and_pr", "seg2_all_w", "seg3_heldout_eval"), required=True)
     ap.add_argument("--contract", type=pathlib.Path, required=True)
     ap.add_argument("--expected-contract-sha256", type=str, required=True)
     ap.add_argument("--harness-root", type=pathlib.Path, required=True)
