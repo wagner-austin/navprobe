@@ -557,3 +557,40 @@ def test_22_delivered_raw_preservation_boundary_without_gpu(tmp_path: pathlib.Pa
     assert rec_c.completed_steps == steps
     assert rec_c.raw_rollout_npz_rel == f"{cell.cell_id}_raw_rollout.npz"
     assert (out_c / rec_c.raw_rollout_npz_rel).is_file()
+
+
+def test_23_real_venv_preflight_passes_cpu_only_all_diphtheria_stacks() -> None:
+    """Exercise verify_expected_stack_preflight directly inside all 5 staged diphtheria venvs under CUDA_VISIBLE_DEVICES='' (ZERO GPU)."""
+    scratch = pathlib.Path("/home/corvis/scratch/navprobe-stage4")
+    cpath = scratch / "assets" / "stage4_contract_v4.json"
+    mpath = scratch / "assets" / "harness_source_SHA256SUMS.txt"
+    hroot = scratch / "src_navprobe_stage4"
+    if not (cpath.is_file() and mpath.is_file() and (scratch / "venvs/S0_BASE/bin/python").is_file()):
+        pytest.skip("Staged diphtheria venvs/v4 assets not present on this host")
+
+    c_sha = hashlib.sha256(cpath.read_bytes()).hexdigest()
+    m_sha = hashlib.sha256(mpath.read_bytes()).hexdigest()
+    probe = (
+        "import json, pathlib, sys; "
+        "from navprobe_stage4.preflight import extract_expected_stack_pins, verify_expected_stack_preflight; "
+        "sid = sys.argv[1]; cpath = pathlib.Path(sys.argv[2]); csha = sys.argv[3]; "
+        "hroot = pathlib.Path(sys.argv[4]); mpath = pathlib.Path(sys.argv[5]); msha = sys.argv[6]; "
+        "assets = pathlib.Path(sys.argv[7]); "
+        "raw = json.loads(cpath.read_text(encoding='utf-8')); "
+        "pins = extract_expected_stack_pins(raw, sid); "
+        "rec = verify_expected_stack_preflight("
+        "cell_id=f'{sid}__preflight_probe', pins=pins, assets_root=assets, "
+        "contract_path=cpath, expected_contract_sha256=csha, "
+        "harness_root=hroot, harness_manifest_path=mpath, expected_harness_manifest_sha256=msha); "
+        "assert 'warp' not in sys.modules and 'mujoco_warp' not in sys.modules; "
+        "print('PREFLIGHT_OK', rec.stack_id, rec.installed_distribution_count, rec.installed_tree_sha256[:12])"
+    )
+    for sid in ("S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201", "S4_MJW401"):
+        py = scratch / "venvs" / sid / "bin" / "python"
+        res = subprocess.run(
+            [str(py), "-c", probe, sid, str(cpath), c_sha, str(hroot), str(mpath), m_sha, str(scratch / "assets")],
+            env={"CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(hroot / "src"), "PATH": "/usr/bin:/bin"},
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        assert f"PREFLIGHT_OK {sid} 21 " in res.stdout, f"{sid}: unexpected stdout={res.stdout!r} stderr={res.stderr!r}"
+
