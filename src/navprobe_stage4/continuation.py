@@ -142,6 +142,21 @@ def run_host_continuation_segment(
     cohort_post_exit_sha: dict[str, tuple[str, str]] = {}
     cache_chain_rows: list[dict[str, object]] = []
     seg_cell_ids = {c.cell_id for c in seg_cells}
+    expected_stop_edge_ids: set[str] = set()
+    for edge in all_edges:
+        if not edge.triggers_stop_on_diff:
+            continue
+        touches_seg = edge.cell_a in seg_cell_ids or (edge.cell_b is not None and edge.cell_b in seg_cell_ids)
+        if not touches_seg:
+            continue
+        if edge.cell_b is None:
+            raise RuntimeError(f"Required segment stop edge {edge.edge_id!r} has no live cell_b endpoint")
+        for ep in (edge.cell_a, edge.cell_b):
+            if ep not in seg_cell_ids and ep not in completed_records:
+                raise RuntimeError(
+                    f"Required segment stop edge {edge.edge_id!r} lacks preloaded predecessor {ep!r} for segment {segment_id!r}"
+                )
+        expected_stop_edge_ids.add(edge.edge_id)
 
     with exclusive_gpu_lock(scratch_root / "gpu_locks", limits.gpu_uuid):
         for cell in seg_cells:
@@ -258,12 +273,20 @@ def run_host_continuation_segment(
                         print(f"[{segment_id}] STOP TRIGGERED on {ev.edge_id}!", flush=True)
                         return 4
 
+    missing_stop_edges = sorted(expected_stop_edge_ids - evaluated_edges)
+    if missing_stop_edges:
+        raise RuntimeError(
+            f"[{segment_id}] Required segment stop edges unevaluated at completion: {missing_stop_edges}"
+        )
+
     summary = {
         "segment_id": segment_id, "host": host, "execution_phase": phase, "cache_run_id": cache_run_id,
         "completed_cells": len(cache_chain_rows), "planned_cells": len(seg_cells),
         "elapsed_wall_s": time.monotonic() - host_t0, "host_wall_cap_s": host_wall_cap_s,
         "online_stop_edges_evaluated": len(within_verdicts),
         "online_stop_edges_passed": sum(1 for v in within_verdicts if v.edge_passed),
+        "expected_online_stop_edge_ids": sorted(expected_stop_edge_ids),
+        "evaluated_online_stop_edge_ids": sorted(evaluated_edges),
         "all_completed": len(cache_chain_rows) == len(seg_cells),
     }
     (out_dir / f"host_within_edges_{host}.json").write_text(
