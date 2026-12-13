@@ -323,10 +323,10 @@ def test_11_dual_vram_guard_gpu_lock_and_cache_isolation(tmp_path: pathlib.Path)
     """Dual VRAM guard catches both total-device breach and pool breach; GPU lock blocks concurrent cell."""
     dem_lim = limits_for_host("demure")
     tel_ok = parse_nvidia_smi_csv(
-        f"{dem_lim.gpu_uuid}, 1500, 9000, 45, 90.0, 10, 4000, 20000, 24576",
+        f"{dem_lim.gpu_uuid}, 1500, 9000, 45, 90.0, 10, 4000, 20126, 450, 24576",
         dem_lim.gpu_uuid, "2026-12-13T00:00:00Z",
     )
-    assert tel_ok.telemetry_ok
+    assert tel_ok.telemetry_ok and tel_ok.mem_reserved_mib == 450.0
     v_ok = evaluate_dual_vram_guard(
         limits=dem_lim, phase="post_cell", telemetry=tel_ok,
         wp_pool_highwater_mib=1200.0, wp_pool_highwater_source="wp.get_mempool_used_mem_high",
@@ -335,7 +335,7 @@ def test_11_dual_vram_guard_gpu_lock_and_cache_isolation(tmp_path: pathlib.Path)
 
     # Breach demure 14 GiB total device cap even if Warp pool is tiny!
     tel_breach = parse_nvidia_smi_csv(
-        f"{dem_lim.gpu_uuid}, 1500, 9000, 45, 90.0, 10, 15000, 9576, 24576",
+        f"{dem_lim.gpu_uuid}, 1500, 9000, 45, 90.0, 10, 15000, 9126, 450, 24576",
         dem_lim.gpu_uuid, "2026-12-13T00:00:00Z",
     )
     v_bad = evaluate_dual_vram_guard(
@@ -414,15 +414,15 @@ def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
     assert "mujoco_warp" not in sys.modules
 
 
-def test_14_contract_v5_2_2_json_validates_strictly_if_present() -> None:
-    """Validate the generated Stage 4 Contract v5.2.2 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
+def test_14_contract_v5_2_3_json_validates_strictly_if_present() -> None:
+    """Validate the generated Stage 4 Contract v5.2.3 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
     import json
 
     from navprobe_stage4.preflight import extract_expected_stack_pins
 
-    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5_2_2.json")
+    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5_2_3.json")
     if not cpath.is_file():
-        pytest.skip("stage4_contract_v5_2_2.json not staged on this host")
+        pytest.skip("stage4_contract_v5_2_3.json not staged on this host")
     raw = json.loads(cpath.read_text(encoding="utf-8"))
     cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
     edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
