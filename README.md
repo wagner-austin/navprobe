@@ -6,12 +6,13 @@ It compares saved simulation arrays byte for byte and checks contacts,
 constraints, and buffer overflows. The main study uses MuJoCo-Warp 4.1.0's
 native `DeterminismType.ALL` mode.
 
-A separate local Warp patch reduced a 512-world humanoid step from **56.31 ms
-to 3.30 ms** on an RTX 3090 Ti, with matching recorded trajectories. That is
-**17.08× for this fixture**, not a general speedup guarantee. The
-[benchmark and patch notes](docs/warp-active-prefix.md) describe the change,
-test conditions, and remaining costs. The patch is not included in the
-dependencies installed below.
+A separate [Warp proposal](https://github.com/NVIDIA/warp/pull/2608) reduced
+a 512-world humanoid step from **56.48 ms to 2.30 ms** on an RTX 3090 Ti,
+with matching recorded trajectories. The optimization is opt-in: **24.54×
+for this fixture**, with default capture behavior unchanged. The
+[benchmark and patch notes](docs/warp-active-prefix.md) give the test
+conditions and capture restrictions. The draft depends on Warp PR #2534
+and is not included in the dependencies installed below.
 
 ## Experiments
 
