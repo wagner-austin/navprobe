@@ -37,19 +37,6 @@ class Track2TrialSimOutput:
     obs_contact_geoms: NDArray[np.int32] | None = None
 
 
-def live_init_gpu_uuid() -> str:
-    import warp as wp
-
-    wp.init()
-    return str(getattr(wp.get_device("cuda:0"), "uuid", ""))
-
-
-def live_query_pool_highwater() -> tuple[float, str]:
-    from navprobe_stage3b.phase0_probe import _query_wp_pool_highwater_mib
-
-    return _query_wp_pool_highwater_mib()
-
-
 def live_run_track2_trial_sim(
     spec: Phase1Track3b2TrialSpec,
     local_scenes_dir: pathlib.Path,

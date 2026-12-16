@@ -25,8 +25,8 @@ from stage2_pkg.protocols import (
     WarpRuntimeProto,
     WarpScatterTargetProto,
     WarpStreamProto,
-    current_warp_runtime,
 )
+from stage2_pkg.warp_runtime import stream_capture_state
 from stage3_pkg.provenance import sha256_file
 from stage3_pkg.schema import DispatchTargetAudit, SceneId
 from stage3_pkg.wheel_helper_kernel import accumulate_error_wp_kernel
@@ -379,20 +379,15 @@ class PureWheelDetObserver:
                     module_exec=module_exec,
                 )
                 ov_arr = launch_ov_buf[0]
-                if ov_arr is not None:
-                    runtime = current_warp_runtime()
-                    is_cap = bool(
-                        len(runtime.captures) > 0 and runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
+                if ov_arr is not None and stream_capture_state(stream).is_capturing:
+                    obs.overflow_bufs.append(ov_arr)
+                    wp.launch(
+                        accumulate_error_wp_kernel,
+                        dim=1,
+                        inputs=[ov_arr, obs.step_error_buf],
+                        device=device,
+                        stream=stream,
                     )
-                    if is_cap:
-                        obs.overflow_bufs.append(ov_arr)
-                        wp.launch(
-                            accumulate_error_wp_kernel,
-                            dim=1,
-                            inputs=[ov_arr, obs.step_error_buf],
-                            device=device,
-                            stream=stream,
-                        )
                 return res
             finally:
                 setattr(wdet, "allocate_scatter_buffers", orig_alloc_scatter)

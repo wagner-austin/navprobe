@@ -14,11 +14,8 @@ import pytest
 from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
 from navprobe_stage3b.phase1_audit_trials import audit_timing_trial_from_disk
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
-from navprobe_stage3b.phase1_exec_track1 import (
-    Track1SimRunOutput,
-    Track1WorkerHooks,
-    execute_track3b1_single_cell_live,
-)
+from navprobe_stage3b.phase1_exec_track1 import Track1WorkerHooks, execute_track3b1_single_cell_live
+from navprobe_stage3b.phase1_exec_track1_live import Track1SimRunOutput
 from navprobe_stage3b.phase1_exec_track2 import (
     Track2TrialHooks,
     Track2TrialSimOutput,

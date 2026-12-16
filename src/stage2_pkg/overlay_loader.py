@@ -31,10 +31,10 @@ from stage2_pkg.protocols import (
     WarpRuntimeProto,
     WarpScatterTargetProto,
     WarpStreamProto,
-    current_warp_runtime,
 )
 from stage2_pkg.schema import VariantId
-import numpy.typing as npt
+from stage2_pkg.skip_fill_proxy import SkipFullFillProxy
+from stage2_pkg.warp_runtime import stream_capture_state
 import warp as wp
 
 __all__ = [
@@ -50,36 +50,6 @@ __all__ = [
     "round_workspace_slot_bytes",
     "summarize_observe_history",
 ]
-
-
-class _SkipFullFillProxy:
-    """Wraps keys/values Warp arrays during P/PR capture pre-reset ONLY to skip full-C fill_(-1)/zero_()."""
-
-    def __init__(self, inner: WarpArrayProto) -> None:
-        self._inner = inner
-
-    @property
-    def ptr(self) -> int:
-        return self._inner.ptr
-
-    @property
-    def capacity(self) -> int:
-        return self._inner.capacity
-
-    def numpy(self) -> npt.NDArray[np.generic]:
-        return self._inner.numpy()
-
-    def assign(self, src: WarpArrayProto) -> None:
-        self._inner.assign(src)
-
-    def fill_(self, _val: int | float) -> None:
-        return None
-
-    def zero_(self) -> None:
-        return None
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._inner, name)
 
 
 @dataclass
@@ -410,14 +380,9 @@ class OverlaySession:
             adjoint: bool = False,
             module_exec: object = None,
         ) -> object:
-            runtime = current_warp_runtime()
-            stream_is_capturing = bool(
-                len(runtime.captures) > 0 and runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
-            )
-            capture_graph: WarpGraphProto | None = None
-            if stream_is_capturing:
-                cap_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
-                capture_graph = runtime.captures.get(cap_id)
+            capture = stream_capture_state(stream)
+            stream_is_capturing = capture.is_capturing
+            capture_graph = capture.graph
 
             prev = (ctx_kernel_key[0], ctx_capture_graph[0], ctx_overflow_buf[0], ctx_has_counter[0])
             ctx_kernel_key[0] = str(getattr(kernel, "key", "unknown"))
@@ -439,7 +404,7 @@ class OverlaySession:
                 if session.variant in ("P", "PR") and stream_is_capturing:
                     wrapped_bufs: list[ScatterBufferTuple] = []
                     for k, v, c, cap in bufs:
-                        wrapped_bufs.append((_SkipFullFillProxy(k), _SkipFullFillProxy(v), c, cap))
+                        wrapped_bufs.append((SkipFullFillProxy(k), SkipFullFillProxy(v), c, cap))
                     return wrapped_bufs
                 return bufs
 

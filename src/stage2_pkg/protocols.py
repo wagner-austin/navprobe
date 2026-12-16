@@ -69,24 +69,6 @@ class WarpRuntimeProto(Protocol):
     core: WarpCoreProto
 
 
-def current_warp_runtime() -> WarpRuntimeProto:
-    """Return Warp's initialized runtime, checked against the attributes this package reads.
-
-    ``warp._src.context`` declares ``runtime = None`` at module scope and assigns the
-    runtime inside ``wp.init()``, so mypy infers the global as ``None`` and treats any
-    use of it as unreachable. Reading it as ``object`` and checking it gives callers
-    a typed runtime instead.
-    """
-    from warp._src import context as warp_context
-
-    runtime: object = warp_context.runtime
-    if runtime is None:
-        raise RuntimeError("Warp runtime is not initialized; wp.init() must run before a launch is observed")
-    if not isinstance(runtime, WarpRuntimeProto):
-        raise TypeError(f"warp runtime {type(runtime).__name__} lacks the captures and core this package reads")
-    return runtime
-
-
 class WarpKernelProto(Protocol):
     key: str
 

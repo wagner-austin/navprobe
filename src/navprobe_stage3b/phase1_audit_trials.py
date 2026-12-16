@@ -16,8 +16,8 @@ from navprobe_stage3b.phase1_audit_csr import compute_final_seven_field_sha256
 from navprobe_stage3b.phase1_audit_trials_obs import (
     audit_observe_trial_from_disk as audit_observe_trial_from_disk,
     recompute_trial_resource_and_metadata_verdict,
-    verify_trial_initial_t0_binding,
 )
+from navprobe_stage3b.phase1_t0_binding import verify_trial_initial_t0_binding
 from navprobe_stage3b.phase1_inputs import StateArrayMap, verify_saved_t0_continuation_npz
 from navprobe_stage3b.phase1_schema import (
     SCENE_FIELD_DIMS,
