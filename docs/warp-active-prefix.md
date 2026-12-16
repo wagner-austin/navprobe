@@ -1,84 +1,104 @@
 # Faster deterministic CUDA graph replay
 
-A local Warp patch reduced the measured step time for 512 humanoids from
-56.31 ms to 3.30 ms on an RTX 3090 Ti. It reduces sorting of unused buffer slots
-during CUDA graph replay. The recorded trajectories match the
-unpatched implementation within each tested MuJoCo version.
+[Warp PR #2608][pr] proposes opt-in sorting and resetting of smaller record
+buffers during CUDA graph replay. In a 512-world humanoid benchmark on an
+RTX 3090 Ti, the measured step fell from **56.48 ms to 2.30 ms** with
+MuJoCo-Warp 4.1.0: **24.54× for this fixture**. Saved trajectories match the
+baseline within each tested version.
 
-The patch is **local and not submitted to NVIDIA**. It is separate from this
-repository's pinned Warp dependency. Results and source snapshots are retained
-in the [evidence bundle][evidence] and explained in the [technical record][record].
+The PR is a draft and depends on [PR #2534][dependency]. These changes are
+separate from NavProbe's pinned Warp dependency. The [evidence bundle][evidence]
+retains source, timing blocks, array hashes and independent audit results.
 
 ## What changes
 
-Warp makes scattered floating-point updates deterministic by recording them,
-sorting them and combining updates to the same destination in a defined way.
-During graph capture, the existing implementation sorts the buffer's full
-capacity, even when a launch writes few records.
+Warp records scattered floating-point updates, sorts them, and combines
+updates to each destination in a defined way. During graph capture, the
+default path sorts and clears the buffer's full capacity even when few
+records are emitted.
 
-The patch checks the record count on the GPU and selects the smallest prepared
-prefix that fits: 1,024 slots, then 4,096, 16,384, and so on, ending at capacity.
-For example, 1,025 records select 4,096 slots. Zero records skip sorting and
-reduction. Sorting and reduction use the existing native routines.
+The proposed option belongs to each capture:
 
-This applies to scatter updates in captures tracked by Warp, on devices with
-conditional graph support. Other captures retain the full-buffer path. The
-buffer reset and workspace allocation still cover full capacity. The separate
-path for kernels that consume an atomic counter's return value is unchanged.
-This therefore addresses part of [Warp issue #2308][issue], not its full
-request for runtime and memory scaling.
+```python
+with wp.ScopedCapture(device="cuda", deterministic_sort_prefix=True) as capture:
+    mjw.step(model, data)
+wp.capture_launch(capture.graph)
+```
 
-The tested build needs [PR #2534][dependency], which was open on 2026-12-16.
-It fixes conditional capture on a joined stream, a pattern used by
-MuJoCo-Warp's solver. Without it, the regression test reports CUDA errors
-900/901 and the process crashes. Its limitation for other wrappers of the same
-CUDA stream handle remains; those wrappers were not part of this test.
+It is also available on `capture_begin()`. A GPU kernel selects the smallest
+prepared prefix that fits the emitted records: up to 1,024 slots, then
+4,096, 16,384, and so on, ending at capacity. For example, 1,025 records
+select 4,096 slots. Existing native routines sort and reduce that prefix,
+then clear its keys and values for the next replay. Zero records skip these
+operations. The whole buffer is initialized once.
+
+Arithmetic and workspace capacity are unchanged. This addresses part of
+[Warp issue #2308][issue]; it does not make memory allocation scale with the
+emitted count. The separate path for kernels that consume an atomic
+counter's return value is unchanged.
+
+## Capture compatibility
+
+The option defaults to `False`. Default captures retain their existing
+behavior and can still be used as a `Graph` branch of `capture_if()` or
+`capture_while()`.
+
+Opting in adds CUDA conditional nodes. CUDA rejects a graph containing such
+nodes when it is inserted as a child-graph branch. To put optimized work
+inside an `if` or `while`, pass a callable body that records the work in
+the outer capture and enable the option on that capture. Devices without
+conditional graph support retain the full-buffer path.
+
+The test build applies #2534 separately: MuJoCo-Warp's solver uses a joined
+side stream inside `capture_while()`, which requires that repair. #2608 does
+not include #2534's code.
 
 ## Measured result
 
-RTX 3090 Ti, driver 595.71.05, Warp built with CUDA 13.2. Each run used 512
-humanoids, a sparse Jacobian, `DeterminismType.ALL`, `nconmax=64` and
-`njmax=256`. Each table entry is the median of ten CUDA-event timing blocks,
-with 50 captured steps per block and one process per configuration.
+RTX 3090 Ti, driver 595.71.05, CUDA 13.2 quick build. The fixture used
+512 humanoids, sparse Jacobians, `DeterminismType.ALL`, `nconmax=64`,
+`njmax=256`, and zero control. Each fresh process timed ten CUDA-event
+blocks of 50 captured steps. Entries are medians of two process medians.
 
-| MuJoCo / MuJoCo-Warp | Warp main | Main + #2534 | + prefix patch | Speedup vs main |
+| MuJoCo-Warp | Main | Candidate, default | Candidate, opt-in | Speedup vs main |
 |---|---:|---:|---:|---:|
-| 4.1.0 | 56.31 ms | 56.52 ms | 3.30 ms | 17.08× |
-| 4.2.0 | 56.49 ms | 56.49 ms | 3.27 ms | 17.27× |
+| 4.1.0 | 56.481 ms | 56.742 ms | 2.301 ms | 24.54× |
+| 4.2.0 | 56.836 ms | 56.829 ms | 2.278 ms | 24.94× |
 
-The base is Warp `b35503f5c0c131d51de085861f065f587578b422`. PR #2534's
-tested head is `acbc51d610a4da05ec07f92c95ebb31fcf56997b`, applied locally as
-`9d7d90e08b487e8f634fab56c480b59695933029`. The evidence bundle includes exact
-binary/source hashes, the driver under `arms.driver`, and all timing blocks
-under `arms.e2e`. These timings are one fixture on one GPU, without
-confidence intervals from independent process repetitions.
+The base was Warp `b35503f5c0c131d51de085861f065f587578b422`. The candidate
+test build added #2534 at `acbc51d610a4da05ec07f92c95ebb31fcf56997b`.
+Two processes per configuration give a bounded comparison, without
+confidence intervals or a general speedup guarantee.
+
+The earlier prefix-only revision took about 3.30 ms on 4.1.0. A separate
+paired experiment found about 30% less time after limiting buffer resets
+to the selected prefix. The current opt-in API preserves that improvement.
+The [earlier evidence][previous] retains the original 17× measurement;
+the table above reports the later implementation.
 
 ## What was checked
 
-For each version and build, the driver saved 50 steps executed eagerly and
-two 50-step sequences replaying a captured step. It retained `qpos`, `qvel`,
-`qacc`, `qfrc_constraint`, `nefc`, `nacon` and `overflow` at every step.
-An independent CPU audit checked all 6,300 arrays: exact shapes and types,
-finite values, count bounds, quaternion norms and zero overflow. All three
-builds and execution modes matched byte for byte **within each version**.
-The two versions are not claimed to match each other.
+All four measured implementations—main, candidate default, candidate
+opt-in, and the preceding reset revision—ran twice under each version.
+Each process saved 50 eager steps and two 50-step captured sequences,
+retaining `qpos`, `qvel`, `qacc`, `qfrc_constraint`, `nefc`, `nacon`
+and `overflow` at every step.
 
-Regression tests cover prefix boundaries, zero and excessive record counts,
-negative counters, cancellation, a non-geometric capacity, conditional loops,
-joined streams and concurrent graph lifetimes. The final targeted run executed
-200 tests. All CUDA tests passed; one CPU cache test failed in all three builds
-because the quick build lacked LLVM. That is not a fully passing test suite.
+An independent CPU audit checked all **16,800 arrays** against the earlier
+reference: shapes, types, finite values, contact/constraint count bounds,
+quaternion norms, nonconstant trajectories and zero overflow. Results match
+byte for byte within each version. This does not establish cross-version
+equality or complete physical correctness.
 
-## Remaining cost
+Tests cover prefix boundaries, invalid counts, cancellation, buffer
+sentinels, changing counts across replays, loops, joined streams, graph
+lifetimes and the default/opt-in composition contract. The final targeted
+suite ran 204 tests: 203 passed; one CPU cache test failed because the quick
+build lacks LLVM and its requested child test is not registered. The
+baseline has the same failure. Ruff 0.16.10 checks passed.
 
-A separate profile of the patched 4.1.0 fixture attributed 35.098% of summed
-GPU activity durations to fills/clears, 21.318% to reduction and 20.390% to
-radix sorting. The fills serve mixed purposes; they are not all identified as
-deterministic-buffer resets. Profiling added about 27–29% elapsed-time overhead,
-and activities can overlap. These shares identify work to investigate, not
-another measured speedup or additive time savings.
-
-[evidence]: https://github.com/wagner-austin/wiki/blob/3b69140ed9a8f43674d951ae81d978cfc96c66f3/tech/sources/navprobe-warp-active-prefix-20261216-evidence.json
-[record]: https://github.com/wagner-austin/wiki/blob/main/tech/pages/mjwarp-warp-active-prefix-captured-sort-reduce.md
+[evidence]: evidence/warp-optin-prefix-20261216.json
+[previous]: evidence/warp-prefix-original-measurements-20261216.json
+[pr]: https://github.com/NVIDIA/warp/pull/2608
 [issue]: https://github.com/NVIDIA/warp/issues/2308
 [dependency]: https://github.com/NVIDIA/warp/pull/2534
