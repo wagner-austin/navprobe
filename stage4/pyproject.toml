@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "navprobe-stage4"
+version = "0.1.0"
+description = "Stage 4 single-factor version sensitivity benchmark harness for MuJoCo-Warp determinism"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "pydantic>=2.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
