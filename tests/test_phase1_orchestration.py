@@ -22,10 +22,10 @@ from navprobe_stage3b.phase0_schema import (
 )
 from navprobe_stage3b.phase1_audit import compute_final_seven_field_sha256
 from navprobe_stage3b.phase1_audit_trials import (
-    audit_cupti_trial_from_disk,
     audit_observe_trial_from_disk,
     audit_timing_trial_from_disk,
 )
+from navprobe_stage3b.phase1_audit_trials_cupti import audit_cupti_trial_from_disk
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
