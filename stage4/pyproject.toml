@@ -7,10 +7,21 @@ name = "navprobe-stage4"
 version = "0.1.0"
 description = "Stage 4 single-factor version sensitivity benchmark harness for MuJoCo-Warp determinism"
 requires-python = ">=3.12"
+# The orchestrator only. Each factor's Warp and MuJoCo-Warp run in their own
+# isolated venv, so they are not dependencies of this project.
 dependencies = [
     "numpy",
     "pydantic>=2.0",
 ]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
