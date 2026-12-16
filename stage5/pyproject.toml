@@ -7,11 +7,34 @@ name = "navprobe-stage5"
 version = "0.1.0"
 description = "NavProbe Stage 5 fixed-budget downstream RL seed-reproducibility harness for MuJoCo-Warp v4.1.0"
 requires-python = ">=3.12"
+# Pinned to navprobe_stage5.schema.RuntimePins.
 dependencies = [
-    "numpy>=2.0",
+    "mujoco==4.1.0",
+    "mujoco-warp==4.1.0",
+    "numpy==2.5.5",
     "pydantic>=2.10",
     "scipy>=1.14",
+    "torch==2.9.1",
+    "warp-lang==1.20.0",
 ]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+warp-lang = { url = "https://github.com/NVIDIA/warp/releases/download/v1.20.0/warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
