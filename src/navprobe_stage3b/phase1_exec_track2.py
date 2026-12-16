@@ -93,7 +93,7 @@ def _save_trial_witness_npz(
             arr = arr[0]
         payload[f"final_{f}"] = np.ascontiguousarray(arr, dtype=np.dtype("<f4"))
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(str(path), **payload)
+    np.savez(str(path), allow_pickle=False, **payload)
     return sha256_file_bytes(path)
 
 
@@ -403,7 +403,7 @@ def execute_track3b2_single_trial_live(
         "contact_worldid_flat": sim.obs_contact_worldids,
         "contact_geom_flat": sim.obs_contact_geoms,
     }
-    np.savez(str(obs_trace_npz), **obs_save)
+    np.savez(str(obs_trace_npz), allow_pickle=False, **obs_save)
     obs_trace_sha = sha256_file_bytes(obs_trace_npz)
 
     with np.load(str(pf_trace_path), allow_pickle=False) as uz:

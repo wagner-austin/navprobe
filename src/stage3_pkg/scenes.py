@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import pathlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import mujoco
@@ -25,6 +25,7 @@ from stage2_pkg.protocols import (
     WarpRuntimeProto,
     WarpScatterTargetProto,
     WarpStreamProto,
+    current_warp_runtime,
 )
 from stage3_pkg.provenance import sha256_file
 from stage3_pkg.schema import DispatchTargetAudit, SceneId
@@ -84,7 +85,7 @@ SCENE_SPECS: dict[SceneId, SceneSpec] = {
 }
 
 
-def sha256_state_dict(state: dict[str, np.ndarray[tuple[int, ...], np.dtype[np.generic]]]) -> str:
+def sha256_state_dict(state: Mapping[str, np.ndarray[tuple[int, ...], np.dtype[np.generic]]]) -> str:
     h = hashlib.sha256()
     for key in sorted(state.keys()):
         arr = np.ascontiguousarray(state[key])
@@ -326,8 +327,6 @@ class PureWheelDetObserver:
             adjoint: bool = False,
             module_exec: object = None,
         ) -> object:
-            from warp._src import context as wp_ctx
-
             prev_key = obs._current_kernel_key
             obs._current_kernel_key = str(getattr(kernel, "key", "unknown"))
             orig_zeros: Callable[..., WarpArrayProto] = getattr(wp, "zeros")
@@ -381,11 +380,9 @@ class PureWheelDetObserver:
                 )
                 ov_arr = launch_ov_buf[0]
                 if ov_arr is not None:
-                    rt_obj = wp_ctx.runtime
+                    runtime = current_warp_runtime()
                     is_cap = bool(
-                        rt_obj is not None
-                        and len(rt_obj.captures) > 0
-                        and rt_obj.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
+                        len(runtime.captures) > 0 and runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
                     )
                     if is_cap:
                         obs.overflow_bufs.append(ov_arr)

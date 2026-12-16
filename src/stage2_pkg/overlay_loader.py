@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import pathlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -31,6 +31,7 @@ from stage2_pkg.protocols import (
     WarpRuntimeProto,
     WarpScatterTargetProto,
     WarpStreamProto,
+    current_warp_runtime,
 )
 from stage2_pkg.schema import VariantId
 import numpy.typing as npt
@@ -120,7 +121,7 @@ class OverlaySession:
 
         session = self
         orig_run: RunSortReduceFn = wdet.run_sort_reduce
-        orig_launch = wdet.launch_deterministic
+        orig_launch: Callable[..., object] = wdet.launch_deterministic
 
         ctx_kernel_key: list[str] = ["unknown"]
         ctx_capture_graph: list[WarpGraphProto | None] = [None]
@@ -409,11 +410,7 @@ class OverlaySession:
             adjoint: bool = False,
             module_exec: object = None,
         ) -> object:
-            from warp._src import context as warp_context
-
-            rt_obj = warp_context.runtime
-            assert rt_obj is not None
-            runtime: WarpRuntimeProto = rt_obj
+            runtime = current_warp_runtime()
             stream_is_capturing = bool(
                 len(runtime.captures) > 0 and runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
             )
@@ -428,7 +425,7 @@ class OverlaySession:
             ctx_has_counter[0] = bool(getattr(det_meta, "counter_targets", ()))
             ctx_overflow_buf[0] = None
 
-            orig_alloc_scatter = wdet.allocate_scatter_buffers
+            orig_alloc_scatter: Callable[..., list[ScatterBufferTuple]] = wdet.allocate_scatter_buffers
             orig_wp_zeros_fn = getattr(wp, "zeros")
 
             def hooked_wp_zeros(*z_args: object, **z_kwargs: object) -> WarpArrayProto:

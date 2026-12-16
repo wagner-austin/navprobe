@@ -189,13 +189,13 @@ def write_complete_rollout_fixture(
     if cell.saves_self_t350_ckpt:
         self_ckpt_p = artifacts_root / "rollouts" / f"{cell.gpu_model}__sharpa_wave__self_n1_t350_ckpt.npz"
         self_ckpt_p.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(str(self_ckpt_p), **pre_st)
+        np.savez(str(self_ckpt_p), allow_pickle=False, **pre_st)
     if cell.checkpoint_source == "self_n1_t350":
         ckpt_rel = f"rollouts/{cell.gpu_model}__sharpa_wave__self_n1_t350_ckpt.npz"
         ckpt_p = artifacts_root / ckpt_rel
         ckpt_p.parent.mkdir(parents=True, exist_ok=True)
         if not ckpt_p.is_file():
-            np.savez(str(ckpt_p), **pre_st)
+            np.savez(str(ckpt_p), allow_pickle=False, **pre_st)
         ckpt_sha = hashlib.sha256(ckpt_p.read_bytes()).hexdigest()
     elif cell.checkpoint_source == "stage3a_ac59348e":
         # Shared env-0 broadcast checkpoint (all worlds start from env0 state!)
@@ -207,7 +207,7 @@ def write_complete_rollout_fixture(
         ckpt_p = artifacts_root / ckpt_rel
         ckpt_p.parent.mkdir(parents=True, exist_ok=True)
         env0_ckpt = {fld: np.ascontiguousarray(pre_st[fld][:1], dtype=np.dtype("<f4")) for fld in CONTINUATION_ELEVEN_FIELDS}
-        np.savez(str(ckpt_p), **env0_ckpt)
+        np.savez(str(ckpt_p), allow_pickle=False, **env0_ckpt)
         ckpt_sha = hashlib.sha256(ckpt_p.read_bytes()).hexdigest()
 
     post_st: StateArrayMap = {k: v.copy() for k, v in pre_st.items()}
@@ -239,7 +239,7 @@ def write_complete_rollout_fixture(
     trace_rel = f"rollouts/{cell.cell_id}_trace.npz"
     trace_p = artifacts_root / trace_rel
     trace_p.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(str(trace_p), **payload)
+    np.savez(str(trace_p), allow_pickle=False, **payload)
     trace_sha = hashlib.sha256(trace_p.read_bytes()).hexdigest()
 
     tel = make_healthy_telemetry("GPU-fixture")
@@ -350,7 +350,7 @@ def test_v6_2_cross_artifact_binding_checkpoints_and_codex_counterexamples(tmp_p
     with np.load(str(in_p), allow_pickle=False) as z:
         in_map = {f: np.ascontiguousarray(z[f]) for f in z.files}
     in_map["ctrl_seq"][:] = np.float32(123.0)
-    np.savez(str(in_p), **in_map)
+    np.savez(str(in_p), allow_pickle=False, **in_map)
     new_in_sha = hashlib.sha256(in_p.read_bytes()).hexdigest()
     rec_rep_in = rec_ctrl.model_copy(update={"input_bundle_sha256": new_in_sha})
     pins_approved = EndpointProvenancePins(
@@ -395,7 +395,7 @@ def test_v6_2_cross_artifact_binding_checkpoints_and_codex_counterexamples(tmp_p
     with np.load(str(ckpt_p), allow_pickle=False) as cz:
         bad_ck = {k: np.ascontiguousarray(cz[k]) for k in cz.files}
     bad_ck["qpos"][:] = np.float32(77.0)
-    np.savez(str(ckpt_p), **bad_ck)
+    np.savez(str(ckpt_p), allow_pickle=False, **bad_ck)
     bad_ck_sha = hashlib.sha256(ckpt_p.read_bytes()).hexdigest()
     rec_bad_ck = rec_self.model_copy(update={"checkpoint_sha256": bad_ck_sha})
     pins_bad_ck = EndpointProvenancePins(

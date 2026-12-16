@@ -152,6 +152,7 @@ def run_cupti_probe_live(
         final_fin = all(bool(np.all(np.isfinite(arr))) for arr in final_snap.values())
         np.savez_compressed(
             str(cupti_state_npz),
+            allow_pickle=False,
             **final_snap,
             mj_overflow_hist=mj_h_arr,
             warp_error_hist=wp_h_arr,

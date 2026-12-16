@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+from collections.abc import Mapping
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,6 +22,9 @@ from navprobe_stage3b.phase1_schema import (
 from stage3_pkg.schema import SCENE_EXPECTED_SCHEMAS
 
 StateArrayMap = dict[str, NDArray[np.generic]]
+# Read-only form for functions that only read a state: Mapping is covariant in its
+# values, so a dict of float32 arrays is accepted where generic arrays are declared.
+StateArrayView = Mapping[str, NDArray[np.generic]]
 
 
 class FrozenInputManifestEntry(StrictPhase1Model):
@@ -54,7 +58,7 @@ def make_input_bundle_key(
     return f"{scene}__{window}__n{nworld}__s{steps}__{layout}"
 
 
-def compute_eleven_field_state_sha256(state: StateArrayMap) -> str:
+def compute_eleven_field_state_sha256(state: StateArrayView) -> str:
     """Canonical SHA-256 over the 11 continuation fields matching stage3_pkg.scenes.sha256_state_dict."""
     h = hashlib.sha256()
     for key in sorted(CONTINUATION_ELEVEN_FIELDS):
@@ -144,7 +148,7 @@ def save_t0_continuation_npz(
         payload[f"pre_{f}"] = np.ascontiguousarray(pre_state[f], dtype=np.dtype("<f4"))
         payload[f"post_{f}"] = np.ascontiguousarray(post_state[f], dtype=np.dtype("<f4"))
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(str(path), **payload)
+    np.savez(str(path), allow_pickle=False, **payload)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -180,7 +184,7 @@ def verify_checkpoint_matches_t0_state(
     scene: SceneId,
     nworld: int,
     allow_env0_broadcast: bool,
-    t0_pre_state: StateArrayMap,
+    t0_pre_state: StateArrayView,
 ) -> tuple[bool, list[str]]:
     """Verify raw 11-field checkpoint NPZ SHA and bitwise match against retained t0_pre_state (V6-2)."""
     errs: list[str] = []

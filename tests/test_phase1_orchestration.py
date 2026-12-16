@@ -156,7 +156,7 @@ def write_complete_timing_trial_artifact(
     }
     for f in TRACKED_SEVEN_FIELDS:
         wit_payload[f"final_{f}"] = np.ascontiguousarray(final_fields[f][-1], dtype=np.dtype("<f4"))
-    np.savez(str(wit_p), **wit_payload)
+    np.savez(str(wit_p), allow_pickle=False, **wit_payload)
     wit_sha = hashlib.sha256(wit_p.read_bytes()).hexdigest()
 
     t0_p = trials_dir / f"{spec.trial_spec_id}.t0_state.npz"
@@ -461,7 +461,7 @@ def test_v7_1_to_v7_4_real_writers_public_auditors_and_all_codex_counterexamples
     mal_p["warp_error_per_step"] = np.full(obs_sp.steps, 2**32, dtype=np.int64)
     mal_p["qpos"] = mal_p["qpos"].astype(np.float64)
     mal_tr_p = obs_dir / "malformed_trace.npz"
-    np.savez(str(mal_tr_p), **mal_p)
+    np.savez(str(mal_tr_p), allow_pickle=False, **mal_p)
     rec_mal_tr = obs_rec_ok.model_copy(update={
         "observe_trace_npz_rel": str(mal_tr_p.resolve().relative_to(tmp_path.resolve())),
         "observe_trace_npz_sha256": hashlib.sha256(mal_tr_p.read_bytes()).hexdigest(),
@@ -662,7 +662,7 @@ def test_v8_1_freeze_cli_shared_checkpoint_to_production_pins_and_none_binder(
     sh_n1 = next(c for c in contract.track3b1_cells if c.gpu_model == "V100" and c.scene == "sharpa_wave" and c.nworld == 1 and c.window == "t350_400_self")
     _, _, ckpt_state_n1 = build_consistent_state_and_fields(cell=sh_n1)
     src_ckpt_p = tmp_path / "staged_sharpa_t350_ckpt.npz"
-    np.savez(str(src_ckpt_p), **{k: np.ascontiguousarray(ckpt_state_n1[k], dtype=np.dtype("<f4")) for k in CONTINUATION_ELEVEN_FIELDS})
+    np.savez(str(src_ckpt_p), allow_pickle=False, **{k: np.ascontiguousarray(ckpt_state_n1[k], dtype=np.dtype("<f4")) for k in CONTINUATION_ELEVEN_FIELDS})
     ckpt_sha = hashlib.sha256(src_ckpt_p.read_bytes()).hexdigest()
     monkeypatch.setattr(track1_stage_mod, "STAGE3A_T350_CKPT_SHA256", ckpt_sha)
     monkeypatch.setattr(inputs_mod, "STAGE3A_T350_CKPT_SHA256", ckpt_sha)

@@ -18,6 +18,7 @@ from navprobe_stage3b.phase1_audit_csr import (
 )
 from navprobe_stage3b.phase1_inputs import (
     StateArrayMap,
+    StateArrayView,
     compute_eleven_field_state_sha256,
     verify_checkpoint_matches_t0_state,
     verify_saved_t0_continuation_npz,
@@ -162,8 +163,8 @@ def verify_trial_initial_t0_binding(
     timing_variant: TimingVariantId,
     approved_pins: ApprovedCellTimingPins,
     artifacts_root: pathlib.Path,
-    t0_pre: StateArrayMap,
-    t0_post: StateArrayMap,
+    t0_pre: StateArrayView,
+    t0_post: StateArrayView,
 ) -> tuple[bool, list[str]]:
     """Bind trial 11-field t0 state to certified deterministic anchor OR NONE input/checkpoint semantics (V7-3)."""
     errs: list[str] = []

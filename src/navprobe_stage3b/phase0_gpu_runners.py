@@ -27,7 +27,12 @@ from navprobe_stage3b.phase0_schema import (
 )
 from stage2_pkg.overlay_abi import GraphObserverState
 from stage2_pkg.overlay_loader import OverlaySession
-from stage2_pkg.protocols import MjDataProto, MjModelWarpProto, WarpArrayProto
+from stage2_pkg.protocols import (
+    MjDataProto,
+    MjModelWarpProto,
+    NDArrayF32,
+    WarpArrayProto,
+)
 from stage3_pkg.provenance import replay_isolated_cpu_kinematics
 from stage3_pkg.scenes import (
     PureWheelDetObserver,
@@ -161,7 +166,7 @@ def _run_scene_variant_trace(
             wheel_obs.reset_step_error()
         wp.synchronize()
 
-        cap_graph: object | None = None
+        cap_graph: wp.Graph | None = None
         if use_graph:
             with wp.ScopedCapture() as cap:
                 mjw.step(m, d)
@@ -195,12 +200,14 @@ def _run_scene_variant_trace(
             wp.synchronize()
 
         t0_post_sha = sha256_state_dict(capture_continuation_state(d))
-        per_step_snaps: list[dict[str, npt.NDArray[np.generic]]] = [snapshot_tracked_fields(d)]
+        per_step_snaps: list[dict[str, NDArrayF32]] = [snapshot_tracked_fields(d)]
         nacon_hist: list[int] = [int(np.asarray(d.nacon.numpy(), dtype=np.int32)[0])]
         if t0_post_sha == t0_pre_sha:
             for s in range(steps):
                 wp.copy(d.ctrl, d_ctrl_steps[s])
                 if use_graph:
+                    if cap_graph is None:
+                        raise RuntimeError("graph capture for the probe step produced no graph")
                     wp.capture_launch(cap_graph)
                 else:
                     mjw.step(m, d)

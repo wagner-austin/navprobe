@@ -249,7 +249,7 @@ def _live_run_track1_sim(
                 mjw.step(m, d)
             wp.synchronize()
             if cell.saves_self_t350_ckpt and (s_idx + 1) == 350:
-                np.savez(str(out_dir / f"{cell.gpu_model}__sharpa_wave__self_n1_t350_ckpt.npz"), **capture_continuation_state(d))
+                np.savez(str(out_dir / f"{cell.gpu_model}__sharpa_wave__self_n1_t350_ckpt.npz"), allow_pickle=False, **capture_continuation_state(d))
             for f, arr in snapshot_tracked_fields(d).items():
                 trace_lists[f].append(np.ascontiguousarray(arr, dtype=np.dtype("<f4")))
             nacon = int(d.nacon.numpy()[0])
@@ -535,7 +535,7 @@ def execute_track3b1_single_cell_live(
     }
     if sim_out.mug_bottom_z_kin is not None:
         save_map["mug_bottom_z_kin"] = sim_out.mug_bottom_z_kin
-    np.savez(str(trace_path), **save_map)
+    np.savez(str(trace_path), allow_pickle=False, **save_map)
     trace_sha = sha256_file_bytes(trace_path)
     final_sha = compute_final_seven_field_sha256(sim_out.trace_np)
     mj_or = int(np.bitwise_or.reduce(sim_out.mj_per_step))

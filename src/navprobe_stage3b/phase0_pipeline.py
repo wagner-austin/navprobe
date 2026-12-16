@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -48,7 +48,7 @@ SceneVariantLabel = Literal["W_eager", "W_graph", "U_graph", "PR_graph"]
 @dataclass(frozen=True)
 class SceneVariantOutput:
     trace_fields: dict[str, npt.NDArray[np.generic]]
-    final_fields: dict[str, npt.NDArray[np.generic]]
+    final_fields: Mapping[str, npt.NDArray[np.generic]]
     final_seven_field_sha256: str
     t0_pre_capture_sha256: str
     t0_post_restore_sha256: str
