@@ -13,7 +13,7 @@ import numpy as np
 import numpy.typing as npt
 from pydantic import Field, model_validator
 
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_constants import (
     ARCH_TO_INT,
     COHORT_EXPECTED_CUDART_MAJOR_MINOR,
     COHORT_PACKAGE_PINS,
@@ -25,16 +25,18 @@ from navprobe_stage3b.phase0_schema import (
     ArchSm,
     CohortId,
     Hpc3GpuModel,
-    OverlayBuildReceipt,
     ProbeStageId,
+    expected_trace_shapes,
+    gpu_name_matches_model,
+    is_hex64,
+)
+from navprobe_stage3b.phase0_schema import (
+    OverlayBuildReceipt,
     SlurmNodeContext,
     StageResourceCheck,
     StrictModel,
     VramReading,
     WarpRuntimeProvenance,
-    expected_trace_shapes,
-    gpu_name_matches_model,
-    is_hex64,
 )
 
 TRACKED_SEVEN_FIELDS: tuple[str, ...] = (

@@ -9,7 +9,7 @@ import shutil
 import numpy as np
 import pytest
 
-from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
+from navprobe_stage3b.phase0_constants import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
 from navprobe_stage3b.phase1_audit import audit_rollout_artifact_from_disk
 from navprobe_stage3b.phase1_audit_archive import (
     audit_stage3a_archive_reference_edge_from_disk,

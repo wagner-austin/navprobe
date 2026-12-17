@@ -52,8 +52,8 @@ def live_run_track2_trial_sim(
     import warp as wp
 
     from stage2_pkg.cupti_profiler import LiveCuptiSession
-    from stage2_pkg.overlay_abi import GraphObserverState
-    from stage2_pkg.overlay_loader import OverlaySession, summarize_observe_history
+    from stage2_pkg.overlay_abi import GraphObserverState, summarize_observe_history
+    from stage2_pkg.overlay_loader import OverlaySession
     from stage2_pkg.protocols import WarpArrayProto
     from stage3_pkg.phase_b_schema import parse_timing_variant
     from stage3_pkg.scenes import (

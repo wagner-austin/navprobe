@@ -17,7 +17,8 @@ from navprobe_stage3b.phase0_compare import (
     TRACKED_SEVEN_FIELDS,
     compare_native_trajectories,
 )
-from navprobe_stage3b.phase0_schema import CohortId, CuptiProbeResult, Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import CohortId, Hpc3GpuModel
+from navprobe_stage3b.phase0_schema import CuptiProbeResult
 from stage2_pkg.cupti_profiler import LiveCuptiSession
 from stage2_pkg.overlay_abi import GraphObserverState
 from stage2_pkg.overlay_loader import OverlaySession

@@ -25,6 +25,16 @@ from navprobe_stage3b.phase0_compare import (
     evaluate_stage_resource_guard,
     verify_scene_closure_manifest,
 )
+from navprobe_stage3b.phase0_constants import (
+    ARCH_TO_INT,
+    COHORT_PACKAGE_PINS,
+    PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+    PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+    ProbeStageId,
+    expected_trace_shapes,
+    expected_trace_word_count,
+    parse_driver_major,
+)
 from navprobe_stage3b.phase0_pipeline import (
     PhysicalWitnessReading,
     ProbeLaunchHooks,
@@ -34,24 +44,16 @@ from navprobe_stage3b.phase0_pipeline import (
     execute_scene_probe_sequence,
 )
 from navprobe_stage3b.phase0_schema import (
-    ARCH_TO_INT,
-    COHORT_PACKAGE_PINS,
-    PINNED_STAGE3A_SCENE_CLOSURE_FILES,
-    PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
     CapabilityProbeRecord,
     CuptiProbeResult,
     ImageRecord,
     OverlayBuildReceipt,
-    ProbeStageId,
     SceneProbeParityResult,
     SlurmNodeContext,
     StageResourceCheck,
     VramReading,
     WarpRuntimeProvenance,
     WitnessInjectionResult,
-    expected_trace_shapes,
-    expected_trace_word_count,
-    parse_driver_major,
 )
 from stage2_pkg.schema import CuptiDropQueryResult, CuptiProfileReport, CuptiTopKernel
 

@@ -24,23 +24,25 @@ from navprobe_stage3b.phase0_compare import (
     evaluate_stage_resource_guard,
     verify_scene_closure_manifest,
 )
+from navprobe_stage3b.phase0_constants import (
+    ARCH_TO_INT,
+    COHORT_PACKAGE_PINS,
+    GPU_MODEL_EXPECTED_ARCH,
+    ArchSm,
+    CohortId,
+    Hpc3GpuModel,
+    ProbeStageId,
+)
+from navprobe_stage3b.phase0_cupti_runner import run_cupti_probe_live
 from navprobe_stage3b.phase0_gpu_runners import (
-    run_cupti_probe_live,
     run_scene_probe_live,
     run_witness_injection_live,
 )
 from navprobe_stage3b.phase0_pipeline import ProbeLaunchHooks, execute_probe_pipeline
 from navprobe_stage3b.phase0_schema import (
-    ARCH_TO_INT,
-    COHORT_PACKAGE_PINS,
-    GPU_MODEL_EXPECTED_ARCH,
-    ArchSm,
     CapabilityProbeRecord,
-    CohortId,
-    Hpc3GpuModel,
     ImageRecord,
     OverlayBuildReceipt,
-    ProbeStageId,
     SlurmNodeContext,
     StageResourceCheck,
     VramReading,

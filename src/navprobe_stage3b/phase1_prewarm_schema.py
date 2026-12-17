@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from navprobe_stage3b.phase0_schema import Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import Hpc3GpuModel
 from navprobe_stage3b.phase1_schema import Phase1NodeRunProvenance
 from navprobe_stage3b.phase1_types import (
     Phase1GpuTelemetrySnapshot,

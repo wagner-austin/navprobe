@@ -11,7 +11,7 @@ from typing import Literal
 import numpy as np
 
 from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
-from navprobe_stage3b.phase0_schema import Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import Hpc3GpuModel
 from navprobe_stage3b.phase1_audit import resolve_cell_endpoint_pins
 from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, KinematicRecomputeFn
 from navprobe_stage3b.phase1_audit_edges import (

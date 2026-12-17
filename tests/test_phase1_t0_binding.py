@@ -15,7 +15,7 @@ from test_phase1_runtime import build_consistent_state_and_fields
 import navprobe_stage3b.phase1_exec_track1_stage as track1_stage_mod
 import navprobe_stage3b.phase1_inputs as inputs_mod
 import navprobe_stage3b.phase1_t0_binding as t0_binding_mod
-from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
+from navprobe_stage3b.phase0_constants import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
 from navprobe_stage3b.phase1_exec_track2_job import (
     build_approved_cell_timing_pins_from_job_anchors,

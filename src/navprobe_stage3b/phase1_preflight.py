@@ -16,16 +16,18 @@ from navprobe_stage3b.phase0_compare import (
     verify_prelaunch_prerequisites,
     verify_scene_closure_manifest,
 )
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_constants import (
     GPU_MODEL_EXPECTED_ARCH,
     ArchSm,
     Hpc3GpuModel,
+    is_hex64,
+)
+from navprobe_stage3b.phase0_schema import (
     ImageRecord,
     OverlayBuildReceipt,
     SlurmNodeContext,
     VramReading,
     WarpRuntimeProvenance,
-    is_hex64,
 )
 from navprobe_stage3b.phase1_audit import (
     audit_rollout_artifact_from_disk,

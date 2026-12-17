@@ -13,7 +13,11 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, ArchSm, Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import (
+    GPU_MODEL_EXPECTED_ARCH,
+    ArchSm,
+    Hpc3GpuModel,
+)
 from navprobe_stage3b.phase1_audit import (
     audit_rollout_artifact_from_disk,
     resolve_cell_endpoint_pins,

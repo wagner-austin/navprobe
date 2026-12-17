@@ -18,7 +18,7 @@ from test_phase1_runtime import (
     write_complete_rollout_fixture,
 )
 
-from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
+from navprobe_stage3b.phase0_constants import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
 from navprobe_stage3b.phase1_audit_trials import audit_timing_trial_from_disk
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
 from navprobe_stage3b.phase1_exec_track1 import (

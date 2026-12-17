@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import pathlib
 
-from navprobe_stage3b.phase0_schema import (
-    GPU_MODEL_EXPECTED_ARCH,
-)
+from navprobe_stage3b.phase0_constants import GPU_MODEL_EXPECTED_ARCH
 from navprobe_stage3b.phase1_audit import (
     audit_rollout_artifact_from_disk,
     resolve_cell_endpoint_pins,

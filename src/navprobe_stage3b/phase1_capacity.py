@@ -5,7 +5,11 @@ from __future__ import annotations
 import random
 from typing import Literal
 
-from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, ArchSm, Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import (
+    GPU_MODEL_EXPECTED_ARCH,
+    ArchSm,
+    Hpc3GpuModel,
+)
 from navprobe_stage3b.phase1_edges import make_cell_id
 from navprobe_stage3b.phase1_schema import (
     Phase1DeviceBufferPredictionRow,

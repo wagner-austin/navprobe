@@ -19,7 +19,7 @@ from navprobe_stage4.schema import (
     Stage4CellSpec,
     Stage4FailureReceipt,
 )
-from navprobe_stage4.witness import Float64Array, KinematicWitnessArrays
+from navprobe_stage4.witness import KinematicWitnessArrays
 
 
 def save_t0_state_npz(
@@ -221,7 +221,6 @@ def persist_and_finalize_rollout(
 
 
 __all__ = [
-    "Float64Array",
     "RawRolloutBundle",
     "build_partial_bundle",
     "persist_and_finalize_rollout",

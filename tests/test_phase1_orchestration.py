@@ -17,10 +17,12 @@ from test_phase1_runtime import (
     write_complete_rollout_fixture,
 )
 
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_constants import (
     COHORT_PACKAGE_PINS,
     PINNED_STAGE3A_SCENE_CLOSURE_FILES,
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+)
+from navprobe_stage3b.phase0_schema import (
     ImageRecord,
     OverlayBuildReceipt,
     SlurmNodeContext,

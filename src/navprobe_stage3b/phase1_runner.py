@@ -12,7 +12,7 @@ from collections.abc import Mapping
 import numpy as np
 from numpy.typing import NDArray
 
-from navprobe_stage3b.phase0_schema import Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import Hpc3GpuModel
 from navprobe_stage3b.phase1_schema import Phase1VramGuardProfile
 from navprobe_stage3b.phase1_types import (
     SCENE_FIELD_DIMS,

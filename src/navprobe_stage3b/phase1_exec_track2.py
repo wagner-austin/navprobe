@@ -14,7 +14,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH
+from navprobe_stage3b.phase0_constants import GPU_MODEL_EXPECTED_ARCH
 from navprobe_stage3b.phase1_audit_csr import (
     compare_raw_contact_multisets_csr,
     compute_final_seven_field_sha256,

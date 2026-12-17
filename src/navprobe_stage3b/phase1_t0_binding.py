@@ -6,7 +6,7 @@ import pathlib
 
 import numpy as np
 
-from navprobe_stage3b.phase0_schema import is_hex64
+from navprobe_stage3b.phase0_constants import is_hex64
 from navprobe_stage3b.phase1_audit import resolve_contained_path
 from navprobe_stage3b.phase1_inputs import (
     StateArrayView,

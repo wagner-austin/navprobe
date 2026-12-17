@@ -9,7 +9,7 @@ import pathlib
 import numpy as np
 from numpy.typing import NDArray
 
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_constants import (
     GPU_MODEL_EXPECTED_ARCH,
     Hpc3GpuModel,
     is_hex64,

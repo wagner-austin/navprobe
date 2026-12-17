@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pathlib
 
-from navprobe_stage3b.phase0_schema import is_hex64
+from navprobe_stage3b.phase0_constants import is_hex64
 from navprobe_stage3b.phase1_audit import resolve_contained_path
 from navprobe_stage3b.phase1_audit_trials_cupti import audit_cupti_trial_from_disk
 from navprobe_stage3b.phase1_audit_trials_obs import (

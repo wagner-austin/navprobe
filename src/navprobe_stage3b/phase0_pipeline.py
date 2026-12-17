@@ -17,23 +17,25 @@ from navprobe_stage3b.phase0_compare import (
     evaluate_stage_resource_guard,
     verify_prelaunch_prerequisites,
 )
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_constants import (
     EXPECTED_PROBE_SCENES,
     GPU_MODEL_EXPECTED_ARCH,
     ArchSm,
-    CapabilityProbeRecord,
     CohortId,
-    CuptiProbeResult,
     Hpc3GpuModel,
-    OverlayBuildReceipt,
     ProbeStageId,
+    parse_driver_major,
+)
+from navprobe_stage3b.phase0_schema import (
+    CapabilityProbeRecord,
+    CuptiProbeResult,
+    OverlayBuildReceipt,
     SceneProbeParityResult,
     SlurmNodeContext,
     StageResourceCheck,
     VramReading,
     WarpRuntimeProvenance,
     WitnessInjectionResult,
-    parse_driver_major,
 )
 from stage3_pkg.schema import SIGNED_FLOOR_THRESHOLD_M
 

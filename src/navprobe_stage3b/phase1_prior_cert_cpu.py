@@ -7,12 +7,8 @@ import pathlib
 from typing import Literal
 
 from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
-from navprobe_stage3b.phase0_schema import (
-    GPU_MODEL_EXPECTED_ARCH,
-    Hpc3GpuModel,
-    ImageRecord,
-    OverlayBuildReceipt,
-)
+from navprobe_stage3b.phase0_constants import GPU_MODEL_EXPECTED_ARCH, Hpc3GpuModel
+from navprobe_stage3b.phase0_schema import ImageRecord, OverlayBuildReceipt
 from navprobe_stage3b.phase1_audit import resolve_contained_path
 from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, KinematicRecomputeFn
 from navprobe_stage3b.phase1_audit_edges import (

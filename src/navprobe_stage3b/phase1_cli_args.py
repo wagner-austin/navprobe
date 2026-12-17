@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Literal
 
-from navprobe_stage3b.phase0_schema import Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import Hpc3GpuModel
 from navprobe_stage3b.phase1_types import ExecutionLadderStage, SceneId
 
 

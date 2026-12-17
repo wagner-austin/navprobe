@@ -8,7 +8,7 @@ from typing import Literal
 
 import numpy as np
 
-from navprobe_stage3b.phase0_schema import Hpc3GpuModel, is_hex64
+from navprobe_stage3b.phase0_constants import Hpc3GpuModel, is_hex64
 from navprobe_stage3b.phase1_schema import (
     Phase1RatioSummary,
     Phase1Track3b2TrialSpec,

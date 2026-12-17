@@ -14,9 +14,7 @@ import warp as wp
 
 from navprobe_stage3b.build_overlay import sha256_file
 from navprobe_stage3b.phase0_compare import TRACKED_SEVEN_FIELDS
-from navprobe_stage3b.phase0_cupti_runner import run_cupti_probe_live
 from navprobe_stage3b.phase0_pipeline import (
-    CAPABILITY_SCOPE_NOTE,
     PhysicalWitnessReading,
     SceneVariantLabel,
     SceneVariantOutput,
@@ -322,9 +320,6 @@ def run_scene_probe_live(
 
 
 __all__ = [
-    "CAPABILITY_SCOPE_NOTE",
-    "SceneVariantOutput",
-    "run_cupti_probe_live",
     "run_scene_probe_live",
     "run_witness_injection_live",
 ]

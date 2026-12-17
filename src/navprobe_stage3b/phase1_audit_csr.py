@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from pydantic import Field
 
 from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_constants import (
     PINNED_STAGE3A_SCENE_CLOSURE_FILES,
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
 )

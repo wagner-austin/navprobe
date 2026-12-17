@@ -14,14 +14,14 @@ import subprocess
 import sys
 import tarfile
 
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_constants import (
     ARCH_TO_INT,
     COHORT_EXPECTED_CUDART_MAJOR_MINOR,
     PINNED_OVERLAY_UPSTREAM_HEADERS_SHA256,
     ArchSm,
     CohortId,
-    OverlayBuildReceipt,
 )
+from navprobe_stage3b.phase0_schema import OverlayBuildReceipt
 
 
 def sha256_file(path: pathlib.Path) -> str:

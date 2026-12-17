@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, ArchSm, Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import (
+    GPU_MODEL_EXPECTED_ARCH,
+    ArchSm,
+    Hpc3GpuModel,
+)
 from navprobe_stage3b.phase1_capacity import (
     build_device_buffer_prediction_table,
     build_track3b2_schedule_manifest,
@@ -13,8 +17,6 @@ from navprobe_stage3b.phase1_edges import (
     build_stage3a_archive_reference_edges,
     build_track3b1_comparison_edges,
     make_cell_id,
-    validate_comparison_edge,
-    validate_comparison_edge_graph,
 )
 from navprobe_stage3b.phase1_schema import (
     Phase1BudgetAmendment,
@@ -36,16 +38,10 @@ from navprobe_stage3b.phase1_types import (
 __all__ = [
     "BASELINE_PHASE1_MODELS",
     "SCENE_SEVEN_FIELD_DIM",
-    "build_device_buffer_prediction_table",
     "build_phase1_budget_amendment",
     "build_phase1_frozen_contract",
     "build_phase1_vram_profiles",
-    "build_stage3a_archive_reference_edges",
     "build_track3b1_cells",
-    "build_track3b1_comparison_edges",
-    "build_track3b2_schedule_manifest",
-    "validate_comparison_edge",
-    "validate_comparison_edge_graph",
 ]
 
 BASELINE_PHASE1_MODELS: tuple[Hpc3GpuModel, ...] = ("V100", "A30", "A100", "L40S")

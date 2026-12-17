@@ -25,7 +25,6 @@ from stage2_pkg.protocols import (
     WarpStreamProto,
 )
 from stage2_pkg.warp_runtime import stream_capture_state
-from stage3_pkg.provenance import sha256_file
 from stage3_pkg.schema import DispatchTargetAudit, SceneId
 from stage3_pkg.wheel_helper_kernel import accumulate_error_wp_kernel
 
@@ -433,7 +432,6 @@ __all__ = [
     "get_installed_packages",
     "load_scene_mjmodel",
     "restore_continuation_state",
-    "sha256_file",
     "sha256_state_dict",
     "snapshot_tracked_fields",
 ]

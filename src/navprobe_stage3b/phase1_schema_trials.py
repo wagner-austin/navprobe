@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from navprobe_stage3b.phase0_schema import ArchSm, Hpc3GpuModel
+from navprobe_stage3b.phase0_constants import ArchSm, Hpc3GpuModel
 from navprobe_stage3b.phase1_types import (
     CUDA128_CUPTI_DROP_SEMANTICS_NOTE,
     Phase1GpuTelemetrySnapshot,
