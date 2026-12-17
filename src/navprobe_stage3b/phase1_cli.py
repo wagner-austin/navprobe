@@ -8,7 +8,6 @@ from typing import Literal
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, ImageRecord
 from navprobe_stage3b.phase1_audit import (
-    audit_frozen_comparison_edge_from_disk,
     audit_rollout_artifact_from_disk,
     resolve_cell_endpoint_pins,
 )
@@ -16,6 +15,7 @@ from navprobe_stage3b.phase1_audit_archive import (
     audit_stage3a_archive_reference_edge_from_disk,
 )
 from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, KinematicRecomputeFn
+from navprobe_stage3b.phase1_audit_edges import audit_frozen_comparison_edge_from_disk
 from navprobe_stage3b.phase1_audit_trials import audit_cell_timing_from_disk
 from navprobe_stage3b.phase1_inputs import load_verified_input_manifest
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract

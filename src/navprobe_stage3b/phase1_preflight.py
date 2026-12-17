@@ -26,13 +26,15 @@ from navprobe_stage3b.phase0_schema import (
 )
 from navprobe_stage3b.phase1_audit import (
     audit_rollout_artifact_from_disk,
-    certify_completed_ladder_stages_from_disk,
     resolve_cell_endpoint_pins,
 )
 from navprobe_stage3b.phase1_audit_csr import (
     BaseHardwarePins,
     EndpointProvenancePins,
     KinematicRecomputeFn,
+)
+from navprobe_stage3b.phase1_audit_edges import (
+    certify_completed_ladder_stages_from_disk,
 )
 from navprobe_stage3b.phase1_capacity import MODEL_SLURM_PARTITION
 from navprobe_stage3b.phase1_inputs import (

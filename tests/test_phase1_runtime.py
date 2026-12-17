@@ -10,11 +10,7 @@ import numpy as np
 import pytest
 
 from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
-from navprobe_stage3b.phase1_audit import (
-    audit_frozen_comparison_edge_from_disk,
-    audit_rollout_artifact_from_disk,
-    certify_completed_ladder_stages_from_disk,
-)
+from navprobe_stage3b.phase1_audit import audit_rollout_artifact_from_disk
 from navprobe_stage3b.phase1_audit_archive import (
     audit_stage3a_archive_reference_edge_from_disk,
 )
@@ -29,6 +25,10 @@ from navprobe_stage3b.phase1_audit_csr import (
     evaluate_recomputed_physical_witnesses,
     load_rollout_npz_raw,
     validate_sharpa_tactile_sensor_metadata,
+)
+from navprobe_stage3b.phase1_audit_edges import (
+    audit_frozen_comparison_edge_from_disk,
+    certify_completed_ladder_stages_from_disk,
 )
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
 from navprobe_stage3b.phase1_inputs import (

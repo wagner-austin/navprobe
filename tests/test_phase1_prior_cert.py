@@ -21,15 +21,15 @@ from navprobe_stage3b.phase0_schema import (
     ImageRecord,
     OverlayBuildReceipt,
 )
-from navprobe_stage3b.phase1_audit import (
-    audit_frozen_comparison_edge_from_disk,
-    certify_completed_ladder_stages_from_disk,
-    resolve_cell_endpoint_pins,
-)
+from navprobe_stage3b.phase1_audit import resolve_cell_endpoint_pins
 from navprobe_stage3b.phase1_audit_csr import (
     BaseHardwarePins,
     EndpointProvenancePins,
     KinematicWitnessArrays,
+)
+from navprobe_stage3b.phase1_audit_edges import (
+    audit_frozen_comparison_edge_from_disk,
+    certify_completed_ladder_stages_from_disk,
 )
 from navprobe_stage3b.phase1_inputs import FrozenInputManifest, FrozenInputManifestEntry
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
