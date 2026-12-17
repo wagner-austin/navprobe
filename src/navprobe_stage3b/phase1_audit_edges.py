@@ -25,7 +25,7 @@ from navprobe_stage3b.phase1_audit_csr import (
     compare_raw_contact_multisets_csr,
     load_rollout_npz_raw,
 )
-from navprobe_stage3b.phase1_edges import validate_comparison_edge
+from navprobe_stage3b.phase1_edge_rules import validate_comparison_edge
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     validate_frozen_input_manifest_strict,

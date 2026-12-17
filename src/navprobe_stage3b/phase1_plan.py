@@ -13,10 +13,10 @@ from navprobe_stage3b.phase1_capacity import (
     build_device_buffer_prediction_table,
     build_track3b2_schedule_manifest,
 )
+from navprobe_stage3b.phase1_edge_rules import make_cell_id
 from navprobe_stage3b.phase1_edges import (
     build_stage3a_archive_reference_edges,
     build_track3b1_comparison_edges,
-    make_cell_id,
 )
 from navprobe_stage3b.phase1_schema import (
     Phase1BudgetAmendment,

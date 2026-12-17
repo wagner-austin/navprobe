@@ -10,7 +10,7 @@ from navprobe_stage3b.phase0_constants import (
     ArchSm,
     Hpc3GpuModel,
 )
-from navprobe_stage3b.phase1_edges import make_cell_id
+from navprobe_stage3b.phase1_edge_rules import make_cell_id
 from navprobe_stage3b.phase1_schema import (
     Phase1DeviceBufferPredictionRow,
     Phase1RetainedInvocationMemorySpec,

@@ -15,7 +15,7 @@ from navprobe_stage3b.phase1_capacity import (
     round_workspace_slot_bytes,
     simulate_pr_zero_scratch_pool_scenario_bytes,
 )
-from navprobe_stage3b.phase1_edges import validate_comparison_edge
+from navprobe_stage3b.phase1_edge_rules import validate_comparison_edge
 from navprobe_stage3b.phase1_plan import (
     BASELINE_PHASE1_MODELS,
     SCENE_SEVEN_FIELD_DIM,
