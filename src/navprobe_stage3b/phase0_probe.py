@@ -65,14 +65,11 @@ def _query_vram_reading(expected_gpu_uuid: str) -> VramReading:
 
 
 def _query_wp_pool_highwater_mib() -> tuple[float, Literal["wp.get_mempool_used_mem_high", "unavailable"]]:
-    if not hasattr(wp, "get_mempool_used_mem_high"):
+    dev = wp.get_device("cuda:0")
+    if not dev.is_mempool_supported:
         return 0.0, "unavailable"
-    try:
-        dev = wp.get_device("cuda:0")
-        raw_bytes = int(wp.get_mempool_used_mem_high(dev))
-        return float(raw_bytes) / (1024.0 * 1024.0), "wp.get_mempool_used_mem_high"
-    except Exception:
-        return 0.0, "unavailable"
+    raw_bytes = int(wp.get_mempool_used_mem_high(dev))
+    return float(raw_bytes) / (1024.0 * 1024.0), "wp.get_mempool_used_mem_high"
 
 
 def _fmt_ver_tuple(ver: object) -> str:

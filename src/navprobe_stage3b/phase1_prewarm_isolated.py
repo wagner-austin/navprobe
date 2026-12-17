@@ -375,7 +375,7 @@ def orchestrate_track3b2_prewarm_isolated(
         unit_sha = sha256_file_bytes(unit_out)
         try:
             u_rec = Phase1CacheWarmupUnitReceipt.model_validate_json(unit_out.read_text(encoding="utf-8"))
-        except Exception as exc:
+        except (OSError, ValueError) as exc:  # unreadable, or pydantic.ValidationError (a ValueError)
             failure_reason = f"prewarm_child_malformed_receipt:u{unit_index:02d}_{unit_spec_id}:{type(exc).__name__}"
             manifest_entries.append(
                 Phase1CacheWarmupManifestEntry(

@@ -102,8 +102,8 @@ def run_cupti_probe_live(
         wp.synchronize()
 
         sess = LiveCuptiSession()
-        sess.start()
         try:
+            sess.start()  # inside the try, so a partial start is undone by stop()
             wp.copy(d.ctrl, d_ctrl_steps[0])
             wp.capture_launch(cap.graph)
             wp.synchronize()

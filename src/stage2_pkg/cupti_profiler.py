@@ -205,7 +205,8 @@ def build_cupti_report_from_records(
 class LiveCuptiSession:
     """Manages live cupti-python activity collection enabled before CUDA Graph capture."""
 
-    _enabled: bool = False
+    # Activity kinds enabled so far, in order; stop() disables exactly these.
+    _enabled_kinds: list[object] = field(default_factory=list)
     records: list[RawCuptiRecord] = field(default_factory=list)
     warmup_invalid_timestamp_count: int = 0
     invalid_timestamp_count: int = 0
@@ -282,8 +283,8 @@ class LiveCuptiSession:
             cupti.ActivityKind.MEMCPY,
         ):
             cupti.activity_enable(ak)
+            self._enabled_kinds.append(ak)
         self._register_known_warp_contexts()
-        self._enabled = True
 
     def _query_drops(self, phase: str) -> list[CuptiDropQueryResult]:
         from cupti import cupti
@@ -381,17 +382,14 @@ class LiveCuptiSession:
         )
 
     def stop(self) -> None:
-        if not self._enabled:
+        """Disable every activity kind start() enabled, including after a partial start; a second call does nothing.
+
+        A failed disable raises: CUPTI left enabled would distort every later timing.
+        """
+        if not self._enabled_kinds:
             return
         from cupti import cupti
 
-        for ak in (
-            cupti.ActivityKind.CONCURRENT_KERNEL,
-            cupti.ActivityKind.MEMSET,
-            cupti.ActivityKind.MEMCPY,
-        ):
-            try:
-                cupti.activity_disable(ak)
-            except Exception:
-                pass
-        self._enabled = False
+        while self._enabled_kinds:
+            cupti.activity_disable(self._enabled_kinds[-1])
+            self._enabled_kinds.pop()
