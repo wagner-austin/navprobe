@@ -8,6 +8,7 @@ from typing import Literal
 import numpy as np
 import pytest
 
+from navprobe_stage3b.phase1_budget import build_phase1_budget_amendment
 from navprobe_stage3b.phase1_capacity import (
     MODEL_SLURM_PARTITION,
     compute_exact_scatter_input_bytes,
@@ -19,7 +20,6 @@ from navprobe_stage3b.phase1_edge_rules import validate_comparison_edge
 from navprobe_stage3b.phase1_plan import (
     BASELINE_PHASE1_MODELS,
     SCENE_SEVEN_FIELD_DIM,
-    build_phase1_budget_amendment,
     build_phase1_frozen_contract,
 )
 from navprobe_stage3b.phase1_schema import (
