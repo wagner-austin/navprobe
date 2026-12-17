@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import pathlib
 
 from navprobe_stage5.io_utils import sha256_file
-from navprobe_stage5.schema import RuntimeProvenanceRecord, Stage5Contract, VariantId
+from navprobe_stage5.receipts import Stage5SegmentPreflight
+from navprobe_stage5.schema import (
+    RuntimeProvenanceRecord,
+    SegmentId,
+    Stage5Contract,
+    VariantId,
+)
 
 
 def verify_file_digest(
@@ -28,8 +33,8 @@ def verify_preflight_receipt_on_disk(
     expected_preflight_sha256: str,
     contract: Stage5Contract,
     contract_sha256: str,
-    expected_segment: str,
-) -> dict[str, object]:
+    expected_segment: SegmentId,
+) -> None:
     """Fail-closed verification of orchestrator segment preflight receipt on disk."""
     out_res = out_dir.resolve()
     p = (out_res / preflight_rel).resolve()
@@ -43,21 +48,18 @@ def verify_preflight_receipt_on_disk(
             f"Preflight receipt SHA-256 mismatch ({preflight_rel}): "
             f"{actual_sha} != {expected_preflight_sha256}"
         )
-    obj = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(obj, dict):
-        raise ValueError(f"Malformed preflight receipt JSON: {p}")
+    preflight = Stage5SegmentPreflight.model_validate_json(p.read_text(encoding="utf-8"))
     checks = (
-        ("host", contract.host_limits.host),
-        ("gpu_uuid", contract.host_limits.gpu_uuid),
-        ("segment", expected_segment),
-        ("contract_sha256", contract_sha256),
-        ("harness_source_manifest_sha256", contract.harness_source_manifest_sha256),
-        ("venv_installed_tree_sha256", contract.venv_installed_tree_sha256),
+        ("host", preflight.host, contract.host_limits.host),
+        ("gpu_uuid", preflight.gpu_uuid, contract.host_limits.gpu_uuid),
+        ("segment", preflight.segment, expected_segment),
+        ("contract_sha256", preflight.contract_sha256, contract_sha256),
+        ("harness_source_manifest_sha256", preflight.harness_source_manifest_sha256, contract.harness_source_manifest_sha256),
+        ("venv_installed_tree_sha256", preflight.venv_installed_tree_sha256, contract.venv_installed_tree_sha256),
     )
-    for k, exp in checks:
-        if obj.get(k) != exp:
-            raise ValueError(f"Preflight receipt field {k!r} mismatch: {obj.get(k)!r} != {exp!r}")
-    return obj
+    for k, got, exp in checks:
+        if got != exp:
+            raise ValueError(f"Preflight receipt field {k!r} mismatch: {got!r} != {exp!r}")
 
 
 def verify_runtime_provenance_pins(

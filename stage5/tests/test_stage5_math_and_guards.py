@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import pathlib
 import subprocess
@@ -43,6 +42,7 @@ from navprobe_stage5.ppo import (
     configure_deterministic_cpu_torch,
     run_ppo_update,
 )
+from navprobe_stage5.receipts import write_cache_chain
 from navprobe_stage5.schema import (
     GpuTelemetrySnapshot,
     HostLimits,
@@ -50,18 +50,11 @@ from navprobe_stage5.schema import (
     RewardConfig,
 )
 from scipy.stats import trim_mean
-
-
-def _clean_tel(
-    *, uuid: str = "GPU-TEST-UUID", used: float = 100.0, free: float = 11000.0, reserved: float = 900.0, total: float = 12000.0
-) -> GpuTelemetrySnapshot:
-    return GpuTelemetrySnapshot(
-        captured_utc_iso="2026-12-13T00:00:00+00:00",
-        gpu_uuid=uuid, sm_clock_mhz=1200, mem_clock_mhz=6000, temp_c=42, power_w=25.0, gpu_util_pct=0,
-        mem_used_mib=used, mem_free_mib=free, mem_reserved_mib=reserved, mem_total_mib=total,
-        accounting_residual_mib=abs((used + free + reserved) - total),
-        telemetry_ok=True, unavailable_fields=(), error="",
-    )
+from stage5_receipt_fixtures import (
+    cache_chain_row,
+    clean_telemetry,
+    write_segment_preflight,
+)
 
 
 def test_independent_gae_terminal_truncation_boundary_and_async_resets() -> None:
@@ -400,7 +393,7 @@ def test_nvidia_smi_10col_dual_vram_live_pipe_drain_and_telemetry_exception(tmp_
         env=dict(os.environ),
         watchdog_s=10.0,
         max_total_device_used_mib=10240.0,
-        telemetry_fn=lambda _t: _clean_tel(),
+        telemetry_fn=lambda _t: clean_telemetry(),
         poll_interval_s=0.05,
         stdout_log_path=tmp_path / "verbose.out",
         stderr_log_path=tmp_path / "verbose.err",
@@ -438,19 +431,15 @@ def test_option_a_cache_chain_warp_isolation_and_venv_tree_hash(tmp_path: pathli
     (cuda_dir / "c.bin").write_bytes(b"cubin-1")
     post0_x = persist_cache_snapshot(cache_dir=xdg_dir, out_dir=out_dir, manifest_rel="cache_manifests/i0_post_x.tsv")
     post0_c = persist_cache_snapshot(cache_dir=cuda_dir, out_dir=out_dir, manifest_rel="cache_manifests/i0_post_c.tsv")
-    (out_dir / "host_preflight_diphtheria_seg1_none_and_pr.json").write_text(
-        json.dumps({"host": "diphtheria", "segment": "seg1_none_and_pr", "contract_sha256": contract_sha, "planned_item_count": 1, "cache_run_id": run_id}),
-        encoding="utf-8",
+    write_segment_preflight(
+        out_dir, segment="seg1_none_and_pr", contract_sha256=contract_sha, cache_run_id=run_id, planned_item_count=1
     )
-    (out_dir / "host_cache_chain_diphtheria_seg1_none_and_pr.json").write_text(
-        json.dumps([{
-            "order": 0, "item_id": "item0", "cache_run_id": run_id, "cache_cohort_id": "NONE_W", "cache_role": "cohort_first_empty",
-            "pre_xdg_entries": pre0_x.entries, "pre_xdg_sha256": pre0_x.tree_sha256, "pre_xdg_manifest_rel": pre0_x.manifest_rel,
-            "pre_cuda_entries": pre0_c.entries, "pre_cuda_sha256": pre0_c.tree_sha256, "pre_cuda_manifest_rel": pre0_c.manifest_rel,
-            "post_exit_xdg_entries": post0_x.entries, "post_exit_xdg_sha256": post0_x.tree_sha256, "post_exit_xdg_manifest_rel": post0_x.manifest_rel,
-            "post_exit_cuda_entries": post0_c.entries, "post_exit_cuda_sha256": post0_c.tree_sha256, "post_exit_cuda_manifest_rel": post0_c.manifest_rel,
-        }]),
-        encoding="utf-8",
+    write_cache_chain(
+        out_dir / "host_cache_chain_diphtheria_seg1_none_and_pr.json",
+        [cache_chain_row(
+            order=0, item_id="item0", cache_run_id=run_id, cache_cohort_id="NONE_W", cache_role="cohort_first_empty",
+            pre=(pre0_x, pre0_c), post_exit=(post0_x, post0_c),
+        )],
     )
     items = [CacheChainItem(0, "item0", run_id, "NONE_W", "cohort_first_empty", 0, 0, EMPTY_CACHE_TREE_SHA256, EMPTY_CACHE_TREE_SHA256, pre0_x.manifest_rel, pre0_c.manifest_rel)]
     assert verify_segment_cache_chain(segment_name="seg1_none_and_pr", host_name="diphtheria", items=items, out_dir=out_dir, expected_contract_sha256=contract_sha) == run_id

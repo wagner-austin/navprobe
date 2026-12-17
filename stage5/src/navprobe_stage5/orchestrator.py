@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
-import json
 import os
 import pathlib
 import sys
@@ -13,7 +12,7 @@ import time
 import uuid
 from collections.abc import Callable
 
-from navprobe_harness.cache_store import persist_cache_snapshot
+from navprobe_harness.cache_store import CacheRoleId, persist_cache_snapshot
 from navprobe_harness.gpu_host import (
     ResidentComputeProcess,
     exclusive_gpu_lock,
@@ -31,6 +30,12 @@ from navprobe_stage5.online_gates import (
     OnlineStopGateError,
     check_online_required_eval_edges,
     check_online_required_train_edges,
+)
+from navprobe_stage5.receipts import (
+    Stage5CacheChainRow,
+    Stage5SegmentPreflight,
+    render_segment_preflight,
+    write_cache_chain,
 )
 from navprobe_stage5.schema import (
     EvalRunRecord,
@@ -208,30 +213,30 @@ def run_segment(
 
         utc_stamp = datetime.datetime.now(tz=datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
         cache_run_id = f"{segment}_{utc_stamp}_{uuid.uuid4().hex[:8]}"
-        preflight_obj = {
-            "schema_version": "stage5_segment_preflight_v2",
-            "captured_utc_iso": datetime.datetime.now(tz=datetime.UTC).isoformat(),
-            "host": limits.host,
-            "gpu_uuid": limits.gpu_uuid,
-            "segment": segment,
-            "cache_run_id": cache_run_id,
-            "contract_sha256": contract_sha,
-            "harness_source_manifest_sha256": harness_sha,
-            "venv_root": str(venv_root),
-            "venv_leaf_count": venv_leaf_count,
-            "venv_installed_tree_sha256": venv_tree_sha,
-            "planned_item_count": planned_count,
-            "resident_compute_apps": [a.model_dump() for a in apps],
-            "telemetry_pre": tel_pre.model_dump(),
-            "vram_pre": vram_pre.model_dump(),
-        }
+        preflight = Stage5SegmentPreflight(
+            schema_version="stage5_segment_preflight_v2",
+            captured_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
+            host=limits.host,
+            gpu_uuid=limits.gpu_uuid,
+            segment=segment,
+            cache_run_id=cache_run_id,
+            contract_sha256=contract_sha,
+            harness_source_manifest_sha256=harness_sha,
+            venv_root=str(venv_root),
+            venv_leaf_count=venv_leaf_count,
+            venv_installed_tree_sha256=venv_tree_sha,
+            planned_item_count=planned_count,
+            resident_compute_apps=apps,
+            telemetry_pre=tel_pre,
+            vram_pre=vram_pre,
+        )
         preflight_rel = f"host_preflight_{limits.host}_{segment}.json"
         preflight_path = out_dir / preflight_rel
-        preflight_bytes = (json.dumps(preflight_obj, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        preflight_bytes = render_segment_preflight(preflight)
         preflight_path.write_bytes(preflight_bytes)
         preflight_sha = hashlib.sha256(preflight_bytes).hexdigest()
 
-        chain_rows: list[dict[str, object]] = []
+        chain_rows: list[Stage5CacheChainRow] = []
         chain_path = out_dir / f"host_cache_chain_{limits.host}_{segment}.json"
         completed_ids: list[str] = []
 
@@ -241,7 +246,7 @@ def run_segment(
             order: int,
             item_id: str,
             cohort_id: str,
-            cache_role: str,
+            cache_role: CacheRoleId,
             watchdog_s: float,
         ) -> None:
             remaining = seg_cap_s - (time.monotonic() - t_seg0)
@@ -351,29 +356,29 @@ def run_segment(
                 )
 
             chain_rows.append(
-                {
-                    "order": order,
-                    "item_id": item_id,
-                    "cache_run_id": cache_run_id,
-                    "cache_cohort_id": cohort_id,
-                    "cache_role": cache_role,
-                    "pre_xdg_entries": pre_tuple[0],
-                    "pre_xdg_sha256": pre_tuple[1],
-                    "pre_xdg_manifest_rel": pre_tuple[2],
-                    "pre_cuda_entries": pre_tuple[3],
-                    "pre_cuda_sha256": pre_tuple[4],
-                    "pre_cuda_manifest_rel": pre_tuple[5],
-                    "post_exit_xdg_entries": post_x.entries,
-                    "post_exit_xdg_sha256": post_x.tree_sha256,
-                    "post_exit_xdg_manifest_rel": post_x.manifest_rel,
-                    "post_exit_cuda_entries": post_c.entries,
-                    "post_exit_cuda_sha256": post_c.tree_sha256,
-                    "post_exit_cuda_manifest_rel": post_c.manifest_rel,
-                    "elapsed_s": round(res.elapsed_s, 3),
-                    "peak_device_used_mib": res.peak_device_used_mib,
-                }
+                Stage5CacheChainRow(
+                    order=order,
+                    item_id=item_id,
+                    cache_run_id=cache_run_id,
+                    cache_cohort_id=cohort_id,
+                    cache_role=cache_role,
+                    pre_xdg_entries=pre_tuple[0],
+                    pre_xdg_sha256=pre_tuple[1],
+                    pre_xdg_manifest_rel=pre_tuple[2],
+                    pre_cuda_entries=pre_tuple[3],
+                    pre_cuda_sha256=pre_tuple[4],
+                    pre_cuda_manifest_rel=pre_tuple[5],
+                    post_exit_xdg_entries=post_x.entries,
+                    post_exit_xdg_sha256=post_x.tree_sha256,
+                    post_exit_xdg_manifest_rel=post_x.manifest_rel,
+                    post_exit_cuda_entries=post_c.entries,
+                    post_exit_cuda_sha256=post_c.tree_sha256,
+                    post_exit_cuda_manifest_rel=post_c.manifest_rel,
+                    elapsed_s=round(res.elapsed_s, 3),
+                    peak_device_used_mib=res.peak_device_used_mib,
+                )
             )
-            chain_path.write_text(json.dumps(chain_rows, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            write_cache_chain(chain_path, chain_rows)
             completed_ids.append(item_id)
             print(
                 f"SEG_ITEM_OK {segment} {item_id} elapsed={res.elapsed_s:.2f}s "

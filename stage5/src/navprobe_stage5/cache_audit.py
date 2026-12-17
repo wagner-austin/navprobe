@@ -1,8 +1,7 @@
-"""Persisted canonical cache-leaf manifests, deduplicated content-addressed blob store, and cache-chain verifier."""
+"""Stage 5 segment cache-chain verifier: the preflight, the chain rows and every persisted manifest they name."""
 
 from __future__ import annotations
 
-import json
 import pathlib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -12,6 +11,8 @@ from navprobe_harness.cache_store import (
     CacheRoleId,
     verify_persisted_cache_manifest,
 )
+
+from navprobe_stage5.receipts import CACHE_CHAIN, Stage5SegmentPreflight
 
 
 @dataclass(frozen=True)
@@ -43,55 +44,49 @@ def verify_segment_cache_chain(
     preflight_p = out_dir / f"host_preflight_{host_name}_{segment_name}.json"
     if not preflight_p.is_file():
         raise FileNotFoundError(f"Missing mandatory segment preflight receipt: {preflight_p}")
-    pre_obj = json.loads(preflight_p.read_text(encoding="utf-8"))
-    if not isinstance(pre_obj, dict):
-        raise ValueError(f"Malformed segment preflight receipt: {preflight_p}")
-    if pre_obj.get("host") != host_name or pre_obj.get("segment") != segment_name:
+    preflight = Stage5SegmentPreflight.model_validate_json(preflight_p.read_text(encoding="utf-8"))
+    if preflight.host != host_name or preflight.segment != segment_name:
         raise ValueError(f"Preflight host/segment mismatch in {preflight_p}")
-    if pre_obj.get("contract_sha256") != expected_contract_sha256:
+    if preflight.contract_sha256 != expected_contract_sha256:
         raise ValueError(f"Preflight contract_sha256 mismatch in {preflight_p}")
-    if pre_obj.get("planned_item_count") != len(items):
+    if preflight.planned_item_count != len(items):
         raise ValueError(
             f"Preflight planned_item_count mismatch in {preflight_p}: "
-            f"{pre_obj.get('planned_item_count')!r} != {len(items)}"
+            f"{preflight.planned_item_count} != {len(items)}"
         )
-    cache_run_id = pre_obj.get("cache_run_id")
-    if not isinstance(cache_run_id, str) or not cache_run_id.strip():
-        raise ValueError(f"Preflight missing cache_run_id in {preflight_p}")
+    cache_run_id = preflight.cache_run_id
 
     chain_p = out_dir / f"host_cache_chain_{host_name}_{segment_name}.json"
     if not chain_p.is_file():
         raise FileNotFoundError(f"Missing mandatory cache chain file: {chain_p}")
-    rows = json.loads(chain_p.read_text(encoding="utf-8"))
-    if not isinstance(rows, list) or len(rows) != len(items):
+    rows = CACHE_CHAIN.validate_json(chain_p.read_text(encoding="utf-8"))
+    if len(rows) != len(items):
         raise ValueError(
             f"Cache chain length mismatch in {chain_p}: expected {len(items)}"
         )
 
     prev_post_exit: dict[str, tuple[int, str, int, str]] = {}
     for item, row in zip(items, rows, strict=True):
-        if not isinstance(row, dict):
-            raise ValueError(f"Malformed cache chain row for {item.item_id}")
         if item.cache_run_id != cache_run_id:
             raise ValueError(
                 f"Record cache_run_id {item.cache_run_id!r} != preflight {cache_run_id!r} on {item.item_id}"
             )
         if (
-            row.get("order") != item.order
-            or row.get("item_id") != item.item_id
-            or row.get("cache_run_id") != cache_run_id
-            or row.get("cache_cohort_id") != item.cache_cohort_id
-            or row.get("cache_role") != item.cache_role
+            row.order != item.order
+            or row.item_id != item.item_id
+            or row.cache_run_id != cache_run_id
+            or row.cache_cohort_id != item.cache_cohort_id
+            or row.cache_role != item.cache_role
         ):
             raise ValueError(f"Cache chain row identity/order/role mismatch on {item.item_id}")
 
         pre_tuple = (
-            row.get("pre_xdg_entries"),
-            row.get("pre_xdg_sha256"),
-            row.get("pre_xdg_manifest_rel"),
-            row.get("pre_cuda_entries"),
-            row.get("pre_cuda_sha256"),
-            row.get("pre_cuda_manifest_rel"),
+            row.pre_xdg_entries,
+            row.pre_xdg_sha256,
+            row.pre_xdg_manifest_rel,
+            row.pre_cuda_entries,
+            row.pre_cuda_sha256,
+            row.pre_cuda_manifest_rel,
         )
         expected_pre = (
             item.xdg_init_entries,
@@ -117,33 +112,17 @@ def verify_segment_cache_chain(
             expected_sha256=item.cuda_pre_sha256,
         )
 
-        post_x_n = row.get("post_exit_xdg_entries")
-        post_x_sha = row.get("post_exit_xdg_sha256")
-        post_x_rel = row.get("post_exit_xdg_manifest_rel")
-        post_c_n = row.get("post_exit_cuda_entries")
-        post_c_sha = row.get("post_exit_cuda_sha256")
-        post_c_rel = row.get("post_exit_cuda_manifest_rel")
-        if (
-            not isinstance(post_x_n, int)
-            or not isinstance(post_x_sha, str)
-            or not isinstance(post_x_rel, str)
-            or not isinstance(post_c_n, int)
-            or not isinstance(post_c_sha, str)
-            or not isinstance(post_c_rel, str)
-        ):
-            raise ValueError(f"Malformed post_exit cache chain fields on {item.item_id}")
-
         verify_persisted_cache_manifest(
             out_dir=out_dir,
-            manifest_rel=post_x_rel,
-            expected_entries=post_x_n,
-            expected_sha256=post_x_sha,
+            manifest_rel=row.post_exit_xdg_manifest_rel,
+            expected_entries=row.post_exit_xdg_entries,
+            expected_sha256=row.post_exit_xdg_sha256,
         )
         verify_persisted_cache_manifest(
             out_dir=out_dir,
-            manifest_rel=post_c_rel,
-            expected_entries=post_c_n,
-            expected_sha256=post_c_sha,
+            manifest_rel=row.post_exit_cuda_manifest_rel,
+            expected_entries=row.post_exit_cuda_entries,
+            expected_sha256=row.post_exit_cuda_sha256,
         )
 
         if item.cache_role == "cohort_first_empty":
@@ -169,5 +148,10 @@ def verify_segment_cache_chain(
                     f"Broken cohort cache chain before {item.item_id}: "
                     f"expected {expected_prev}, got {actual_pre}"
                 )
-        prev_post_exit[item.cache_cohort_id] = (post_x_n, post_x_sha, post_c_n, post_c_sha)
+        prev_post_exit[item.cache_cohort_id] = (
+            row.post_exit_xdg_entries,
+            row.post_exit_xdg_sha256,
+            row.post_exit_cuda_entries,
+            row.post_exit_cuda_sha256,
+        )
     return cache_run_id

@@ -27,7 +27,6 @@ from navprobe_stage5.orchestrator import run_segment
 from navprobe_stage5.schema import (
     EnvConfig,
     EvalRunRecord,
-    GpuTelemetrySnapshot,
     HostLimits,
     OnlineStopVerdict,
     PlannedEvalRun,
@@ -35,6 +34,7 @@ from navprobe_stage5.schema import (
     PpoConfig,
     RewardConfig,
     RuntimeProvenanceRecord,
+    SegmentId,
     Stage5Contract,
     TrainRunRecord,
     VariantId,
@@ -45,15 +45,7 @@ from navprobe_stage5.sim_backend import (
     StepResult,
     resolve_wheel_scene_xml,
 )
-
-
-def _clean_tel(uuid: str = "GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4") -> GpuTelemetrySnapshot:
-    return GpuTelemetrySnapshot(
-        captured_utc_iso="2026-12-13T00:00:00+00:00",
-        gpu_uuid=uuid, sm_clock_mhz=1200, mem_clock_mhz=6000, temp_c=42, power_w=25.0, gpu_util_pct=0,
-        mem_used_mib=100.0, mem_free_mib=11000.0, mem_reserved_mib=900.0, mem_total_mib=12000.0,
-        accounting_residual_mib=0.0, telemetry_ok=True, unavailable_fields=(), error="",
-    )
+from stage5_receipt_fixtures import clean_telemetry, write_segment_preflight
 
 
 def _xml_and_cfg() -> tuple[pathlib.Path, EnvConfig, PpoConfig, RewardConfig]:
@@ -390,7 +382,7 @@ def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: p
                 segment="seg1_none_and_pr", contract_path=c_path, expected_contract_sha256=c_sha,
                 harness_root=harness_root, harness_manifest=h_man, expected_harness_manifest_sha256=h_man_sha,
                 scratch_root=tmp_path / "scratch", assets_root=tmp_path, out_dir=out_dir,
-                telemetry_fn=lambda _t: _clean_tel(), apps_fn=lambda: (),
+                telemetry_fn=lambda _t: clean_telemetry(), apps_fn=lambda: (),
                 worker_cmd_override=lambda _m, iid, prel, psha: [sys.executable, str(child_script), iid, prel, psha, str(out_dir)],
                 verify_venv_tree=False,
             )
@@ -458,16 +450,17 @@ def test_end_to_end_evaluator_and_coherent_tamper_counterexamples(tmp_path: path
     out_dir.mkdir()
 
     pre_shas: dict[str, tuple[str, str]] = {}
-    for seg_name in ("seg1_none_and_pr", "seg2_all_w", "seg3_heldout_eval"):
-        rel = f"host_preflight_diphtheria_{seg_name}.json"
-        p_pre = out_dir / rel
-        p_pre.write_text(json.dumps({
-            "host": "diphtheria", "gpu_uuid": contract.host_limits.gpu_uuid, "segment": seg_name,
-            "contract_sha256": c_sha, "harness_source_manifest_sha256": "c" * 64, "venv_installed_tree_sha256": "1" * 64,
-        }), encoding="utf-8")
-        pre_shas[seg_name] = (rel, sha256_file(p_pre))
+    segment_items: tuple[tuple[SegmentId, int], ...] = (
+        ("seg1_none_and_pr", sum(t.segment == "seg1_none_and_pr" for t in trains)),
+        ("seg2_all_w", sum(t.segment == "seg2_all_w" for t in trains)),
+        ("seg3_heldout_eval", len(evals)),
+    )
+    for seg_name, n_items in segment_items:
+        pre_shas[seg_name] = write_segment_preflight(
+            out_dir, segment=seg_name, contract_sha256=c_sha, cache_run_id="r", planned_item_count=n_items,
+        )
 
-    tel = _clean_tel()
+    tel = clean_telemetry()
     vg = VramGuardVerdict(passed=True, host="diphtheria", phase="post_run", total_device_used_mib=100.0, total_device_free_mib=11000.0, wp_pool_highwater_mib=0.0, wp_pool_highwater_source="cpu", reasons=())
     for tr in trains:
         b = CpuMujocoBackend(xml_p, nworld=4)
