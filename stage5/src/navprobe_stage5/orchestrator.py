@@ -19,13 +19,14 @@ from navprobe_harness.gpu_host import (
     exclusive_gpu_lock,
     query_resident_compute_apps,
 )
+from navprobe_harness.staging import verify_staged_harness
 
 from navprobe_stage5.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
     run_monitored_subprocess,
 )
-from navprobe_stage5.io_utils import sha256_file, verify_harness_source_manifest
+from navprobe_stage5.io_utils import STAGE5_STAGED_PACKAGES, sha256_file
 from navprobe_stage5.online_gates import (
     OnlineStopGateError,
     check_online_required_eval_edges,
@@ -142,8 +143,11 @@ def run_segment(
     contract = Stage5Contract.model_validate_json(contract_path.read_text(encoding="utf-8"))
     if expected_harness_manifest_sha256 != contract.harness_source_manifest_sha256:
         raise ValueError("Supplied harness manifest SHA disagrees with contract")
-    harness_sha = verify_harness_source_manifest(
-        harness_root, harness_manifest, contract.harness_source_manifest_sha256
+    harness_sha = verify_staged_harness(
+        harness_root=harness_root,
+        manifest_path=harness_manifest,
+        expected_manifest_sha256=contract.harness_source_manifest_sha256,
+        packages=STAGE5_STAGED_PACKAGES,
     )
     limits = contract.host_limits
     out_dir.mkdir(parents=True, exist_ok=True)

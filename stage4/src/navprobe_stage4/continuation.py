@@ -15,6 +15,7 @@ from navprobe_harness.cache_store import (
     snapshot_cache_dir_leaves,
 )
 from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute_apps
+from navprobe_harness.staging import verify_staged_harness
 
 from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.continuation_run3 import (
@@ -31,12 +32,12 @@ from navprobe_stage4.guards import (
 )
 from navprobe_stage4.orchestrator import evaluate_edge_from_loaded, run_cell_with_guards
 from navprobe_stage4.preflight import (
+    STAGE4_STAGED_PACKAGES,
     StrictLoadedTrace,
     extract_expected_stack_pins,
     load_trace_npz_strict,
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
-    verify_staged_harness_manifest,
 )
 from navprobe_stage4.schema import (
     HostId,
@@ -68,9 +69,12 @@ def run_host_continuation_segment(
     got_csha = sha256_file_bytes(contract_path)
     if got_csha != expected_contract_sha256:
         raise RuntimeError(f"Authoritative v5.2 contract SHA-256 mismatch: {got_csha} != {expected_contract_sha256}")
-    got_msha = verify_staged_harness_manifest(harness_root=harness_root, manifest_path=harness_manifest_path)
-    if got_msha != expected_harness_manifest_sha256:
-        raise RuntimeError(f"Authoritative v5.2 harness manifest SHA-256 mismatch: {got_msha} != {expected_harness_manifest_sha256}")
+    verify_staged_harness(
+        harness_root=harness_root,
+        manifest_path=harness_manifest_path,
+        expected_manifest_sha256=expected_harness_manifest_sha256,
+        packages=STAGE4_STAGED_PACKAGES,
+    )
 
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
     segs = raw.get("v5_2_continuation_segments")

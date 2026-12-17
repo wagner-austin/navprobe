@@ -18,6 +18,7 @@ import uuid
 import numpy as np
 from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
 from navprobe_harness.overlay import OverlayPRSession
+from navprobe_harness.staging import verify_module_under_root
 from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
 
@@ -30,7 +31,6 @@ from navprobe_stage4.guards import (
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
     verify_expected_stack_preflight,
-    verify_imported_module_under_root,
     verify_live_runtime_assertions,
 )
 from navprobe_stage4.rollout_io import (
@@ -224,7 +224,7 @@ def run_single_cell_live(
 
         venv_root = pathlib.Path(sys.prefix).resolve()
         for mod_name, mod_obj in (("warp", wp), ("mujoco_warp", mjw), ("mujoco", mujoco), ("numpy", np)):
-            verify_imported_module_under_root(getattr(mod_obj, "__file__", None), venv_root, mod_name)
+            verify_module_under_root(getattr(mod_obj, "__file__", None), venv_root, mod_name)
 
         wp.config.mode = "release"
         wp.config.enable_backward = False

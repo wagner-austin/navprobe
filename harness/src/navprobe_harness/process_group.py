@@ -16,6 +16,9 @@ from collections.abc import Callable
 # Sends a signal to a process group; os.killpg, or a test's stand-in.
 SignalGroupFn = Callable[[int, int], None]
 
+# How long the leader gets to be reaped once SIGKILL, which it cannot ignore, has been sent.
+KILL_REAP_TIMEOUT_S = 5.0
+
 
 def _signal_group(kill_group: SignalGroupFn, pgid: int, sig: int) -> None:
     """Signal the group; a group with no members left is already ended, and any other failure is raised."""
@@ -35,15 +38,15 @@ def terminate_process_group(
 
     SIGTERM goes to the group and the leader gets grace_s to exit. SIGKILL then goes to the
     group whether or not the leader exited, so no member that outlived the leader or ignored
-    SIGTERM is left running. A leader still alive grace_s after SIGKILL raises
-    subprocess.TimeoutExpired rather than hanging the caller. proc must have been started
-    with start_new_session=True.
+    SIGTERM is left running. A leader still alive KILL_REAP_TIMEOUT_S after SIGKILL (stuck in
+    the kernel) raises subprocess.TimeoutExpired rather than hanging the caller. proc must have
+    been started with start_new_session=True.
     """
     _signal_group(kill_group, proc.pid, signal.SIGTERM)
     try:
         status = proc.wait(timeout=grace_s)
     except subprocess.TimeoutExpired:
         _signal_group(kill_group, proc.pid, signal.SIGKILL)
-        return proc.wait(timeout=grace_s)
+        return proc.wait(timeout=KILL_REAP_TIMEOUT_S)
     _signal_group(kill_group, proc.pid, signal.SIGKILL)
     return status

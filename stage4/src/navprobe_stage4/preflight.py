@@ -17,6 +17,11 @@ from navprobe_harness.cache_store import (
     EMPTY_CACHE_TREE_SHA256,
     verify_persisted_cache_manifest,
 )
+from navprobe_harness.staging import (
+    staged_packages,
+    verify_staged_harness,
+    verify_staged_packages_loaded,
+)
 
 from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
 from navprobe_stage4.schema import (
@@ -38,33 +43,14 @@ from navprobe_stage4.witness import (
     expected_eleven_field_shapes,
 )
 
+# What a Stage 4 run stages, hashes and loads from <harness_root>/src.
+STAGE4_STAGED_PACKAGES = staged_packages("navprobe_stage4")
+
 
 def sha256_file_bytes(p: pathlib.Path) -> str:
     if not p.is_file():
         raise FileNotFoundError(f"Expected file missing: {p}")
     return hashlib.sha256(p.read_bytes()).hexdigest()
-
-
-def verify_staged_harness_manifest(
-    *,
-    harness_root: pathlib.Path,
-    manifest_path: pathlib.Path,
-) -> str:
-    """Rehash every staged harness file listed in harness_source_SHA256SUMS.txt before execution."""
-    manifest_sha = sha256_file_bytes(manifest_path)
-    lines = [ln.strip() for ln in manifest_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    if not lines:
-        raise ValueError(f"Empty harness source manifest: {manifest_path}")
-    for ln in lines:
-        parts = ln.split(None, 1)
-        if len(parts) != 2 or len(parts[0]) != 64:
-            raise ValueError(f"Malformed sha256sum line in {manifest_path}: {ln!r}")
-        exp_sha, rel = parts[0], parts[1].strip()
-        target = harness_root / rel
-        actual_sha = sha256_file_bytes(target)
-        if actual_sha != exp_sha:
-            raise RuntimeError(f"Staged harness file hash mismatch on {rel}: {actual_sha} != {exp_sha}")
-    return manifest_sha
 
 
 def _normalize_dist_name(name: str) -> str:
@@ -97,17 +83,6 @@ def compute_live_venv_tree_sha256() -> tuple[str, int, dict[str, str]]:
     return h.hexdigest(), len(dists), dists
 
 
-def verify_imported_module_under_root(mod_file: str | None, expected_root: pathlib.Path, label: str) -> pathlib.Path:
-    """Reject module-origin hijacking via inherited PYTHONPATH by verifying __file__ sits under expected_root."""
-    if not mod_file:
-        raise RuntimeError(f"Module {label} has no __file__ attribute")
-    resolved = pathlib.Path(mod_file).resolve()
-    root_res = expected_root.resolve()
-    if not resolved.is_relative_to(root_res):
-        raise RuntimeError(f"Module {label} loaded from {resolved}, outside expected root {root_res}")
-    return resolved
-
-
 def verify_expected_stack_preflight(
     *,
     cell_id: str,
@@ -120,22 +95,17 @@ def verify_expected_stack_preflight(
     expected_harness_manifest_sha256: str,
 ) -> Stage4PreflightReceipt:
     """Verify authoritative contract, staged harness, module origin, Python, installed tree SHA-256, warp .so, and overlay BEFORE wp.init()."""
-    import navprobe_stage4
-
     contract_sha = sha256_file_bytes(contract_path)
     if contract_sha != expected_contract_sha256:
         raise RuntimeError(f"Contract SHA-256 mismatch: {contract_sha} != {expected_contract_sha256}")
 
-    source_manifest_sha = verify_staged_harness_manifest(
-        harness_root=harness_root, manifest_path=harness_manifest_path
+    source_manifest_sha = verify_staged_harness(
+        harness_root=harness_root,
+        manifest_path=harness_manifest_path,
+        expected_manifest_sha256=expected_harness_manifest_sha256,
+        packages=STAGE4_STAGED_PACKAGES,
     )
-    if source_manifest_sha != expected_harness_manifest_sha256:
-        raise RuntimeError(
-            f"Harness manifest SHA-256 mismatch: {source_manifest_sha} != {expected_harness_manifest_sha256}"
-        )
-    mod_p = verify_imported_module_under_root(
-        getattr(navprobe_stage4, "__file__", None), harness_root / "src", "navprobe_stage4"
-    )
+    mod_p = verify_staged_packages_loaded(harness_root, STAGE4_STAGED_PACKAGES)["navprobe_stage4"]
 
     py_ver = platform.python_version()
     if py_ver != pins.python_version:

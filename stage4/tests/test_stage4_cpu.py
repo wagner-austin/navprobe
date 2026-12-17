@@ -448,9 +448,10 @@ def test_15_real_warp_wheel_kernel_construction_without_gpu() -> None:
     import subprocess
 
     assert "warp" not in sys.modules
-    assert "navprobe_stage4.wheel_kernel" not in sys.modules
+    assert "navprobe_harness.wheel_kernel" not in sys.modules
 
-    src_dir = pathlib.Path(__file__).resolve().parents[1] / "src"
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    src_path = f"{repo / 'stage4' / 'src'}:{repo / 'harness' / 'src'}"
     venvs_root = pathlib.Path("/home/corvis/scratch/navprobe-stage4/venvs")
     if not (venvs_root / "S0_BASE/bin/python").is_file():
         pytest.skip("Isolated Warp venvs not present on this host")
@@ -458,7 +459,7 @@ def test_15_real_warp_wheel_kernel_construction_without_gpu() -> None:
     probe = (
         "import inspect, warp as wp; "
         "from warp._src import context as wp_ctx; "
-        "from navprobe_stage4.wheel_kernel import accumulate_error_impl, accumulate_error_wp_kernel; "
+        "from navprobe_harness.wheel_kernel import accumulate_error_impl, accumulate_error_wp_kernel; "
         "assert wp_ctx.runtime is None, 'wp.init() must NOT be called'; "
         "assert isinstance(accumulate_error_wp_kernel, wp.Kernel); "
         "arg_types = accumulate_error_wp_kernel.adj.arg_types; "
@@ -472,7 +473,7 @@ def test_15_real_warp_wheel_kernel_construction_without_gpu() -> None:
         py = venvs_root / sid / "bin" / "python"
         res = subprocess.run(
             [str(py), "-c", probe],
-            env={"CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(src_dir), "PATH": "/usr/bin:/bin"},
+            env={"CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": src_path, "PATH": "/usr/bin:/bin"},
             capture_output=True, text=True, timeout=30, check=True,
         )
         assert res.stdout.strip().startswith("OK "), f"{sid}: unexpected output {res.stdout!r}"
@@ -592,31 +593,10 @@ def test_17_strict_raw_dtype_no_float64_collapse_and_no_silent_id_intersection(t
         load_trace_npz_strict(npz_bad_dtype, scene="unitree_g1_with_hands", expected_steps=2, expected_nworld=2)
 
 
-def test_18_preflight_source_origin_and_runtime_assertions_fail_closed(tmp_path: pathlib.Path) -> None:
-    """Modified source file, hijacked module origin, missing NVRTC, or wrong toolkit MUST fail closed."""
-    import hashlib
-
-    from navprobe_stage4.preflight import (
-        verify_imported_module_under_root,
-        verify_live_runtime_assertions,
-        verify_staged_harness_manifest,
-    )
+def test_18_preflight_runtime_assertions_fail_closed() -> None:
+    """Missing NVRTC or a wrong toolkit MUST fail closed."""
+    from navprobe_stage4.preflight import verify_live_runtime_assertions
     from navprobe_stage4.schema import ExpectedStackPins
-
-    f = tmp_path / "src" / "a.py"
-    f.parent.mkdir(parents=True)
-    f.write_text("x = 1\n", encoding="utf-8")
-    good_sha = hashlib.sha256(f.read_bytes()).hexdigest()
-    man = tmp_path / "manifest.txt"
-    man.write_text(f"{good_sha}  src/a.py\n", encoding="utf-8")
-    verify_staged_harness_manifest(harness_root=tmp_path, manifest_path=man)
-
-    f.write_text("x = 2\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="hash mismatch"):
-        verify_staged_harness_manifest(harness_root=tmp_path, manifest_path=man)
-
-    with pytest.raises(RuntimeError, match="outside expected root"):
-        verify_imported_module_under_root("/tmp/hijacked/navprobe_stage4/__init__.py", tmp_path / "src", "navprobe_stage4")
 
     pins = ExpectedStackPins(
         stack_id="S0_BASE", host="diphtheria", gpu_uuid="GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4",

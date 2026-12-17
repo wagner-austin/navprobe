@@ -8,6 +8,7 @@ import sys
 import time
 
 import pytest
+from navprobe_harness.staging import MANIFEST_NAME, stage_harness
 from navprobe_stage4.continuation import (
     evaluate_v5_2_continuation_matrix,
     run_host_continuation_segment,
@@ -209,10 +210,8 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
 
     # 1. Under v5.2.2, attempting to launch diphtheria_phase1c is REFUSED as unauthorized!
     hroot = tmp_path / "h"
-    hroot.mkdir()
-    (hroot / "s.py").write_text("x=1\n", encoding="utf-8")
-    mpath = tmp_path / "m.txt"
-    mpath.write_text(f"{_sha256_file(hroot / 's.py')}  s.py\n", encoding="utf-8")
+    stage_harness(stage_package="navprobe_stage4", out_root=hroot)
+    mpath = hroot / MANIFEST_NAME
     with pytest.raises(ValueError, match="Unauthorized continuation segment"):
         run_host_continuation_segment(
             contract_path=cpath, expected_contract_sha256=v522_csha, harness_root=hroot, harness_manifest_path=mpath,
@@ -478,10 +477,8 @@ def test_33_v5_2_3_immutable_run5_demure_import_and_unauthorized_refusals(tmp_pa
 
     # Unauthorized segment refusals for BOTH diphtheria_phase1c and demure under v5.2.3!
     hroot = tmp_path / "h"
-    hroot.mkdir()
-    (hroot / "s.py").write_text("x=1\n", encoding="utf-8")
-    mpath = tmp_path / "m.txt"
-    mpath.write_text(f"{_sha256_file(hroot / 's.py')}  s.py\n", encoding="utf-8")
+    stage_harness(stage_package="navprobe_stage4", out_root=hroot)
+    mpath = hroot / MANIFEST_NAME
     for blocked_seg in ("diphtheria_phase1c", "demure"):
         with pytest.raises(ValueError, match="Unauthorized continuation segment"):
             run_host_continuation_segment(

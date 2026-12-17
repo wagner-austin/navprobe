@@ -483,7 +483,7 @@ def test_option_a_cache_chain_warp_isolation_and_venv_tree_hash(tmp_path: pathli
     env["CUDA_VISIBLE_DEVICES"] = ""
     env["PYTHONPATH"] = str(src_root)
     proc = subprocess.run(
-        [sys.executable, "-c", "import sys, navprobe_stage5.ppo, navprobe_stage5.evaluator; assert 'warp' not in sys.modules; import navprobe_stage5.wheel_kernel, warp._src.context as wc; assert wc.runtime is None; print('OK')"],
+        [sys.executable, "-c", "import sys, navprobe_stage5.ppo, navprobe_stage5.evaluator; assert 'warp' not in sys.modules; import navprobe_harness.wheel_kernel, warp._src.context as wc; assert wc.runtime is None; print('OK')"],
         env=env, capture_output=True, text=True, check=True,
     )
     assert "OK" in proc.stdout

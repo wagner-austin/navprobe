@@ -1,4 +1,4 @@
-"""Shared deterministic NPZ writer, SHA-256 helper, manifest verifier, and HealthAbortError."""
+"""Shared deterministic NPZ writer, SHA-256 helper, the packages a Stage 5 run stages, and HealthAbortError."""
 
 from __future__ import annotations
 
@@ -10,10 +10,14 @@ import zipfile
 from collections.abc import Mapping, Sequence
 
 import numpy as np
+from navprobe_harness.staging import staged_packages
 from numpy.lib.format import write_array
 from numpy.typing import NDArray
 
 from navprobe_stage5.schema import FailureReceipt
+
+# What a Stage 5 run stages, hashes and loads from <harness_root>/src.
+STAGE5_STAGED_PACKAGES = staged_packages("navprobe_stage5")
 
 NpzArray = (
     NDArray[np.float32]
@@ -40,37 +44,6 @@ def save_deterministic_npz(
             info = zipfile.ZipInfo(filename=f"{k}.npy", date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_STORED
             zf.writestr(info, buf.getvalue())
-
-
-def verify_harness_source_manifest(
-    harness_root: pathlib.Path,
-    manifest_path: pathlib.Path,
-    expected_manifest_sha256: str,
-) -> str:
-    """Verify staged harness manifest SHA-256 and every listed source file under harness_root."""
-    actual_msha = sha256_file(manifest_path)
-    if actual_msha != expected_manifest_sha256:
-        raise ValueError(
-            f"Harness manifest SHA-256 mismatch: {actual_msha} != {expected_manifest_sha256}"
-        )
-    root = harness_root.resolve()
-    for ln in manifest_path.read_text(encoding="utf-8").splitlines():
-        s = ln.strip()
-        if not s:
-            continue
-        parts = s.split()
-        if len(parts) != 2:
-            raise ValueError(f"Malformed SHA256SUMS line: {ln!r}")
-        expected_digest, rel = parts[0], parts[1].lstrip("./")
-        fp = (root / rel).resolve()
-        if not fp.is_relative_to(root) or not fp.is_file():
-            raise FileNotFoundError(f"Missing staged harness file {rel} under {root}")
-        got = sha256_file(fp)
-        if got != expected_digest:
-            raise ValueError(
-                f"Harness file digest mismatch for {rel}: {got} != {expected_digest}"
-            )
-    return actual_msha
 
 
 class HealthAbortError(RuntimeError):

@@ -10,6 +10,7 @@ import sys
 import numpy as np
 import pytest
 from navprobe_harness.cache_store import CacheRoleId, persist_cache_snapshot
+from navprobe_harness.staging import MANIFEST_NAME, stage_harness
 from navprobe_stage4 import continuation as cont_mod
 from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.compare import Float32Array
@@ -529,11 +530,8 @@ def test_27_online_drift_gate_pass_and_stop_exit_4_without_gpu(tmp_path: pathlib
     assert callable(emit_cell)
 
     hroot = tmp_path / "harness"
-    hroot.mkdir()
-    (hroot / "stub.py").write_text("x = 1\n", encoding="utf-8")
-    mpath = tmp_path / "manifest.txt"
-    mpath.write_text(f"{_sha256_file(hroot / 'stub.py')}  stub.py\n", encoding="utf-8")
-    msha = _sha256_file(mpath)
+    msha = stage_harness(stage_package="navprobe_stage4", out_root=hroot)
+    mpath = hroot / MANIFEST_NAME
 
     with pytest.raises(ValueError, match="Unauthorized continuation segment"):
         run_host_continuation_segment(

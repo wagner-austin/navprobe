@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import textwrap
 from typing import Literal
@@ -14,6 +15,7 @@ import numpy as np
 import pytest
 from cpu_backend import CpuMujocoBackend
 from navprobe_harness.cache_store import EMPTY_CACHE_TREE_SHA256
+from navprobe_harness.staging import MANIFEST_NAME, stage_harness
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
 from navprobe_stage5.env_spec import generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
@@ -238,17 +240,9 @@ def test_eval_final_state_is_actual_moved_state_and_inactive_ctrl_zero(tmp_path:
     assert np.array_equal(recomp_f64.view(np.uint64), arrs["episode_returns_f64"].view(np.uint64))
 
 
-def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: pathlib.Path) -> None:
-    """Real OS subprocess orchestration halts after injected ALL_PR r0/r1 mismatch; later children NEVER launch."""
-    xml_p, env_cfg, ppo_cfg, reward_cfg = _xml_and_cfg()
-    harness_root = tmp_path / "harness"
-    (harness_root / "src").mkdir(parents=True)
-    src_repo = pathlib.Path(__file__).resolve().parents[1] / "src"
-    (harness_root / "dummy.py").write_text("x = 1\n", encoding="utf-8")
-    h_man = tmp_path / "harness_manifest.txt"
-    h_man.write_text(f"{sha256_file(harness_root / 'dummy.py')}  dummy.py\n", encoding="utf-8")
-    h_man_sha = sha256_file(h_man)
-
+def _seg1_contract(tmp_path: pathlib.Path, h_man_sha: str) -> tuple[Stage5Contract, pathlib.Path, str]:
+    """A seg1 contract of four ALL_PR train runs naming the staged harness manifest h_man_sha, written to tmp_path."""
+    _, env_cfg, ppo_cfg, reward_cfg = _xml_and_cfg()
     planned = (
         PlannedTrainRun(run_order=0, run_id="ALL_PR_s1001_r0", segment="seg1_none_and_pr", variant="ALL_PR", seed=1001, repeat="r0", cache_cohort_id="ALL_PR", cache_role="cohort_first_empty"),
         PlannedTrainRun(run_order=1, run_id="ALL_PR_s1001_r1", segment="seg1_none_and_pr", variant="ALL_PR", seed=1001, repeat="r1", cache_cohort_id="ALL_PR", cache_role="cohort_reuse"),
@@ -269,7 +263,58 @@ def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: p
     )
     c_path = tmp_path / "contract.json"
     c_path.write_text(contract.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    c_sha = sha256_file(c_path)
+    return contract, c_path, sha256_file(c_path)
+
+
+def _launch_worker(tmp_path: pathlib.Path, harness_root: pathlib.Path, h_man_sha: str, *, staged_path: bool) -> str:
+    """Run ``python -m navprobe_stage5.worker`` as the orchestrator does and return the last line it printed to stderr."""
+    tmp_path.mkdir()
+    _, c_path, c_sha = _seg1_contract(tmp_path, h_man_sha)
+    env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(harness_root / "src"), "PYTHONNOUSERSITE": "1"}
+    if not staged_path:
+        del env["PYTHONPATH"]
+    proc = subprocess.run(
+        [
+            sys.executable, "-m", "navprobe_stage5.worker", "--mode", "train",
+            "--contract", str(c_path), "--expected-contract-sha256", c_sha,
+            "--harness-root", str(harness_root), "--harness-manifest", str(harness_root / MANIFEST_NAME),
+            "--expected-harness-manifest-sha256", h_man_sha,
+            "--preflight-receipt-rel", "p.json", "--preflight-receipt-sha256", "0" * 64,
+            "--item-id", "not_a_planned_run", "--scratch-root", str(tmp_path / "scratch"),
+            "--assets-root", str(tmp_path / "assets"), "--out-dir", str(tmp_path / "out"),
+        ],
+        env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode != 0, proc.stdout
+    return proc.stderr.strip().splitlines()[-1]
+
+
+def test_worker_runs_only_a_complete_staged_harness_imported_from_its_root(tmp_path: pathlib.Path) -> None:
+    """Every staged harness check passes on a full staged copy, so the worker stops at the next check, the run id."""
+    root = tmp_path / "staged"
+    h_man_sha = stage_harness(stage_package="navprobe_stage5", out_root=root)
+    assert "  src/navprobe_harness/overlay.py\n" in (root / MANIFEST_NAME).read_text(encoding="utf-8")
+
+    assert _launch_worker(tmp_path / "full", root, h_man_sha, staged_path=True) == (
+        "ValueError: Unknown train run_id 'not_a_planned_run'"
+    )
+    assert _launch_worker(tmp_path / "origin", root, h_man_sha, staged_path=False).startswith(
+        "navprobe_harness.staging.StagedHarnessError: Module navprobe_stage5 loaded from "
+    )
+    (root / "src" / "navprobe_harness" / "wheel_kernel.py").unlink()
+    assert _launch_worker(tmp_path / "missing", root, h_man_sha, staged_path=True).startswith(
+        "navprobe_harness.staging.StagedHarnessError: Missing staged harness file src/navprobe_harness/wheel_kernel.py"
+    )
+
+
+def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: pathlib.Path) -> None:
+    """Real OS subprocess orchestration halts after injected ALL_PR r0/r1 mismatch; later children NEVER launch."""
+    xml_p = _xml_and_cfg()[0]
+    harness_root = tmp_path / "harness"
+    src_repo = pathlib.Path(__file__).resolve().parents[1] / "src"
+    h_man_sha = stage_harness(stage_package="navprobe_stage5", out_root=harness_root)
+    h_man = harness_root / MANIFEST_NAME
+    _, c_path, c_sha = _seg1_contract(tmp_path, h_man_sha)
 
     # Child script runs real CPU train loop (shifting seed on ALL_PR_s1001_r1 to inject a real mismatch) + verifies stripped PYTHONPATH!
     marker_dir = tmp_path / "launched_markers"
@@ -283,7 +328,7 @@ def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: p
             sys.path.insert(0, {str(src_repo)!r})
             sys.path.insert(0, {str(src_repo.parent / "tests")!r})
             from cpu_backend import CpuMujocoBackend
-            from navprobe_stage5.cache_audit import persist_cache_snapshot
+            from navprobe_harness.cache_store import persist_cache_snapshot
             from navprobe_stage5.loops import execute_train_loop
             from navprobe_stage5.schema import GpuTelemetrySnapshot, Stage5Contract, TrainRunRecord, VramGuardVerdict
 

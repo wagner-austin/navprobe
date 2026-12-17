@@ -21,6 +21,7 @@ from navprobe_harness.cache_store import (
 )
 from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute_apps
 from navprobe_harness.process_group import terminate_process_group
+from navprobe_harness.staging import verify_staged_harness
 
 from navprobe_stage4.compare import (
     compare_contact_multisets_csr,
@@ -32,11 +33,11 @@ from navprobe_stage4.guards import (
     validate_schedule_and_edges,
 )
 from navprobe_stage4.preflight import (
+    STAGE4_STAGED_PACKAGES,
     StrictLoadedTrace,
     extract_expected_stack_pins,
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
-    verify_staged_harness_manifest,
 )
 from navprobe_stage4.schema import (
     GpuTelemetrySnapshot,
@@ -294,11 +295,12 @@ def run_host_matrix(
     contract_sha = sha256_file_bytes(contract_path)
     if contract_sha != expected_contract_sha256:
         raise RuntimeError(f"Authoritative contract SHA-256 mismatch: {contract_sha} != {expected_contract_sha256}")
-    manifest_sha = verify_staged_harness_manifest(harness_root=harness_root, manifest_path=harness_manifest_path)
-    if manifest_sha != expected_harness_manifest_sha256:
-        raise RuntimeError(
-            f"Authoritative harness manifest SHA-256 mismatch: {manifest_sha} != {expected_harness_manifest_sha256}"
-        )
+    verify_staged_harness(
+        harness_root=harness_root,
+        manifest_path=harness_manifest_path,
+        expected_manifest_sha256=expected_harness_manifest_sha256,
+        packages=STAGE4_STAGED_PACKAGES,
+    )
 
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
     all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]

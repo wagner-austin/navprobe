@@ -21,6 +21,9 @@ environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+navprobe_harness = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

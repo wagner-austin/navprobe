@@ -14,7 +14,11 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from navprobe_harness.overlay_abi import OverlayCDLL, compute_pr_bucket_ladder, round_workspace_slot_bytes
+from navprobe_harness.overlay_abi import (
+    OverlayCDLL,
+    compute_pr_bucket_ladder,
+    round_workspace_slot_bytes,
+)
 from navprobe_harness.warp_hooks import (
     LaunchDeterministicFn,
     RunSortReduceFn,

@@ -10,13 +10,17 @@ import uuid
 
 import numpy as np
 from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
+from navprobe_harness.staging import (
+    verify_staged_harness,
+    verify_staged_packages_loaded,
+)
 
 from navprobe_stage5.eval_loop import execute_eval_loop
 from navprobe_stage5.guards import capture_gpu_telemetry, evaluate_dual_vram_guard
 from navprobe_stage5.io_utils import (
+    STAGE5_STAGED_PACKAGES,
     HealthAbortError,
     sha256_file,
-    verify_harness_source_manifest,
 )
 from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.provenance_audit import verify_preflight_receipt_on_disk
@@ -480,9 +484,13 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(
             "Supplied --expected-harness-manifest-sha256 disagrees with contract.harness_source_manifest_sha256"
         )
-    harness_sha = verify_harness_source_manifest(
-        args.harness_root, args.harness_manifest, contract.harness_source_manifest_sha256
+    harness_sha = verify_staged_harness(
+        harness_root=args.harness_root,
+        manifest_path=args.harness_manifest,
+        expected_manifest_sha256=contract.harness_source_manifest_sha256,
+        packages=STAGE5_STAGED_PACKAGES,
     )
+    verify_staged_packages_loaded(args.harness_root, STAGE5_STAGED_PACKAGES)
 
     if args.mode == "train":
         plan_t = next((r for r in contract.planned_train_runs if r.run_id == args.item_id), None)
