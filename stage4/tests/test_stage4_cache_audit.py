@@ -35,6 +35,7 @@ from navprobe_stage4.witness import (
     compute_final_seven_field_sha256,
     expected_eleven_field_shapes,
 )
+from stage4_contract_fixtures import common_wheels_19, stack_def, write_host_preflight
 
 
 def _zero_fields(n_frames: int, nworld: int) -> dict[str, Float32Array]:
@@ -76,23 +77,10 @@ def test_25_mandatory_chain_dedup_blobs_corruption_and_valid_shutdown_write_cont
     c2 = _mk(2, "phase1b_diphtheria_interventions", "S2_WARP119__g1_n9_s0_100__ALL_W__r0", "S2_WARP119", "r0", "S2_WARP119", "cohort_first_empty")
     c3 = _mk(3, "phase1c_diphtheria_post_intervention_drift_screen", "S0_BASE__g1_n9_s0_100__ALL_W__r2_drift", "S0_BASE", "r2_drift", "S0_BASE_r2_drift", "cohort_first_empty")
 
-    common_19 = [{"package": "mujoco", "version": "4.1.0"}, {"package": "numpy", "version": "2.5.5"}] + [
-        {"package": f"dep-{i:02d}", "version": "1.0.0"} for i in range(17)
-    ]
-
-    def _sdef(sid: str, wver: str) -> dict[str, object]:
-        return {
-            "stack_id": sid, "host": "diphtheria", "gpu_uuid": limits.gpu_uuid,
-            "gpu_arch": "sm_86", "driver_version": "615.78.08", "python_version": "3.12.15",
-            "warp_version": wver, "mujoco_warp_version": "4.1.0",
-            "venv_installed_tree_sha256": "e" * 64, "overlay_so_staged_rel": None, "overlay_so_sha256": None,
-            "warp_pins": {"warp_so_sha256": "f" * 64, "warp_clang_so_sha256": "1" * 64, "static_wp_cuda_toolkit_version": 12090},
-        }
-
     cp = tmp_path / "contract.json"
     cp.write_text(json.dumps({
-        "common_transitive_wheels_19": common_19,
-        "stacks": [_sdef("S0_BASE", "1.20.0+cu12"), _sdef("S2_WARP119", "1.19.0+cu12")],
+        "common_transitive_wheels_19": common_wheels_19(),
+        "stacks": [stack_def("S0_BASE"), stack_def("S2_WARP119", warp_version="1.19.0+cu12")],
         "planned_cells": [x.model_dump() for x in (c0, c1, c2, c3)],
         "planned_edges": [],
     }), encoding="utf-8")
@@ -249,7 +237,7 @@ def test_25_mandatory_chain_dedup_blobs_corruption_and_valid_shutdown_write_cont
 
     preflight_p = rdir / "host_preflight_diphtheria.json"
     chain_p = rdir / "host_cache_chain_diphtheria.json"
-    preflight_p.write_text(json.dumps({"host": "diphtheria", "contract_sha256": c_sha, "cache_run_id": run_id, "planned_cell_count": 4}), encoding="utf-8")
+    write_host_preflight(preflight_p, host="diphtheria", contract_sha256=c_sha, cache_run_id=run_id, planned_cell_count=4)
     chain_p.write_text(json.dumps(rows), encoding="utf-8")
 
     argv = [
@@ -271,10 +259,10 @@ def test_25_mandatory_chain_dedup_blobs_corruption_and_valid_shutdown_write_cont
     preflight_p.unlink()
     with pytest.raises(FileNotFoundError, match="Missing mandatory host preflight"):
         eval_main(argv)
-    preflight_p.write_text(json.dumps({"host": "diphtheria", "contract_sha256": c_sha, "cache_run_id": "WRONG_RUN_ID", "planned_cell_count": 4}), encoding="utf-8")
+    write_host_preflight(preflight_p, host="diphtheria", contract_sha256=c_sha, cache_run_id="WRONG_RUN_ID", planned_cell_count=4)
     with pytest.raises(ValueError, match="!= host preflight"):
         eval_main(argv)
-    preflight_p.write_text(json.dumps({"host": "diphtheria", "contract_sha256": c_sha, "cache_run_id": run_id, "planned_cell_count": 4}), encoding="utf-8")
+    write_host_preflight(preflight_p, host="diphtheria", contract_sha256=c_sha, cache_run_id=run_id, planned_cell_count=4)
 
     # 4) Corrupted blob payload in cache_blobs/ MUST fail closed!
     v2_blob = rdir / "cache_blobs" / v2_sha[:2] / v2_sha

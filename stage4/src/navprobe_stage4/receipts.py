@@ -1,12 +1,125 @@
-"""The receipt files a Stage 4 run writes beside its cell records: preflight provenance, failure, VRAM stop and timeout."""
+"""The receipt files a Stage 4 run writes beside its cell records.
+
+Per cell: preflight provenance, failure, VRAM stop and timeout. Per host: the preflight taken
+before the first cell, the cache chain row appended after each cell, and a continuation
+segment's run summary. Each file is written from its model and read back through it.
+"""
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+import pathlib
+from collections.abc import Sequence
+from typing import Annotated, Literal
 
-from pydantic import Field
+from navprobe_harness.cache_store import CacheRoleId
+from navprobe_harness.gpu_host import ResidentComputeProcess
+from pydantic import Field, TypeAdapter
 
-from navprobe_stage4.schema import HostId, StackId, StrictStage4Model
+from navprobe_stage4.schema import (
+    ExecutionPhaseId,
+    GpuTelemetrySnapshot,
+    HostId,
+    Sha256Hex,
+    StackId,
+    Stage4EdgeVerdict,
+    StrictStage4Model,
+)
+
+CacheRunId = Annotated[str, Field(pattern=r"\S")]
+
+
+class HostPreflight(StrictStage4Model):
+    """What a host recorded before its first cell: its GPU's resident processes and telemetry, the run's cache id and caps."""
+
+    host: HostId
+    gpu_uuid: str
+    cache_run_id: CacheRunId
+    contract_sha256: Sha256Hex
+    captured_utc_iso: str
+    resident_compute_apps: tuple[ResidentComputeProcess, ...]
+    telemetry: GpuTelemetrySnapshot
+    planned_cell_count: int = Field(gt=0)
+    host_wall_cap_minutes: int = Field(gt=0)
+    max_total_device_used_mib: float = Field(gt=0.0)
+    vram_poll_interval_s: float = Field(gt=0.0)
+    max_retries: int = Field(ge=0)
+
+
+class Stage4HostPreflight(HostPreflight):
+    """host_preflight_<host>.json of a full host run, which also states its VRAM monitor's limits and its cache policy."""
+
+    vram_monitor_scope_note: str
+    cache_policy: str
+
+
+class Stage4SegmentPreflight(HostPreflight):
+    """host_preflight_<host>.json of a continuation segment, which names its segment and execution phase."""
+
+    segment_id: str
+    execution_phase: ExecutionPhaseId
+
+
+# Either preflight, told apart by its fields.
+HOST_PREFLIGHT: TypeAdapter[Stage4HostPreflight | Stage4SegmentPreflight] = TypeAdapter(
+    Stage4HostPreflight | Stage4SegmentPreflight
+)
+
+
+class Stage4CacheChainRow(StrictStage4Model):
+    """One row of host_cache_chain_<host>.json: a cell's cache cohort, and its caches' leaves before it ran and after it exited."""
+
+    execution_order: int = Field(ge=0)
+    cell_id: str
+    cache_run_id: CacheRunId
+    cache_cohort_id: str
+    cache_role: CacheRoleId
+    pre_xdg_entries: int = Field(ge=0)
+    pre_xdg_sha256: Sha256Hex
+    pre_xdg_manifest_rel: str
+    pre_cuda_entries: int = Field(ge=0)
+    pre_cuda_sha256: Sha256Hex
+    pre_cuda_manifest_rel: str
+    post_exit_xdg_entries: int = Field(ge=0)
+    post_exit_xdg_sha256: Sha256Hex
+    post_exit_xdg_manifest_rel: str
+    post_exit_cuda_entries: int = Field(ge=0)
+    post_exit_cuda_sha256: Sha256Hex
+    post_exit_cuda_manifest_rel: str
+
+
+CACHE_CHAIN: TypeAdapter[tuple[Stage4CacheChainRow, ...]] = TypeAdapter(tuple[Stage4CacheChainRow, ...])
+
+
+def write_receipt(path: pathlib.Path, receipt: StrictStage4Model) -> None:
+    """Write a host receipt as indented JSON, its fields in the model's order."""
+    path.write_text(json.dumps(receipt.model_dump(mode="json"), indent=2) + "\n", encoding="utf-8")
+
+
+def write_cache_chain(path: pathlib.Path, rows: Sequence[Stage4CacheChainRow]) -> None:
+    """Rewrite the host's cache chain with every row so far, so it is whole after each cell."""
+    path.write_text(json.dumps([r.model_dump(mode="json") for r in rows], indent=2) + "\n", encoding="utf-8")
+
+# host_within_edges_<host>.json: the verdict of every stop edge the host evaluated, in order.
+HOST_WITHIN_EDGES: TypeAdapter[tuple[Stage4EdgeVerdict, ...]] = TypeAdapter(tuple[Stage4EdgeVerdict, ...])
+
+
+class Stage4SegmentRunSummary(StrictStage4Model):
+    """host_run_summary_<host>.json of a continuation segment that ran to its end."""
+
+    segment_id: str
+    host: HostId
+    execution_phase: ExecutionPhaseId
+    cache_run_id: CacheRunId
+    completed_cells: int = Field(ge=0)
+    planned_cells: int = Field(gt=0)
+    elapsed_wall_s: float = Field(ge=0.0)
+    host_wall_cap_s: float = Field(gt=0.0)
+    online_stop_edges_evaluated: int = Field(ge=0)
+    online_stop_edges_passed: int = Field(ge=0)
+    expected_online_stop_edge_ids: tuple[str, ...]
+    evaluated_online_stop_edge_ids: tuple[str, ...]
+    all_completed: bool
 
 
 class Stage4PreflightReceipt(StrictStage4Model):

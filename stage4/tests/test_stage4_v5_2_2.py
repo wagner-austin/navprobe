@@ -6,6 +6,7 @@ import json
 import pathlib
 import sys
 import time
+from collections.abc import Callable
 
 import pytest
 from navprobe_harness.staging import MANIFEST_NAME, stage_harness
@@ -29,7 +30,54 @@ from navprobe_stage4.schema import (
     Stage4CellSpec,
     Stage4EdgeSpec,
 )
-from test_stage4_continuation import _build_fixture, _sha256_file, _write_sha256sums
+from stage4_contract_fixtures import (
+    DEMURE_SEGMENT,
+    LAVENDER_SEGMENT,
+    P1C_SEGMENT,
+    archive_bindings,
+    continuation_segment,
+    sha256_file,
+    write_host_preflight,
+    write_segment_run_summary,
+)
+from test_stage4_continuation import _build_fixture
+
+# The one drift edge the Run 4 fixture's phase1c cell closes against its Run 3 baseline.
+DRIFT_EDGE_ID = "baseline_drift__S0_BASE__sharpa_n1_s0_600__ALL_W__r0_vs_r2"
+
+
+def _sealed_run4_bindings(
+    run4_dir: pathlib.Path, emit_cell: Callable[..., object], c4: Stage4CellSpec, *, run_id: str
+) -> dict[str, object]:
+    """Seal a Run 4 archive of the diphtheria drift screen (one cell, run under v5.2.1) and bind it as v5.2.2 does."""
+    csha, msha = "7" * 64, "8" * 64
+    sub = run4_dir / P1C_SEGMENT[0]
+    sub.mkdir(parents=True)
+    row = emit_cell(c4, sub, csha, msha, run_id, "615.78.08", "sm_86", "3.12.15", "4.1.0", 0.0)
+    write_host_preflight(
+        sub / "host_preflight_diphtheria.json", host="diphtheria", contract_sha256=csha,
+        cache_run_id=run_id, planned_cell_count=1, segment=P1C_SEGMENT,
+    )
+    (sub / "host_cache_chain_diphtheria.json").write_text(json.dumps([row], indent=2) + "\n", encoding="utf-8")
+    (sub / "host_within_edges_diphtheria.json").write_text("[]\n", encoding="utf-8")
+    write_segment_run_summary(
+        sub / "host_run_summary_diphtheria.json", segment_id=P1C_SEGMENT[0], host="diphtheria",
+        execution_phase=P1C_SEGMENT[1], cache_run_id=run_id, cell_count=1, stop_edge_ids=[DRIFT_EDGE_ID],
+    )
+    (sub / "launch_and_exit_receipt_diphtheria.txt").write_text(
+        f"host: diphtheria\nexpected_contract_sha256: {csha}\norchestrator_exit_code: 0\n", encoding="utf-8"
+    )
+    bindings = archive_bindings(
+        run4_dir, host="diphtheria", cell_ids_by_order=[(c4.execution_order, c4.cell_id)],
+        old_contract_sha256=csha, old_harness_manifest_sha256=msha, expected_cache_run_id=run_id,
+        subdir=P1C_SEGMENT[0],
+    )
+    bindings.update({
+        "expected_drift_edge_ids": [DRIFT_EDGE_ID],
+        "elapsed_gap_after_run3_s": 60,
+        "elapsed_gap_after_run3_note": "test fixture",
+    })
+    return bindings
 
 
 def test_29_worker_ld_library_path_helper_and_subprocess_env(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,32 +183,11 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
     })
     c_lav_shifted = c_lav.model_copy(update={"execution_order": c_lav.execution_order + 1})
 
-    v521_csha, v521_msha = "7" * 64, "8" * 64
     v522_msha = "9" * 64
     run4_rid = "v5_2_diphtheria_phase1c_run4_id"
     run4_dir = tmp_path / "run4_immutable"
-    r4_sub = run4_dir / "diphtheria_phase1c"
-    r4_sub.mkdir(parents=True)
-
-    p1c_row = emit_cell(c4, r4_sub, v521_csha, v521_msha, run4_rid, "615.78.08", "sm_86", "3.12.15", "4.1.0", 0.0)
-    (r4_sub / "host_preflight_diphtheria.json").write_text(
-        json.dumps({"host": "diphtheria", "contract_sha256": v521_csha, "cache_run_id": run4_rid, "planned_cell_count": 1}) + "\n",
-        encoding="utf-8",
-    )
-    (r4_sub / "host_cache_chain_diphtheria.json").write_text(json.dumps([p1c_row], indent=2) + "\n", encoding="utf-8")
-    (r4_sub / "host_within_edges_diphtheria.json").write_text("[]\n", encoding="utf-8")
-    (r4_sub / "host_run_summary_diphtheria.json").write_text(
-        json.dumps({
-            "segment_id": "diphtheria_phase1c", "cache_run_id": run4_rid, "all_completed": True,
-            "completed_cells": 1, "planned_cells": 1, "online_stop_edges_evaluated": 1, "online_stop_edges_passed": 1,
-        }) + "\n",
-        encoding="utf-8",
-    )
-    (r4_sub / "launch_and_exit_receipt_diphtheria.txt").write_text(
-        f"host: diphtheria\nexpected_contract_sha256: {v521_csha}\norchestrator_exit_code: 0\n",
-        encoding="utf-8",
-    )
-    run4_seal = _write_sha256sums(run4_dir)
+    r4_sub = run4_dir / P1C_SEGMENT[0]
+    run4_bindings = _sealed_run4_bindings(run4_dir, emit_cell, c4, run_id=run4_rid)
 
     raw_v522 = json.loads(cpath_base.read_text(encoding="utf-8"))
     raw_v522["schema_version"] = "stage4_contract_v5_2_2"
@@ -175,36 +202,15 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
             triggers_stop_on_diff=True,
         ).model_dump()
     )
-    raw_v522["immutable_run4_phase1c_bindings"] = {
-        "sha256sums_sha256": run4_seal,
-        "old_contract_sha256": v521_csha,
-        "old_harness_manifest_sha256": v521_msha,
-        "expected_cache_run_id": run4_rid,
-        "subdir": "diphtheria_phase1c",
-        "execution_orders": [c4.execution_order],
-        "expected_drift_edge_ids": ["baseline_drift__S0_BASE__sharpa_n1_s0_600__ALL_W__r0_vs_r2"],
-        "host_preflight_sha256": _sha256_file(r4_sub / "host_preflight_diphtheria.json"),
-        "host_cache_chain_sha256": _sha256_file(r4_sub / "host_cache_chain_diphtheria.json"),
-        "host_within_edges_sha256": _sha256_file(r4_sub / "host_within_edges_diphtheria.json"),
-        "host_run_summary_sha256": _sha256_file(r4_sub / "host_run_summary_diphtheria.json"),
-        "launch_and_exit_receipt_sha256": _sha256_file(r4_sub / "launch_and_exit_receipt_diphtheria.txt"),
-        "cell_bindings": {
-            c4.cell_id: {
-                "record_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_record.json"),
-                "trace_npz_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_trace.npz"),
-                "t0_state_npz_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_t0_state.npz"),
-                "preflight_receipt_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_preflight_receipt.json"),
-            }
-        },
-    }
+    raw_v522["immutable_run4_phase1c_bindings"] = run4_bindings
     # v5.2.2 ONLY authorizes demure and lavender prospectively (diphtheria_phase1c removed!)
     raw_v522["v5_2_continuation_segments"] = {
-        "demure": {"host": "demure", "execution_phase": "phase2_demure_observational", "host_wall_cap_minutes": 25, "execution_orders": [c_dem.execution_order, c_dem_r1.execution_order]},
-        "lavender": {"host": "lavender", "execution_phase": "phase3_lavender_observational", "host_wall_cap_minutes": 20, "execution_orders": [c_lav_shifted.execution_order]},
+        "demure": continuation_segment("demure", DEMURE_SEGMENT[1], 25, [c_dem.execution_order, c_dem_r1.execution_order]),
+        "lavender": continuation_segment("lavender", LAVENDER_SEGMENT[1], 20, [c_lav_shifted.execution_order]),
     }
     cpath = tmp_path / "stage4_contract_v5_2_2.json"
     cpath.write_text(json.dumps(raw_v522, indent=2) + "\n", encoding="utf-8")
-    v522_csha = _sha256_file(cpath)
+    v522_csha = sha256_file(cpath)
 
     # 1. Under v5.2.2, attempting to launch diphtheria_phase1c is REFUSED as unauthorized!
     hroot = tmp_path / "h"
@@ -213,7 +219,7 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
     with pytest.raises(ValueError, match="Unauthorized continuation segment"):
         run_host_continuation_segment(
             contract_path=cpath, expected_contract_sha256=v522_csha, harness_root=hroot, harness_manifest_path=mpath,
-            expected_harness_manifest_sha256=_sha256_file(mpath), segment_id="diphtheria_phase1c",
+            expected_harness_manifest_sha256=sha256_file(mpath), segment_id="diphtheria_phase1c",
             scratch_root=tmp_path / "sc", assets_root=assets, out_dir=tmp_path / "o_unauth", prior_run3_dir=run3_dir,
         )
 
@@ -221,11 +227,17 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
     dem_dir, lav_dir = cont_dir / "demure", cont_dir / "lavender"
     d0 = emit_cell(c_dem, dem_dir, v522_csha, v522_msha, "v5_2_2_dem_rid", "615.78.08", "sm_86", "3.12.12", "4.1.0", 0.0)
     d1 = emit_cell(c_dem_r1, dem_dir, v522_csha, v522_msha, "v5_2_2_dem_rid", "615.78.08", "sm_86", "3.12.12", "4.1.0", 0.0)
-    (dem_dir / "host_preflight_demure.json").write_text(json.dumps({"host": "demure", "contract_sha256": v522_csha, "cache_run_id": "v5_2_2_dem_rid", "planned_cell_count": 2}), encoding="utf-8")
+    write_host_preflight(
+        dem_dir / "host_preflight_demure.json", host="demure", contract_sha256=v522_csha,
+        cache_run_id="v5_2_2_dem_rid", planned_cell_count=2, segment=DEMURE_SEGMENT,
+    )
     (dem_dir / "host_cache_chain_demure.json").write_text(json.dumps([d0, d1]), encoding="utf-8")
 
     l0 = emit_cell(c_lav_shifted, lav_dir, v522_csha, v522_msha, "v5_2_2_lav_rid", "580.95.05", "sm_75", "3.12.12", "4.1.0", 0.0)
-    (lav_dir / "host_preflight_lavender.json").write_text(json.dumps({"host": "lavender", "contract_sha256": v522_csha, "cache_run_id": "v5_2_2_lav_rid", "planned_cell_count": 1}), encoding="utf-8")
+    write_host_preflight(
+        lav_dir / "host_preflight_lavender.json", host="lavender", contract_sha256=v522_csha,
+        cache_run_id="v5_2_2_lav_rid", planned_cell_count=1, segment=LAVENDER_SEGMENT,
+    )
     (lav_dir / "host_cache_chain_lavender.json").write_text(json.dumps([l0]), encoding="utf-8")
 
     payload, rc = evaluate_v5_2_continuation_matrix(
@@ -258,7 +270,10 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
     d1_ok = emit_cell(c_dem_r1, dem_dir, v522_csha, v522_msha, "v5_2_2_dem_rid", "615.78.08", "sm_86", "3.12.12", "4.1.0", 0.0)
     (dem_dir / "host_cache_chain_demure.json").write_text(json.dumps([d0, d1_ok]), encoding="utf-8")
     l_dup = emit_cell(c_lav_shifted, lav_dir, v522_csha, v522_msha, run4_rid, "580.95.05", "sm_75", "3.12.12", "4.1.0", 0.0)
-    (lav_dir / "host_preflight_lavender.json").write_text(json.dumps({"host": "lavender", "contract_sha256": v522_csha, "cache_run_id": run4_rid, "planned_cell_count": 1}), encoding="utf-8")
+    write_host_preflight(
+        lav_dir / "host_preflight_lavender.json", host="lavender", contract_sha256=v522_csha,
+        cache_run_id=run4_rid, planned_cell_count=1, segment=LAVENDER_SEGMENT,
+    )
     (lav_dir / "host_cache_chain_lavender.json").write_text(json.dumps([l_dup]), encoding="utf-8")
     with pytest.raises(ValueError, match="mutually distinct"):
         evaluate_v5_2_continuation_matrix(
@@ -268,7 +283,10 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
 
     # Restore valid lavender, then test tampered Run 4 file + tampered Run 4 SHA256SUMS.txt!
     l0_ok = emit_cell(c_lav_shifted, lav_dir, v522_csha, v522_msha, "v5_2_2_lav_rid", "580.95.05", "sm_75", "3.12.12", "4.1.0", 0.0)
-    (lav_dir / "host_preflight_lavender.json").write_text(json.dumps({"host": "lavender", "contract_sha256": v522_csha, "cache_run_id": "v5_2_2_lav_rid", "planned_cell_count": 1}), encoding="utf-8")
+    write_host_preflight(
+        lav_dir / "host_preflight_lavender.json", host="lavender", contract_sha256=v522_csha,
+        cache_run_id="v5_2_2_lav_rid", planned_cell_count=1, segment=LAVENDER_SEGMENT,
+    )
     (lav_dir / "host_cache_chain_lavender.json").write_text(json.dumps([l0_ok]), encoding="utf-8")
 
     (r4_sub / "host_run_summary_diphtheria.json").write_text('{"tampered": true}\n', encoding="utf-8")
@@ -401,77 +419,52 @@ def test_33_v5_2_3_immutable_run5_demure_import_and_unauthorized_refusals(tmp_pa
     c_lav_shifted = c_lav.model_copy(update={"execution_order": c_lav.execution_order + 1})
 
     # Immutable Run 4 (diphtheria_phase1c under v5.2.1 pins)
-    v521_csha, v521_msha, run4_rid = "7" * 64, "8" * 64, "v5_2_1_p1c_rid"
     run4_dir = tmp_path / "run4_imm"
-    r4_sub = run4_dir / "diphtheria_phase1c"
-    r4_sub.mkdir(parents=True)
-    p1c_row = emit_cell(c4, r4_sub, v521_csha, v521_msha, run4_rid, "615.78.08", "sm_86", "3.12.15", "4.1.0", 0.0)
-    (r4_sub / "host_preflight_diphtheria.json").write_text(json.dumps({"host": "diphtheria", "contract_sha256": v521_csha, "cache_run_id": run4_rid, "planned_cell_count": 1}) + "\n", encoding="utf-8")
-    (r4_sub / "host_cache_chain_diphtheria.json").write_text(json.dumps([p1c_row], indent=2) + "\n", encoding="utf-8")
-    (r4_sub / "host_within_edges_diphtheria.json").write_text("[]\n", encoding="utf-8")
-    (r4_sub / "host_run_summary_diphtheria.json").write_text(json.dumps({"segment_id": "diphtheria_phase1c", "cache_run_id": run4_rid, "all_completed": True, "completed_cells": 1, "planned_cells": 1, "online_stop_edges_evaluated": 1, "online_stop_edges_passed": 1}) + "\n", encoding="utf-8")
-    (r4_sub / "launch_and_exit_receipt_diphtheria.txt").write_text(f"host: diphtheria\nexpected_contract_sha256: {v521_csha}\norchestrator_exit_code: 0\n", encoding="utf-8")
-    run4_seal = _write_sha256sums(run4_dir)
+    run4_bindings = _sealed_run4_bindings(run4_dir, emit_cell, c4, run_id="v5_2_1_p1c_rid")
 
     # Immutable Run 5 (demure 2 cells under v5.2.2 pins)
     v522_csha, v522_msha, run5_rid = "5" * 64, "6" * 64, "v5_2_2_dem_rid"
     v523_msha = "4" * 64
     run5_dir = tmp_path / "run5_imm"
-    r5_sub = run5_dir / "demure"
+    r5_sub = run5_dir / DEMURE_SEGMENT[0]
     r5_sub.mkdir(parents=True)
+    dem_edge_id = "within_rep__OBS_DEMURE_S0__sharpa_n1_s0_600__ALL_W__r0_vs_r1"
     d0 = emit_cell(c_dem, r5_sub, v522_csha, v522_msha, run5_rid, "615.78.08", "sm_86", "3.12.12", "4.1.0", 0.0)
     d1 = emit_cell(c_dem_r1, r5_sub, v522_csha, v522_msha, run5_rid, "615.78.08", "sm_86", "3.12.12", "4.1.0", 0.0)
-    (r5_sub / "host_preflight_demure.json").write_text(json.dumps({"host": "demure", "contract_sha256": v522_csha, "cache_run_id": run5_rid, "planned_cell_count": 2}) + "\n", encoding="utf-8")
+    write_host_preflight(
+        r5_sub / "host_preflight_demure.json", host="demure", contract_sha256=v522_csha,
+        cache_run_id=run5_rid, planned_cell_count=2, segment=DEMURE_SEGMENT,
+    )
     (r5_sub / "host_cache_chain_demure.json").write_text(json.dumps([d0, d1], indent=2) + "\n", encoding="utf-8")
     (r5_sub / "host_within_edges_demure.json").write_text("[]\n", encoding="utf-8")
-    (r5_sub / "host_run_summary_demure.json").write_text(json.dumps({"segment_id": "demure", "cache_run_id": run5_rid, "all_completed": True, "completed_cells": 2, "planned_cells": 2, "online_stop_edges_evaluated": 1, "online_stop_edges_passed": 1}) + "\n", encoding="utf-8")
+    write_segment_run_summary(
+        r5_sub / "host_run_summary_demure.json", segment_id=DEMURE_SEGMENT[0], host="demure",
+        execution_phase=DEMURE_SEGMENT[1], cache_run_id=run5_rid, cell_count=2, stop_edge_ids=[dem_edge_id],
+    )
     (r5_sub / "launch_and_exit_receipt_demure.txt").write_text(f"host: demure\nexpected_contract_sha256: {v522_csha}\norchestrator_exit_code: 0\n", encoding="utf-8")
-    run5_seal = _write_sha256sums(run5_dir)
+    run5_bindings = archive_bindings(
+        run5_dir, host="demure",
+        cell_ids_by_order=[(c_dem.execution_order, c_dem.cell_id), (c_dem_r1.execution_order, c_dem_r1.cell_id)],
+        old_contract_sha256=v522_csha, old_harness_manifest_sha256=v522_msha, expected_cache_run_id=run5_rid,
+        subdir=DEMURE_SEGMENT[0],
+    )
+    run5_bindings.update({"expected_required_edge_ids": [dem_edge_id], "shared_host_disclosure": "test fixture"})
 
     raw_v523 = json.loads(cpath_base.read_text(encoding="utf-8"))
     raw_v523["schema_version"] = "stage4_contract_v5_2_3"
     raw_v523["planned_cells"] = raw_v523["planned_cells"][:-1] + [c_dem_r1.model_dump(), c_lav_shifted.model_dump()]
-    dem_edge_id = "within_rep__OBS_DEMURE_S0__sharpa_n1_s0_600__ALL_W__r0_vs_r1"
     raw_v523["planned_edges"].append(
         Stage4EdgeSpec(edge_id=dem_edge_id, stratum="within_stack_repeatability", cell_a=c_dem.cell_id, cell_b=c_dem_r1.cell_id, expect_exact_match=True, triggers_stop_on_diff=True).model_dump()
     )
-    raw_v523["immutable_run4_phase1c_bindings"] = {
-        "sha256sums_sha256": run4_seal, "old_contract_sha256": v521_csha, "old_harness_manifest_sha256": v521_msha,
-        "expected_cache_run_id": run4_rid, "subdir": "diphtheria_phase1c", "execution_orders": [c4.execution_order],
-        "expected_drift_edge_ids": ["baseline_drift__S0_BASE__sharpa_n1_s0_600__ALL_W__r0_vs_r2"],
-        "host_preflight_sha256": _sha256_file(r4_sub / "host_preflight_diphtheria.json"),
-        "host_cache_chain_sha256": _sha256_file(r4_sub / "host_cache_chain_diphtheria.json"),
-        "host_within_edges_sha256": _sha256_file(r4_sub / "host_within_edges_diphtheria.json"),
-        "host_run_summary_sha256": _sha256_file(r4_sub / "host_run_summary_diphtheria.json"),
-        "launch_and_exit_receipt_sha256": _sha256_file(r4_sub / "launch_and_exit_receipt_diphtheria.txt"),
-        "cell_bindings": {c4.cell_id: {"record_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_record.json"), "trace_npz_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_trace.npz"), "t0_state_npz_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_t0_state.npz"), "preflight_receipt_sha256": _sha256_file(r4_sub / f"{c4.cell_id}_preflight_receipt.json")}},
-    }
-    raw_v523["immutable_run5_demure_bindings"] = {
-        "sha256sums_sha256": run5_seal, "old_contract_sha256": v522_csha, "old_harness_manifest_sha256": v522_msha,
-        "expected_cache_run_id": run5_rid, "subdir": "demure", "execution_orders": [c_dem.execution_order, c_dem_r1.execution_order],
-        "expected_required_edge_ids": [dem_edge_id],
-        "host_preflight_sha256": _sha256_file(r5_sub / "host_preflight_demure.json"),
-        "host_cache_chain_sha256": _sha256_file(r5_sub / "host_cache_chain_demure.json"),
-        "host_within_edges_sha256": _sha256_file(r5_sub / "host_within_edges_demure.json"),
-        "host_run_summary_sha256": _sha256_file(r5_sub / "host_run_summary_demure.json"),
-        "launch_and_exit_receipt_sha256": _sha256_file(r5_sub / "launch_and_exit_receipt_demure.txt"),
-        "cell_bindings": {
-            c.cell_id: {
-                "record_sha256": _sha256_file(r5_sub / f"{c.cell_id}_record.json"),
-                "trace_npz_sha256": _sha256_file(r5_sub / f"{c.cell_id}_trace.npz"),
-                "t0_state_npz_sha256": _sha256_file(r5_sub / f"{c.cell_id}_t0_state.npz"),
-                "preflight_receipt_sha256": _sha256_file(r5_sub / f"{c.cell_id}_preflight_receipt.json"),
-            }
-            for c in (c_dem, c_dem_r1)
-        },
-    }
+    raw_v523["immutable_run4_phase1c_bindings"] = run4_bindings
+    raw_v523["immutable_run5_demure_bindings"] = run5_bindings
     # v5.2.3 prospectively authorizes ONLY lavender!
     raw_v523["v5_2_continuation_segments"] = {
-        "lavender": {"host": "lavender", "execution_phase": "phase3_lavender_observational", "host_wall_cap_minutes": 20, "execution_orders": [c_lav_shifted.execution_order]},
+        "lavender": continuation_segment("lavender", LAVENDER_SEGMENT[1], 20, [c_lav_shifted.execution_order]),
     }
     cpath = tmp_path / "stage4_contract_v5_2_3.json"
     cpath.write_text(json.dumps(raw_v523, indent=2) + "\n", encoding="utf-8")
-    v523_csha = _sha256_file(cpath)
+    v523_csha = sha256_file(cpath)
 
     # Unauthorized segment refusals for BOTH diphtheria_phase1c and demure under v5.2.3!
     hroot = tmp_path / "h"
@@ -481,13 +474,16 @@ def test_33_v5_2_3_immutable_run5_demure_import_and_unauthorized_refusals(tmp_pa
         with pytest.raises(ValueError, match="Unauthorized continuation segment"):
             run_host_continuation_segment(
                 contract_path=cpath, expected_contract_sha256=v523_csha, harness_root=hroot, harness_manifest_path=mpath,
-                expected_harness_manifest_sha256=_sha256_file(mpath), segment_id=blocked_seg,
+                expected_harness_manifest_sha256=sha256_file(mpath), segment_id=blocked_seg,
                 scratch_root=tmp_path / "sc", assets_root=assets, out_dir=tmp_path / f"o_{blocked_seg}", prior_run3_dir=run3_dir,
             )
 
     lav_dir = cont_dir / "lavender"
     l0 = emit_cell(c_lav_shifted, lav_dir, v523_csha, v523_msha, "v5_2_3_lav_rid", "580.95.05", "sm_75", "3.12.12", "4.1.0", 0.0)
-    (lav_dir / "host_preflight_lavender.json").write_text(json.dumps({"host": "lavender", "contract_sha256": v523_csha, "cache_run_id": "v5_2_3_lav_rid", "planned_cell_count": 1}), encoding="utf-8")
+    write_host_preflight(
+        lav_dir / "host_preflight_lavender.json", host="lavender", contract_sha256=v523_csha,
+        cache_run_id="v5_2_3_lav_rid", planned_cell_count=1, segment=LAVENDER_SEGMENT,
+    )
     (lav_dir / "host_cache_chain_lavender.json").write_text(json.dumps([l0]), encoding="utf-8")
 
     payload, rc = evaluate_v5_2_continuation_matrix(

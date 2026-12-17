@@ -17,12 +17,13 @@ import subprocess
 import sys
 
 from navprobe_harness.staging import MANIFEST_NAME, stage_harness
+from navprobe_stage4.guards import limits_for_host
 from navprobe_stage4.orchestrator import build_worker_subprocess_env
 from navprobe_stage4.receipts import Stage4FailureReceipt
 from navprobe_stage4.schema import Stage4CellSpec
+from stage4_contract_fixtures import common_wheels_19, stack_def
 
-# diphtheria's measurement GPU, as limits_for_host pins it.
-GPU_UUID = "GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4"
+GPU_UUID = limits_for_host("diphtheria").gpu_uuid
 CELL_ID = "S0_BASE__g1_n9_s0_100__ALL_W__r0"
 
 
@@ -36,19 +37,13 @@ def _write_contract(tmp_path: pathlib.Path) -> tuple[pathlib.Path, str]:
         "input_bundle_sha256": "a" * 64, "watchdog_timeout_s": 600,
         "cache_cohort_id": "S0_BASE", "cache_role": "cohort_first_empty",
     }))
-    common_19 = [{"package": "mujoco", "version": "4.1.0"}, {"package": "numpy", "version": "2.5.5"}] + [
-        {"package": f"dep-{i:02d}", "version": "1.0.0"} for i in range(17)
-    ]
-    stack = {
-        "stack_id": "S0_BASE", "host": "diphtheria", "gpu_uuid": GPU_UUID,
-        "gpu_arch": "sm_86", "driver_version": "615.78.08", "python_version": "0.0.0",
-        "warp_version": "1.20.0+cu12", "mujoco_warp_version": "4.1.0",
-        "venv_installed_tree_sha256": "e" * 64, "overlay_so_staged_rel": None, "overlay_so_sha256": None,
-        "warp_pins": {"warp_so_sha256": "f" * 64, "warp_clang_so_sha256": "1" * 64, "static_wp_cuda_toolkit_version": 12090},
-    }
     contract = tmp_path / "contract.json"
     contract.write_text(
-        json.dumps({"common_transitive_wheels_19": common_19, "stacks": [stack], "planned_cells": [cell.model_dump()]}),
+        json.dumps({
+            "common_transitive_wheels_19": common_wheels_19(),
+            "stacks": [stack_def("S0_BASE", python_version="0.0.0")],
+            "planned_cells": [cell.model_dump()],
+        }),
         encoding="utf-8",
     )
     return contract, hashlib.sha256(contract.read_bytes()).hexdigest()

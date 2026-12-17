@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from navprobe_harness.cache_store import CacheRoleId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -118,6 +118,9 @@ SCENE_FIELD_DIMS: dict[SceneId, dict[str, int]] = {
         "sensordata": 12,
     },
 }
+
+
+Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 class StrictStage4Model(BaseModel):

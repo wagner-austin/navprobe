@@ -23,6 +23,7 @@ from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute
 from navprobe_harness.process_group import terminate_process_group
 from navprobe_harness.staging import verify_staged_harness
 
+from navprobe_stage4.contract_parts import PLANNED_CELLS, PLANNED_EDGES, contract_part
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import (
@@ -36,7 +37,14 @@ from navprobe_stage4.preflight import (
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
-from navprobe_stage4.receipts import Stage4TimeoutReceipt, Stage4VramStopReceipt
+from navprobe_stage4.receipts import (
+    Stage4CacheChainRow,
+    Stage4HostPreflight,
+    Stage4TimeoutReceipt,
+    Stage4VramStopReceipt,
+    write_cache_chain,
+    write_receipt,
+)
 from navprobe_stage4.rollout_io import StrictLoadedTrace
 from navprobe_stage4.schema import (
     GpuTelemetrySnapshot,
@@ -44,7 +52,6 @@ from navprobe_stage4.schema import (
     HostVramLimits,
     Stage4CellRecord,
     Stage4CellSpec,
-    Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
 
@@ -245,8 +252,8 @@ def run_host_matrix(
     )
 
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
-    all_edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
+    all_cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
+    all_edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
     validate_schedule_and_edges(all_cells, all_edges)
 
     host_cells = [c for c in all_cells if c.host == host]
@@ -270,23 +277,23 @@ def run_host_matrix(
     cache_run_id = f"v5_{host}_{datetime.datetime.now(tz=datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
     apps = query_resident_compute_apps(limits.gpu_uuid)
     pre_tel = capture_gpu_telemetry(limits.gpu_uuid)
-    preflight_obj = {
-        "host": host,
-        "gpu_uuid": limits.gpu_uuid,
-        "cache_run_id": cache_run_id,
-        "contract_sha256": contract_sha,
-        "captured_utc_iso": datetime.datetime.now(tz=datetime.UTC).isoformat(),
-        "resident_compute_apps": [a.model_dump() for a in apps],
-        "telemetry": pre_tel.model_dump(),
-        "planned_cell_count": len(host_cells),
-        "host_wall_cap_minutes": limits.host_wall_cap_minutes,
-        "max_total_device_used_mib": limits.max_total_device_used_mib,
-        "vram_poll_interval_s": 1.0,
-        "vram_monitor_scope_note": "Nominal 1.0s sleep + synchronous nvidia-smi query (up to 5.0s) + up to 0.2s floor + 5.0s teardown grace; not strict 1 Hz or instantaneous VRAM guarantee.",
-        "cache_policy": "run+host+cohort isolated caches wiped empty once per cohort (separate fresh cohort for S0_BASE phase1c r2_drift); fresh Python/CUDA process per cell.",
-        "max_retries": 0,
-    }
-    (out_dir / f"host_preflight_{host}.json").write_text(json.dumps(preflight_obj, indent=2) + "\n", encoding="utf-8")
+    preflight = Stage4HostPreflight(
+        host=host,
+        gpu_uuid=limits.gpu_uuid,
+        cache_run_id=cache_run_id,
+        contract_sha256=contract_sha,
+        captured_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
+        resident_compute_apps=tuple(apps),
+        telemetry=pre_tel,
+        planned_cell_count=len(host_cells),
+        host_wall_cap_minutes=limits.host_wall_cap_minutes,
+        max_total_device_used_mib=limits.max_total_device_used_mib,
+        vram_poll_interval_s=1.0,
+        vram_monitor_scope_note="Nominal 1.0s sleep + synchronous nvidia-smi query (up to 5.0s) + up to 0.2s floor + 5.0s teardown grace; not strict 1 Hz or instantaneous VRAM guarantee.",
+        cache_policy="run+host+cohort isolated caches wiped empty once per cohort (separate fresh cohort for S0_BASE phase1c r2_drift); fresh Python/CUDA process per cell.",
+        max_retries=0,
+    )
+    write_receipt(out_dir / f"host_preflight_{host}.json", preflight)
     if host in ("diphtheria", "lavender") and len(apps) > 0:
         raise RuntimeError(f"Host {host} has active foreign GPU compute apps; refusing launch: {apps}")
     if (
@@ -306,7 +313,7 @@ def run_host_matrix(
     within_verdicts: list[Stage4EdgeVerdict] = []
     evaluated_edges: set[str] = set()
     cohort_post_exit_sha: dict[str, tuple[str, str]] = {}
-    cache_chain_rows: list[dict[str, object]] = []
+    cache_chain_rows: list[Stage4CacheChainRow] = []
 
     with exclusive_gpu_lock(scratch_root / "gpu_locks", limits.gpu_uuid):
         for cell in host_cells:
@@ -405,17 +412,17 @@ def run_host_matrix(
                 manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_cuda_leaves.tsv",
             )
             cohort_post_exit_sha[cell.cache_cohort_id] = (post_x_rec.tree_sha256, post_c_rec.tree_sha256)
-            cache_chain_rows.append({
-                "execution_order": cell.execution_order, "cell_id": cell.cell_id, "cache_run_id": cache_run_id,
-                "cache_cohort_id": cell.cache_cohort_id, "cache_role": cell.cache_role,
-                "pre_xdg_entries": pre_x_n, "pre_xdg_sha256": pre_x_sha, "pre_xdg_manifest_rel": rec.xdg_cache_pre_manifest_rel,
-                "pre_cuda_entries": pre_c_n, "pre_cuda_sha256": pre_c_sha, "pre_cuda_manifest_rel": rec.cuda_cache_pre_manifest_rel,
-                "post_exit_xdg_entries": post_x_rec.entries, "post_exit_xdg_sha256": post_x_rec.tree_sha256,
-                "post_exit_xdg_manifest_rel": post_x_rec.manifest_rel,
-                "post_exit_cuda_entries": post_c_rec.entries, "post_exit_cuda_sha256": post_c_rec.tree_sha256,
-                "post_exit_cuda_manifest_rel": post_c_rec.manifest_rel,
-            })
-            (out_dir / f"host_cache_chain_{host}.json").write_text(json.dumps(cache_chain_rows, indent=2) + "\n", encoding="utf-8")
+            cache_chain_rows.append(Stage4CacheChainRow(
+                execution_order=cell.execution_order, cell_id=cell.cell_id, cache_run_id=cache_run_id,
+                cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
+                pre_xdg_entries=pre_x_n, pre_xdg_sha256=pre_x_sha, pre_xdg_manifest_rel=rec.xdg_cache_pre_manifest_rel,
+                pre_cuda_entries=pre_c_n, pre_cuda_sha256=pre_c_sha, pre_cuda_manifest_rel=rec.cuda_cache_pre_manifest_rel,
+                post_exit_xdg_entries=post_x_rec.entries, post_exit_xdg_sha256=post_x_rec.tree_sha256,
+                post_exit_xdg_manifest_rel=post_x_rec.manifest_rel,
+                post_exit_cuda_entries=post_c_rec.entries, post_exit_cuda_sha256=post_c_rec.tree_sha256,
+                post_exit_cuda_manifest_rel=post_c_rec.manifest_rel,
+            ))
+            write_cache_chain(out_dir / f"host_cache_chain_{host}.json", cache_chain_rows)
 
             # Immediately evaluate any ready triggers_stop_on_diff edge BEFORE advancing to next cell/stack!
             for edge in all_edges:

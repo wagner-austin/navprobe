@@ -18,9 +18,12 @@ from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute
 from navprobe_harness.staging import verify_staged_harness
 
 from navprobe_stage4.continuation_eval import evaluate_v5_2_continuation_matrix
-from navprobe_stage4.continuation_run3 import (
-    host_literal,
-    verify_immutable_run3_archive,
+from navprobe_stage4.continuation_run3 import verify_immutable_run3_archive
+from navprobe_stage4.contract_parts import (
+    CONTINUATION_SEGMENTS,
+    PLANNED_CELLS,
+    PLANNED_EDGES,
+    contract_part,
 )
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import (
@@ -39,11 +42,16 @@ from navprobe_stage4.preflight import (
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
+from navprobe_stage4.receipts import (
+    Stage4CacheChainRow,
+    Stage4SegmentPreflight,
+    Stage4SegmentRunSummary,
+    write_cache_chain,
+    write_receipt,
+)
 from navprobe_stage4.rollout_io import StrictLoadedTrace
 from navprobe_stage4.schema import (
     Stage4CellRecord,
-    Stage4CellSpec,
-    Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
 
@@ -73,17 +81,16 @@ def run_host_continuation_segment(
     )
 
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    segs = raw.get("v5_2_continuation_segments")
-    if not isinstance(segs, dict) or segment_id not in segs or not isinstance(segs[segment_id], dict):
+    seg = contract_part(raw, "v5_2_continuation_segments", CONTINUATION_SEGMENTS).get(segment_id)
+    if seg is None:
         raise ValueError(f"Unauthorized continuation segment: {segment_id!r}")
-    seg = segs[segment_id]
-    host = host_literal(str(seg["host"]))
-    phase = str(seg["execution_phase"])
-    cap_min = int(seg["host_wall_cap_minutes"])
-    orders_list = [int(x) for x in seg["execution_orders"]]
+    host = seg.host
+    phase = seg.execution_phase
+    cap_min = seg.host_wall_cap_minutes
+    orders_list = list(seg.execution_orders)
 
-    all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
-    all_edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
+    all_cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
+    all_edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
     validate_schedule_and_edges(all_cells, all_edges)
     cell_by_id = {c.cell_id: c for c in all_cells}
 
@@ -123,16 +130,16 @@ def run_host_continuation_segment(
 
     apps = query_resident_compute_apps(limits.gpu_uuid)
     pre_tel = capture_gpu_telemetry(limits.gpu_uuid)
-    preflight_obj = {
-        "host": host, "segment_id": segment_id, "execution_phase": phase, "gpu_uuid": limits.gpu_uuid,
-        "cache_run_id": cache_run_id, "contract_sha256": got_csha,
-        "captured_utc_iso": datetime.datetime.now(tz=datetime.UTC).isoformat(),
-        "resident_compute_apps": [a.model_dump() for a in apps], "telemetry": pre_tel.model_dump(),
-        "planned_cell_count": len(seg_cells), "host_wall_cap_minutes": cap_min,
-        "max_total_device_used_mib": limits.max_total_device_used_mib,
-        "vram_poll_interval_s": 1.0, "max_retries": 0,
-    }
-    (out_dir / f"host_preflight_{host}.json").write_text(json.dumps(preflight_obj, indent=2) + "\n", encoding="utf-8")
+    preflight = Stage4SegmentPreflight(
+        host=host, segment_id=segment_id, execution_phase=phase, gpu_uuid=limits.gpu_uuid,
+        cache_run_id=cache_run_id, contract_sha256=got_csha,
+        captured_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
+        resident_compute_apps=tuple(apps), telemetry=pre_tel,
+        planned_cell_count=len(seg_cells), host_wall_cap_minutes=cap_min,
+        max_total_device_used_mib=limits.max_total_device_used_mib,
+        vram_poll_interval_s=1.0, max_retries=0,
+    )
+    write_receipt(out_dir / f"host_preflight_{host}.json", preflight)
     if host in ("diphtheria", "lavender") and len(apps) > 0:
         raise RuntimeError(f"Host {host} has active foreign GPU compute apps: {apps}")
     if (
@@ -148,7 +155,7 @@ def run_host_continuation_segment(
     within_verdicts: list[Stage4EdgeVerdict] = []
     evaluated_edges: set[str] = set()
     cohort_post_exit_sha: dict[str, tuple[str, str]] = {}
-    cache_chain_rows: list[dict[str, object]] = []
+    cache_chain_rows: list[Stage4CacheChainRow] = []
     seg_cell_ids = {c.cell_id for c in seg_cells}
     expected_stop_edge_ids: set[str] = set()
     for edge in all_edges:
@@ -237,17 +244,17 @@ def run_host_continuation_segment(
                 manifest_rel=f"cache_manifests/{cell.cell_id}_orch_post_exit_cuda_leaves.tsv",
             )
             cohort_post_exit_sha[cell.cache_cohort_id] = (post_x_rec.tree_sha256, post_c_rec.tree_sha256)
-            cache_chain_rows.append({
-                "execution_order": cell.execution_order, "cell_id": cell.cell_id, "cache_run_id": cache_run_id,
-                "cache_cohort_id": cell.cache_cohort_id, "cache_role": cell.cache_role,
-                "pre_xdg_entries": pre_x_n, "pre_xdg_sha256": pre_x_sha, "pre_xdg_manifest_rel": rec.xdg_cache_pre_manifest_rel,
-                "pre_cuda_entries": pre_c_n, "pre_cuda_sha256": pre_c_sha, "pre_cuda_manifest_rel": rec.cuda_cache_pre_manifest_rel,
-                "post_exit_xdg_entries": post_x_rec.entries, "post_exit_xdg_sha256": post_x_rec.tree_sha256,
-                "post_exit_xdg_manifest_rel": post_x_rec.manifest_rel,
-                "post_exit_cuda_entries": post_c_rec.entries, "post_exit_cuda_sha256": post_c_rec.tree_sha256,
-                "post_exit_cuda_manifest_rel": post_c_rec.manifest_rel,
-            })
-            (out_dir / f"host_cache_chain_{host}.json").write_text(json.dumps(cache_chain_rows, indent=2) + "\n", encoding="utf-8")
+            cache_chain_rows.append(Stage4CacheChainRow(
+                execution_order=cell.execution_order, cell_id=cell.cell_id, cache_run_id=cache_run_id,
+                cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
+                pre_xdg_entries=pre_x_n, pre_xdg_sha256=pre_x_sha, pre_xdg_manifest_rel=rec.xdg_cache_pre_manifest_rel,
+                pre_cuda_entries=pre_c_n, pre_cuda_sha256=pre_c_sha, pre_cuda_manifest_rel=rec.cuda_cache_pre_manifest_rel,
+                post_exit_xdg_entries=post_x_rec.entries, post_exit_xdg_sha256=post_x_rec.tree_sha256,
+                post_exit_xdg_manifest_rel=post_x_rec.manifest_rel,
+                post_exit_cuda_entries=post_c_rec.entries, post_exit_cuda_sha256=post_c_rec.tree_sha256,
+                post_exit_cuda_manifest_rel=post_c_rec.manifest_rel,
+            ))
+            write_cache_chain(out_dir / f"host_cache_chain_{host}.json", cache_chain_rows)
 
             completed_records[cell.cell_id] = rec
             loaded_traces[cell.cell_id] = loaded
@@ -287,20 +294,20 @@ def run_host_continuation_segment(
             f"[{segment_id}] Required segment stop edges unevaluated at completion: {missing_stop_edges}"
         )
 
-    summary = {
-        "segment_id": segment_id, "host": host, "execution_phase": phase, "cache_run_id": cache_run_id,
-        "completed_cells": len(cache_chain_rows), "planned_cells": len(seg_cells),
-        "elapsed_wall_s": time.monotonic() - host_t0, "host_wall_cap_s": host_wall_cap_s,
-        "online_stop_edges_evaluated": len(within_verdicts),
-        "online_stop_edges_passed": sum(1 for v in within_verdicts if v.edge_passed),
-        "expected_online_stop_edge_ids": sorted(expected_stop_edge_ids),
-        "evaluated_online_stop_edge_ids": sorted(evaluated_edges),
-        "all_completed": len(cache_chain_rows) == len(seg_cells),
-    }
+    summary = Stage4SegmentRunSummary(
+        segment_id=segment_id, host=host, execution_phase=phase, cache_run_id=cache_run_id,
+        completed_cells=len(cache_chain_rows), planned_cells=len(seg_cells),
+        elapsed_wall_s=time.monotonic() - host_t0, host_wall_cap_s=host_wall_cap_s,
+        online_stop_edges_evaluated=len(within_verdicts),
+        online_stop_edges_passed=sum(1 for v in within_verdicts if v.edge_passed),
+        expected_online_stop_edge_ids=tuple(sorted(expected_stop_edge_ids)),
+        evaluated_online_stop_edge_ids=tuple(sorted(evaluated_edges)),
+        all_completed=len(cache_chain_rows) == len(seg_cells),
+    )
     (out_dir / f"host_within_edges_{host}.json").write_text(
         json.dumps([v.model_dump() for v in within_verdicts], indent=2) + "\n", encoding="utf-8"
     )
-    (out_dir / f"host_run_summary_{host}.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    write_receipt(out_dir / f"host_run_summary_{host}.json", summary)
     print(f"[{segment_id}] SEGMENT COMPLETE: {summary}", flush=True)
     return 0
 

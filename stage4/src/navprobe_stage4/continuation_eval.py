@@ -8,11 +8,20 @@ import pathlib
 from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.continuation_run3 import (
     KNOWN_S4_FAILED_STOP_EDGE_ID,
-    host_literal,
     verify_immutable_run3_archive,
     verify_immutable_run4_phase1c_archive,
 )
 from navprobe_stage4.continuation_run5 import verify_immutable_run5_demure_archive
+from navprobe_stage4.contract_parts import (
+    CONTINUATION_SEGMENTS,
+    HALTED_S4_EXECUTION_ORDERS,
+    PLANNED_CELLS,
+    PLANNED_EDGES,
+    RUN3_BINDINGS,
+    RUN4_PHASE1C_BINDINGS,
+    RUN5_DEMURE_BINDINGS,
+    contract_part,
+)
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import (
     LoadedFrozenInputs,
@@ -31,7 +40,6 @@ from navprobe_stage4.schema import (
     HostId,
     Stage4CellRecord,
     Stage4CellSpec,
-    Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
 
@@ -56,8 +64,8 @@ def evaluate_v5_2_continuation_matrix(
         raise ValueError(f"Authoritative v5.2 contract SHA-256 mismatch: {got_csha} != {expected_contract_sha256}")
 
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
-    all_edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
+    all_cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
+    all_edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
     validate_schedule_and_edges(all_cells, all_edges)
     cell_by_id = {c.cell_id: c for c in all_cells}
 
@@ -76,21 +84,14 @@ def evaluate_v5_2_continuation_matrix(
     )
 
     # 2. Enforce halted S4_MJW401 cells remain strictly unexecuted and partition 0..N-1 completely with zero gaps/overlaps!
-    halted_orders_raw = raw.get("halted_s4_execution_orders")
-    segs_raw = raw.get("v5_2_continuation_segments")
-    b_obj = raw.get("immutable_run3_bindings")
-    if (
-        not isinstance(halted_orders_raw, list) or not all(isinstance(x, int) for x in halted_orders_raw)
-        or not isinstance(segs_raw, dict) or not isinstance(b_obj, dict)
-    ):
-        raise ValueError("Contract missing halted_s4_execution_orders / v5_2_continuation_segments / immutable_run3_bindings")
-    run3_orders = [int(x) for x in b_obj["execution_orders"]]
-    halted_orders = [int(x) for x in halted_orders_raw]
+    halted_orders = list(contract_part(raw, "halted_s4_execution_orders", HALTED_S4_EXECUTION_ORDERS))
+    segments = contract_part(raw, "v5_2_continuation_segments", CONTINUATION_SEGMENTS)
+    run3_orders = list(contract_part(raw, "immutable_run3_bindings", RUN3_BINDINGS).execution_orders)
     halted_cells = [c for c in all_cells if c.execution_order in set(halted_orders)]
     halted_ids = {c.cell_id for c in halted_cells}
 
-    has_run4_binding = isinstance(raw.get("immutable_run4_phase1c_bindings"), dict)
-    has_run5_binding = isinstance(raw.get("immutable_run5_demure_bindings"), dict)
+    has_run4_binding = "immutable_run4_phase1c_bindings" in raw
+    has_run5_binding = "immutable_run5_demure_bindings" in raw
     segment_run_ids: dict[str, str] = {"run3_diphtheria": run3_rid}
     cont_ids: set[str] = set()
     imported_orders: list[int] = []
@@ -103,10 +104,9 @@ def evaluate_v5_2_continuation_matrix(
             run3_records=records, run3_loaded=loaded_live, inputs_by_sha=inputs_by_sha,
             verify_all_seal_entries=verify_all_run3_seal_entries,
         )
-        r4_b = raw["immutable_run4_phase1c_bindings"]
-        assert isinstance(r4_b, dict)
-        imported_orders.extend(int(x) for x in r4_b["execution_orders"])
-        rogue_check_dirs.append(run4_dir / str(r4_b.get("subdir", "diphtheria_phase1c")))
+        r4_b = contract_part(raw, "immutable_run4_phase1c_bindings", RUN4_PHASE1C_BINDINGS)
+        imported_orders.extend(r4_b.execution_orders)
+        rogue_check_dirs.append(run4_dir / r4_b.subdir)
         records.update(r4_recs)
         loaded_live.update(r4_loaded)
         cont_ids.update(r4_recs.keys())
@@ -118,10 +118,9 @@ def evaluate_v5_2_continuation_matrix(
             contract_raw=raw, all_cells=all_cells, all_edges=all_edges, run5_dir=run5_dir,
             inputs_by_sha=inputs_by_sha, verify_all_seal_entries=verify_all_run3_seal_entries,
         )
-        r5_b = raw["immutable_run5_demure_bindings"]
-        assert isinstance(r5_b, dict)
-        imported_orders.extend(int(x) for x in r5_b["execution_orders"])
-        rogue_check_dirs.append(run5_dir / str(r5_b.get("subdir", "demure")))
+        r5_b = contract_part(raw, "immutable_run5_demure_bindings", RUN5_DEMURE_BINDINGS)
+        imported_orders.extend(r5_b.execution_orders)
+        rogue_check_dirs.append(run5_dir / r5_b.subdir)
         records.update(r5_recs)
         loaded_live.update(r5_loaded)
         cont_ids.update(r5_recs.keys())
@@ -133,17 +132,15 @@ def evaluate_v5_2_continuation_matrix(
     seg_dirs: dict[str, tuple[HostId, pathlib.Path, list[Stage4CellSpec]]] = {}
     all_cont_orders: list[int] = list(imported_orders)
     for seg_id in required_live_segs:
-        if seg_id not in segs_raw or not isinstance(segs_raw[seg_id], dict):
+        segment = segments.get(seg_id)
+        if segment is None:
             raise ValueError(f"Contract missing required continuation segment {seg_id!r}")
-        s_def = segs_raw[seg_id]
-        s_host = host_literal(str(s_def["host"]))
-        s_orders = [int(x) for x in s_def["execution_orders"]]
-        s_cells = [c for c in all_cells if c.execution_order in set(s_orders)]
-        if [c.execution_order for c in s_cells] != s_orders:
+        s_cells = [c for c in all_cells if c.execution_order in set(segment.execution_orders)]
+        if tuple(c.execution_order for c in s_cells) != segment.execution_orders:
             raise ValueError(f"Segment {seg_id} cell orders mismatch contract")
-        seg_dirs[seg_id] = (s_host, continuation_dir / seg_id, s_cells)
+        seg_dirs[seg_id] = (segment.host, continuation_dir / seg_id, s_cells)
         rogue_check_dirs.append(continuation_dir / seg_id)
-        all_cont_orders.extend(s_orders)
+        all_cont_orders.extend(segment.execution_orders)
 
     combined = run3_orders + halted_orders + all_cont_orders
     if len(combined) != len(set(combined)) or sorted(combined) != [c.execution_order for c in all_cells]:

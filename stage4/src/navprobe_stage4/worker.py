@@ -25,6 +25,7 @@ from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
 
 from navprobe_stage4.compare import Float32Array, Int32Array
+from navprobe_stage4.contract_parts import PLANNED_CELLS, contract_part
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
@@ -566,10 +567,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     raw = json.loads(args.contract.read_text(encoding="utf-8"))
-    cell_raw = next((c for c in raw["planned_cells"] if c["cell_id"] == args.cell_id), None)
-    if cell_raw is None:
+    cell = next((c for c in contract_part(raw, "planned_cells", PLANNED_CELLS) if c.cell_id == args.cell_id), None)
+    if cell is None:
         raise ValueError(f"Unknown cell_id {args.cell_id!r} in {args.contract}")
-    cell = Stage4CellSpec.model_validate_json(json.dumps(cell_raw))
     pins = extract_expected_stack_pins(raw, cell.stack_id)
 
     rec = run_single_cell_live(

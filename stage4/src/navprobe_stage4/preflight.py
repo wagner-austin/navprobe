@@ -5,11 +5,11 @@ from __future__ import annotations
 import datetime
 import hashlib
 import importlib.metadata
-import json
 import pathlib
 import platform
 import re
 import sys
+from collections.abc import Mapping
 
 import numpy as np
 from navprobe_harness.cache_store import (
@@ -23,6 +23,7 @@ from navprobe_harness.staging import (
 )
 
 from navprobe_stage4.compare import Float32Array
+from navprobe_stage4.contract_parts import COMMON_WHEELS, STACKS, contract_part
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.receipts import Stage4PreflightReceipt
 from navprobe_stage4.rollout_io import StrictLoadedTrace, load_trace_npz_strict
@@ -194,50 +195,33 @@ def verify_live_runtime_assertions(
         raise RuntimeError(f"Expected warp.so and libcuda in /proc/self/maps, got {loaded_maps}")
 
 
-def extract_expected_stack_pins(contract_raw: dict[str, object], stack_id: str) -> ExpectedStackPins:
-    """Build strict typed ExpectedStackPins from contract JSON + common/factor wheel lists."""
-    stacks_obj = contract_raw.get("stacks")
-    if not isinstance(stacks_obj, list):
-        raise ValueError("Contract missing stacks list")
-    stack_raw = next((s for s in stacks_obj if isinstance(s, dict) and s.get("stack_id") == stack_id), None)
-    if stack_raw is None:
+def extract_expected_stack_pins(contract_raw: Mapping[str, object], stack_id: str) -> ExpectedStackPins:
+    """The pins a cell of `stack_id` must find installed: its stack's own, and the 19 common wheels every stack shares."""
+    stack = next((s for s in contract_part(contract_raw, "stacks", STACKS) if s.stack_id == stack_id), None)
+    if stack is None:
         raise ValueError(f"Unknown stack_id {stack_id!r} in contract")
-
-    common_wheels = contract_raw.get("common_transitive_wheels_19")
-    if not isinstance(common_wheels, list) or len(common_wheels) != 19:
-        raise ValueError("Contract missing 19 common_transitive_wheels_19 entries")
-    expected_dists: dict[str, str] = {}
-    for w in common_wheels:
-        if not isinstance(w, dict):
-            raise ValueError("Malformed wheel entry")
-        expected_dists[str(w["package"])] = str(w["version"])
-    expected_dists["warp-lang"] = str(stack_raw["warp_version"])
-    expected_dists["mujoco-warp"] = str(stack_raw["mujoco_warp_version"])
-
-    wpins = stack_raw["warp_pins"]
-    if not isinstance(wpins, dict):
-        raise ValueError(f"Malformed warp_pins for {stack_id}")
-
-    payload = {
-        "stack_id": stack_raw["stack_id"],
-        "host": stack_raw["host"],
-        "gpu_uuid": stack_raw["gpu_uuid"],
-        "gpu_arch": stack_raw["gpu_arch"],
-        "driver_version": stack_raw["driver_version"],
-        "python_version": stack_raw["python_version"],
-        "warp_version": stack_raw["warp_version"],
-        "warp_so_sha256": wpins["warp_so_sha256"],
-        "warp_clang_so_sha256": wpins["warp_clang_so_sha256"],
-        "static_wp_cuda_toolkit_version": wpins["static_wp_cuda_toolkit_version"],
-        "mujoco_warp_version": stack_raw["mujoco_warp_version"],
-        "mujoco_version": expected_dists["mujoco"],
-        "numpy_version": expected_dists["numpy"],
-        "overlay_so_staged_rel": stack_raw.get("overlay_so_staged_rel"),
-        "overlay_so_sha256": stack_raw.get("overlay_so_sha256"),
-        "expected_installed_tree_sha256": stack_raw["venv_installed_tree_sha256"],
-        "expected_distributions": expected_dists,
-    }
-    return ExpectedStackPins.model_validate_json(json.dumps(payload))
+    expected_dists = {w.package: w.version for w in contract_part(contract_raw, "common_transitive_wheels_19", COMMON_WHEELS)}
+    expected_dists["warp-lang"] = stack.warp_version
+    expected_dists["mujoco-warp"] = stack.mujoco_warp_version
+    return ExpectedStackPins(
+        stack_id=stack.stack_id,
+        host=stack.host,
+        gpu_uuid=stack.gpu_uuid,
+        gpu_arch=stack.gpu_arch,
+        driver_version=stack.driver_version,
+        python_version=stack.python_version,
+        warp_version=stack.warp_version,
+        warp_so_sha256=stack.warp_pins.warp_so_sha256,
+        warp_clang_so_sha256=stack.warp_pins.warp_clang_so_sha256,
+        static_wp_cuda_toolkit_version=stack.warp_pins.static_wp_cuda_toolkit_version,
+        mujoco_warp_version=stack.mujoco_warp_version,
+        mujoco_version=expected_dists["mujoco"],
+        numpy_version=expected_dists["numpy"],
+        overlay_so_staged_rel=stack.overlay_so_staged_rel,
+        overlay_so_sha256=stack.overlay_so_sha256,
+        expected_installed_tree_sha256=stack.venv_installed_tree_sha256,
+        expected_distributions=expected_dists,
+    )
 
 
 def verify_live_cell_record_and_artifacts(

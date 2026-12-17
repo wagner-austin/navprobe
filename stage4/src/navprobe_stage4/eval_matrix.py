@@ -7,6 +7,7 @@ import json
 import pathlib
 
 from navprobe_stage4.cache_audit import verify_host_cache_chain
+from navprobe_stage4.contract_parts import PLANNED_CELLS, PLANNED_EDGES, contract_part
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import validate_schedule_and_edges
@@ -18,8 +19,6 @@ from navprobe_stage4.preflight import (
 from navprobe_stage4.rollout_io import StrictLoadedTrace, load_trace_npz_strict
 from navprobe_stage4.schema import (
     Stage4CellRecord,
-    Stage4CellSpec,
-    Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
 
@@ -40,8 +39,8 @@ def evaluate_full_matrix(
         raise ValueError(f"Authoritative contract SHA-256 mismatch: {got_csha} != {expected_contract_sha256}")
 
     raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
-    edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
+    cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
+    edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
     validate_schedule_and_edges(cells, edges)
     cell_by_id = {c.cell_id: c for c in cells}
     pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in cells}

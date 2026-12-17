@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
-import json
 import pathlib
 from collections.abc import Mapping, Sequence
 
 from navprobe_stage4.cache_audit import verify_cache_chain_rows, verify_host_cache_chain
+from navprobe_stage4.contract_parts import (
+    RUN3_BINDINGS,
+    RUN4_PHASE1C_BINDINGS,
+    contract_part,
+)
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
-    sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
+from navprobe_stage4.receipts import HOST_PREFLIGHT, HOST_WITHIN_EDGES
 from navprobe_stage4.rollout_io import StrictLoadedTrace
 from navprobe_stage4.schema import (
     HostId,
@@ -22,40 +26,13 @@ from navprobe_stage4.schema import (
     Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
+from navprobe_stage4.sealed_archive import (
+    verify_archive_seal,
+    verify_bound_files,
+    verify_segment_run_summary,
+)
 
 KNOWN_S4_FAILED_STOP_EDGE_ID: str = "within_rep__S4_MJW401__sharpa_n1_s0_600__ALL_W__r0_vs_r1"
-
-
-def parse_sha256sums_file(sums_path: pathlib.Path) -> dict[str, str]:
-    """Parse a SHA256SUMS.txt file strictly, rejecting duplicates, empty files, or malformed hashes."""
-    if not sums_path.is_file():
-        raise FileNotFoundError(f"Missing SHA256SUMS.txt: {sums_path}")
-    entries: dict[str, str] = {}
-    for ln in sums_path.read_text(encoding="utf-8").splitlines():
-        s = ln.strip()
-        if not s:
-            continue
-        parts = s.split(None, 1)
-        if len(parts) != 2 or len(parts[0]) != 64:
-            raise ValueError(f"Malformed SHA256SUMS line in {sums_path}: {ln!r}")
-        rel = parts[1].strip()
-        if rel in entries:
-            raise ValueError(f"Duplicate SHA256SUMS entry {rel!r} in {sums_path}")
-        entries[rel] = parts[0]
-    if not entries:
-        raise ValueError(f"Empty SHA256SUMS.txt: {sums_path}")
-    return entries
-
-
-def host_literal(host_str: str) -> HostId:
-    """Narrow a host string to the literal HostId union."""
-    if host_str == "diphtheria":
-        return "diphtheria"
-    if host_str == "demure":
-        return "demure"
-    if host_str == "lavender":
-        return "lavender"
-    raise ValueError(f"Invalid host: {host_str!r}")
 
 
 def verify_stopped_prefix_host_receipts(
@@ -86,32 +63,26 @@ def verify_stopped_prefix_host_receipts(
     preflight_p = host_dir / f"host_preflight_{host_name}.json"
     if not preflight_p.is_file():
         raise FileNotFoundError(f"Missing mandatory stopped-prefix host preflight receipt: {preflight_p}")
-    pre_obj = json.loads(preflight_p.read_text(encoding="utf-8"))
-    if not isinstance(pre_obj, dict):
-        raise ValueError(f"Malformed host preflight receipt: {preflight_p}")
-    if pre_obj.get("host") != host_name:
-        raise ValueError(f"Stopped-prefix preflight host mismatch: {pre_obj.get('host')!r} != {host_name!r}")
-    if pre_obj.get("contract_sha256") != expected_contract_sha256:
+    preflight = HOST_PREFLIGHT.validate_json(preflight_p.read_bytes())
+    if preflight.host != host_name:
+        raise ValueError(f"Stopped-prefix preflight host mismatch: {preflight.host!r} != {host_name!r}")
+    if preflight.contract_sha256 != expected_contract_sha256:
         raise ValueError(
             f"Stopped-prefix preflight contract_sha256 mismatch on {host_name}: "
-            f"{pre_obj.get('contract_sha256')!r} != {expected_contract_sha256!r}"
+            f"{preflight.contract_sha256!r} != {expected_contract_sha256!r}"
         )
-    if pre_obj.get("planned_cell_count") != expected_original_planned_count:
+    if preflight.planned_cell_count != expected_original_planned_count:
         raise ValueError(
             f"Stopped-prefix preflight planned_cell_count mismatch on {host_name}: "
-            f"{pre_obj.get('planned_cell_count')!r} != {expected_original_planned_count}"
+            f"{preflight.planned_cell_count!r} != {expected_original_planned_count}"
         )
-    host_run_id = pre_obj.get("cache_run_id")
-    if not isinstance(host_run_id, str) or not host_run_id.strip():
-        raise ValueError(f"Stopped-prefix preflight missing cache_run_id on {host_name}")
 
     edges_p = host_dir / f"host_within_edges_{host_name}.json"
     if not edges_p.is_file():
         raise FileNotFoundError(f"Missing mandatory stopped-prefix stop-edge receipt: {edges_p}")
-    raw_edges = json.loads(edges_p.read_text(encoding="utf-8"))
-    if not isinstance(raw_edges, list) or not raw_edges:
+    verdicts = HOST_WITHIN_EDGES.validate_json(edges_p.read_bytes())
+    if not verdicts:
         raise ValueError(f"Stopped-prefix stop-edge receipt must be a non-empty list: {edges_p}")
-    verdicts = [Stage4EdgeVerdict.model_validate_json(json.dumps(item)) for item in raw_edges]
     for earlier in verdicts[:-1]:
         if earlier.stop_triggered:
             raise ValueError(
@@ -139,7 +110,7 @@ def verify_stopped_prefix_host_receipts(
         raise ValueError(
             f"Stopped-prefix exit receipt missing orchestrator_exit_code: {expected_terminal_exit_code} in {exit_p}"
         )
-    return host_run_id
+    return preflight.cache_run_id
 
 
 def verify_stopped_prefix_host_cache_chain(
@@ -185,59 +156,29 @@ def verify_immutable_run3_archive(
     subset_orders: set[int] | None = None,
 ) -> tuple[dict[str, Stage4CellRecord], dict[str, StrictLoadedTrace], str]:
     """Verify immutable stopped-prefix Run 3 seal, old v5.1 authority, terminal stop receipts, cell bindings, and cache chain."""
-    b_obj = contract_raw.get("immutable_run3_bindings")
-    if not isinstance(b_obj, dict):
-        raise ValueError("Contract missing immutable_run3_bindings")
-    exp_seal_sha = str(b_obj["sha256sums_sha256"])
-    old_csha = str(b_obj["old_contract_sha256"])
-    old_msha = str(b_obj["old_harness_manifest_sha256"])
-    exp_run3_id = str(b_obj["expected_cache_run_id"])
-    exp_stop_edge = str(b_obj["known_failed_required_stop_edge"])
-    exp_orig_planned = b_obj.get("original_planned_cell_count")
-    exp_completed_count = b_obj.get("completed_cell_count")
-    exp_exit_code = b_obj.get("terminal_orchestrator_exit_code", 4)
-    if not isinstance(exp_orig_planned, int) or not isinstance(exp_completed_count, int) or not isinstance(exp_exit_code, int):
-        raise ValueError("immutable_run3_bindings missing integer original_planned_cell_count/completed_cell_count/terminal_orchestrator_exit_code")
-    cell_bindings_raw = b_obj.get("cell_bindings")
-    if not isinstance(cell_bindings_raw, dict):
-        raise ValueError("immutable_run3_bindings missing cell_bindings map")
+    b = contract_part(contract_raw, "immutable_run3_bindings", RUN3_BINDINGS)
+    old_csha = b.old_contract_sha256
+    old_msha = b.old_harness_manifest_sha256
+    exp_run3_id = b.expected_cache_run_id
+    exp_stop_edge = b.known_failed_required_stop_edge
+    exp_orig_planned = b.original_planned_cell_count
+    exp_completed_count = b.completed_cell_count
+    exp_exit_code = b.terminal_orchestrator_exit_code
 
-    sums_p = run3_dir / "SHA256SUMS.txt"
-    got_seal = sha256_file_bytes(sums_p)
-    if got_seal != exp_seal_sha:
-        raise ValueError(f"Immutable Run 3 SHA256SUMS.txt mismatch: {got_seal} != {exp_seal_sha}")
-    seal_map = parse_sha256sums_file(sums_p)
-    if verify_all_seal_entries:
-        for rel, exp_h in seal_map.items():
-            got_h = sha256_file_bytes(run3_dir / rel)
-            if got_h != exp_h:
-                raise ValueError(f"Immutable Run 3 file corrupted ({rel}): {got_h} != {exp_h}")
+    seal = verify_archive_seal(
+        run3_dir, label="Run 3", expected_sums_sha256=b.sha256sums_sha256, verify_all_entries=verify_all_seal_entries
+    )
+    verify_bound_files(run3_dir, seal, b.host_receipts("diphtheria"), label="Run 3")
 
-    for rel_name, key in (
-        ("host_preflight_diphtheria.json", "host_preflight_sha256"),
-        ("host_cache_chain_diphtheria.json", "host_cache_chain_sha256"),
-        ("host_within_edges_diphtheria.json", "host_within_edges_sha256"),
-        ("launch_and_exit_receipt_diphtheria.txt", "launch_and_exit_receipt_sha256"),
-    ):
-        exp_h = str(b_obj[key])
-        if seal_map.get(rel_name) != exp_h:
-            raise ValueError(f"Run 3 seal entry mismatch for host receipt {rel_name}")
-        if sha256_file_bytes(run3_dir / rel_name) != exp_h:
-            raise ValueError(f"Run 3 host receipt hash mismatch on disk for {rel_name}")
-
-    exp_run3_orders = b_obj.get("execution_orders")
-    if not isinstance(exp_run3_orders, list) or not all(isinstance(x, int) for x in exp_run3_orders):
-        raise ValueError("immutable_run3_bindings missing execution_orders list")
-    run3_order_set = set(exp_run3_orders)
-    run3_cells = [c for c in all_cells if c.execution_order in run3_order_set]
+    run3_cells = [c for c in all_cells if c.execution_order in set(b.execution_orders)]
     if (
-        [c.execution_order for c in run3_cells] != exp_run3_orders
+        tuple(c.execution_order for c in run3_cells) != b.execution_orders
         or len(run3_cells) != exp_completed_count
-        or len(run3_cells) != len(cell_bindings_raw)
+        or len(run3_cells) != len(b.cell_bindings)
     ):
         raise ValueError(
             f"Run 3 cell orders mismatch completed/binding counts: "
-            f"cells={len(run3_cells)}, completed={exp_completed_count}, bindings={len(cell_bindings_raw)}"
+            f"cells={len(run3_cells)}, completed={exp_completed_count}, bindings={len(b.cell_bindings)}"
         )
 
     original_diphtheria_cells = [c for c in all_cells if c.host == "diphtheria"]
@@ -259,20 +200,7 @@ def verify_immutable_run3_archive(
     records: dict[str, Stage4CellRecord] = {}
     loaded_map: dict[str, StrictLoadedTrace] = {}
     for c in run3_cells:
-        cb = cell_bindings_raw.get(c.cell_id)
-        if not isinstance(cb, dict):
-            raise ValueError(f"Missing immutable Run 3 binding for {c.cell_id}")
-        for rel_name, key in (
-            (f"{c.cell_id}_record.json", "record_sha256"),
-            (f"{c.cell_id}_trace.npz", "trace_npz_sha256"),
-            (f"{c.cell_id}_t0_state.npz", "t0_state_npz_sha256"),
-            (f"{c.cell_id}_preflight_receipt.json", "preflight_receipt_sha256"),
-        ):
-            exp_h = str(cb[key])
-            if seal_map.get(rel_name) != exp_h:
-                raise ValueError(f"Run 3 seal entry mismatch for {rel_name}")
-            if sha256_file_bytes(run3_dir / rel_name) != exp_h:
-                raise ValueError(f"Run 3 file hash mismatch on disk for {rel_name}")
+        verify_bound_files(run3_dir, seal, b.cell_files(c.cell_id), label="Run 3")
         rec = Stage4CellRecord.model_validate_json((run3_dir / f"{c.cell_id}_record.json").read_text(encoding="utf-8"))
         if rec.cache_run_id != exp_run3_id:
             raise ValueError(f"Run 3 record {c.cell_id} cache_run_id {rec.cache_run_id!r} != {exp_run3_id!r}")
@@ -320,90 +248,36 @@ def verify_immutable_run4_phase1c_archive(
     verify_all_seal_entries: bool = True,
 ) -> tuple[dict[str, Stage4CellRecord], dict[str, StrictLoadedTrace], str, list[Stage4EdgeVerdict]]:
     """Verify immutable Run 4 diphtheria_phase1c archive under original v5.2.1 authority, complete seal, cache chain, and 6 recomputed drift edges."""
-    b_obj = contract_raw.get("immutable_run4_phase1c_bindings")
-    if not isinstance(b_obj, dict):
-        raise ValueError("Contract missing immutable_run4_phase1c_bindings")
-    exp_seal_sha = str(b_obj["sha256sums_sha256"])
-    old_csha = str(b_obj["old_contract_sha256"])
-    old_msha = str(b_obj["old_harness_manifest_sha256"])
-    exp_run4_id = str(b_obj["expected_cache_run_id"])
-    subdir = str(b_obj.get("subdir", "diphtheria_phase1c"))
-    exp_orders = b_obj.get("execution_orders")
-    exp_drift_ids_raw = b_obj.get("expected_drift_edge_ids")
-    cell_bindings_raw = b_obj.get("cell_bindings")
-    if (
-        not isinstance(exp_orders, list) or not all(isinstance(x, int) for x in exp_orders)
-        or not isinstance(exp_drift_ids_raw, list) or not all(isinstance(x, str) for x in exp_drift_ids_raw)
-        or not isinstance(cell_bindings_raw, dict)
-    ):
-        raise ValueError("immutable_run4_phase1c_bindings missing execution_orders/expected_drift_edge_ids/cell_bindings")
+    b = contract_part(contract_raw, "immutable_run4_phase1c_bindings", RUN4_PHASE1C_BINDINGS)
+    old_csha = b.old_contract_sha256
+    old_msha = b.old_harness_manifest_sha256
+    exp_run4_id = b.expected_cache_run_id
 
-    sums_p = run4_dir / "SHA256SUMS.txt"
-    got_seal = sha256_file_bytes(sums_p)
-    if got_seal != exp_seal_sha:
-        raise ValueError(f"Immutable Run 4 SHA256SUMS.txt mismatch: {got_seal} != {exp_seal_sha}")
-    seal_map = parse_sha256sums_file(sums_p)
-    if verify_all_seal_entries:
-        for rel, exp_h in seal_map.items():
-            got_h = sha256_file_bytes(run4_dir / rel)
-            if got_h != exp_h:
-                raise ValueError(f"Immutable Run 4 file corrupted ({rel}): {got_h} != {exp_h}")
+    seal = verify_archive_seal(
+        run4_dir, label="Run 4", expected_sums_sha256=b.sha256sums_sha256, verify_all_entries=verify_all_seal_entries
+    )
+    verify_bound_files(run4_dir, seal, b.host_receipts("diphtheria"), label="Run 4")
 
-    seg_dir = run4_dir / subdir
-    for rel_leaf, key in (
-        ("host_preflight_diphtheria.json", "host_preflight_sha256"),
-        ("host_cache_chain_diphtheria.json", "host_cache_chain_sha256"),
-        ("host_within_edges_diphtheria.json", "host_within_edges_sha256"),
-        ("host_run_summary_diphtheria.json", "host_run_summary_sha256"),
-        ("launch_and_exit_receipt_diphtheria.txt", "launch_and_exit_receipt_sha256"),
-    ):
-        rel_full = f"{subdir}/{rel_leaf}" if subdir else rel_leaf
-        exp_h = str(b_obj[key])
-        if seal_map.get(rel_full) != exp_h:
-            raise ValueError(f"Run 4 seal entry mismatch for host receipt {rel_full}")
-        if sha256_file_bytes(run4_dir / rel_full) != exp_h:
-            raise ValueError(f"Run 4 host receipt hash mismatch on disk for {rel_full}")
-
+    seg_dir = run4_dir / b.subdir
     exit_lines = {ln.strip() for ln in (seg_dir / "launch_and_exit_receipt_diphtheria.txt").read_text(encoding="utf-8").splitlines()}
     if f"expected_contract_sha256: {old_csha}" not in exit_lines or "orchestrator_exit_code: 0" not in exit_lines:
         raise ValueError("Run 4 diphtheria_phase1c launch_and_exit_receipt missing v5.2.1 contract binding or exit 0")
 
-    p1c_cells = [c for c in all_cells if c.execution_order in set(exp_orders)]
-    if [c.execution_order for c in p1c_cells] != exp_orders or len(p1c_cells) != len(cell_bindings_raw):
-        raise ValueError(f"Run 4 diphtheria_phase1c cell orders mismatch binding count {len(p1c_cells)} != {len(cell_bindings_raw)}")
+    p1c_cells = [c for c in all_cells if c.execution_order in set(b.execution_orders)]
+    if tuple(c.execution_order for c in p1c_cells) != b.execution_orders or len(p1c_cells) != len(b.cell_bindings):
+        raise ValueError(f"Run 4 diphtheria_phase1c cell orders mismatch binding count {len(p1c_cells)} != {len(b.cell_bindings)}")
 
-    summ_obj = json.loads((seg_dir / "host_run_summary_diphtheria.json").read_text(encoding="utf-8"))
-    if (
-        not isinstance(summ_obj, dict)
-        or summ_obj.get("segment_id") != "diphtheria_phase1c"
-        or summ_obj.get("cache_run_id") != exp_run4_id
-        or summ_obj.get("all_completed") is not True
-        or summ_obj.get("completed_cells") != len(p1c_cells)
-        or summ_obj.get("planned_cells") != len(p1c_cells)
-        or summ_obj.get("online_stop_edges_evaluated") != len(exp_drift_ids_raw)
-        or summ_obj.get("online_stop_edges_passed") != len(exp_drift_ids_raw)
-    ):
-        raise ValueError(f"Run 4 diphtheria_phase1c host_run_summary mismatch: {summ_obj}")
+    verify_segment_run_summary(
+        seg_dir / "host_run_summary_diphtheria.json", label="Run 4 diphtheria_phase1c",
+        segment_id="diphtheria_phase1c", cache_run_id=exp_run4_id,
+        cell_count=len(p1c_cells), stop_edge_count=len(b.expected_drift_edge_ids),
+    )
 
     pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract_raw, c.stack_id) for c in p1c_cells}
     records: dict[str, Stage4CellRecord] = {}
     loaded_map: dict[str, StrictLoadedTrace] = {}
     for c in p1c_cells:
-        cb = cell_bindings_raw.get(c.cell_id)
-        if not isinstance(cb, dict):
-            raise ValueError(f"Missing immutable Run 4 binding for {c.cell_id}")
-        for leaf, key in (
-            (f"{c.cell_id}_record.json", "record_sha256"),
-            (f"{c.cell_id}_trace.npz", "trace_npz_sha256"),
-            (f"{c.cell_id}_t0_state.npz", "t0_state_npz_sha256"),
-            (f"{c.cell_id}_preflight_receipt.json", "preflight_receipt_sha256"),
-        ):
-            rel_full = f"{subdir}/{leaf}" if subdir else leaf
-            exp_h = str(cb[key])
-            if seal_map.get(rel_full) != exp_h:
-                raise ValueError(f"Run 4 seal entry mismatch for {rel_full}")
-            if sha256_file_bytes(run4_dir / rel_full) != exp_h:
-                raise ValueError(f"Run 4 file hash mismatch on disk for {rel_full}")
+        verify_bound_files(run4_dir, seal, b.cell_files(c.cell_id), label="Run 4")
         rec = Stage4CellRecord.model_validate_json((seg_dir / f"{c.cell_id}_record.json").read_text(encoding="utf-8"))
         if rec.cache_run_id != exp_run4_id:
             raise ValueError(f"Run 4 record {c.cell_id} cache_run_id {rec.cache_run_id!r} != {exp_run4_id!r}")
@@ -426,7 +300,7 @@ def verify_immutable_run4_phase1c_archive(
     cell_by_id = {c.cell_id: c for c in all_cells}
     edge_by_id = {e.edge_id: e for e in all_edges}
     drift_verdicts: list[Stage4EdgeVerdict] = []
-    for eid in exp_drift_ids_raw:
+    for eid in b.expected_drift_edge_ids:
         if eid not in edge_by_id:
             raise ValueError(f"Expected Run 4 drift edge {eid!r} missing from contract planned_edges")
         e = edge_by_id[eid]

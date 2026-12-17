@@ -14,6 +14,7 @@ from navprobe_stage4.schema import (
 from navprobe_stage4.witness import (
     compute_eleven_field_state_sha256,
 )
+from stage4_contract_fixtures import common_wheels_19, stack_def, write_host_preflight
 from stage4_trace_fixtures import zero_eleven_state, zero_trace
 
 
@@ -82,23 +83,9 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
         expect_exact_match=True, triggers_stop_on_diff=True,
     )
 
-    def _stack_def(sid: str, wver: str) -> dict[str, object]:
-        return {
-            "stack_id": sid, "host": "diphtheria", "gpu_uuid": "GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4",
-            "gpu_arch": "sm_86", "driver_version": "615.78.08", "python_version": "3.12.15",
-            "warp_version": wver, "mujoco_warp_version": "4.1.0",
-            "venv_installed_tree_sha256": "e" * 64, "overlay_so_staged_rel": None, "overlay_so_sha256": None,
-            "warp_pins": {
-                "warp_so_sha256": "f" * 64, "warp_clang_so_sha256": "1" * 64, "static_wp_cuda_toolkit_version": 12090,
-            },
-        }
-
-    common_19 = [{"package": "mujoco", "version": "4.1.0"}, {"package": "numpy", "version": "2.5.5"}] + [
-        {"package": f"dep-{i:02d}", "version": "1.0.0"} for i in range(17)
-    ]
     contract_raw: dict[str, object] = {
-        "common_transitive_wheels_19": common_19,
-        "stacks": [_stack_def("S0_BASE", "1.20.0+cu12"), _stack_def("S2_WARP119", "1.19.0+cu12")],
+        "common_transitive_wheels_19": common_wheels_19(),
+        "stacks": [stack_def("S0_BASE"), stack_def("S2_WARP119", warp_version="1.19.0+cu12")],
         "planned_cells": [c.model_dump() for c in (c0, c1, c2, c3)],
         "planned_edges": [edge_rep.model_dump()],
     }
@@ -232,9 +219,10 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             "post_exit_xdg_entries": 0, "post_exit_xdg_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_xdg_manifest_rel": f"cache_manifests/{c.cell_id}_orch_post_exit_xdg_leaves.tsv",
             "post_exit_cuda_entries": 0, "post_exit_cuda_sha256": EMPTY_CACHE_TREE_SHA256, "post_exit_cuda_manifest_rel": f"cache_manifests/{c.cell_id}_orch_post_exit_cuda_leaves.tsv",
         })
-    (run_dir / "host_preflight_diphtheria.json").write_text(json.dumps({
-        "host": "diphtheria", "contract_sha256": c_sha, "cache_run_id": "run_diphtheria_test19", "planned_cell_count": 4,
-    }), encoding="utf-8")
+    write_host_preflight(
+        run_dir / "host_preflight_diphtheria.json",
+        host="diphtheria", contract_sha256=c_sha, cache_run_id="run_diphtheria_test19", planned_cell_count=4,
+    )
     (run_dir / "host_cache_chain_diphtheria.json").write_text(json.dumps(chain_rows), encoding="utf-8")
     out_verdicts = tmp_path / "verdicts.json"
     eval_argv = [
