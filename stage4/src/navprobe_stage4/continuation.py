@@ -566,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--run4-dir", type=pathlib.Path, default=None)
     p_ev.add_argument("--run5-dir", type=pathlib.Path, default=None)
     p_ev.add_argument("--continuation-dir", type=pathlib.Path, required=True)
-    p_ev.add_argument("--archives-root", type=pathlib.Path, default=pathlib.Path("/home/corvis/archives"))
+    p_ev.add_argument("--archives-root", type=pathlib.Path, required=True)
     p_ev.add_argument("--assets-root", type=pathlib.Path, required=True)
     p_ev.add_argument("--out", type=pathlib.Path, required=True)
 

@@ -251,7 +251,7 @@ def test_25_mandatory_chain_dedup_blobs_corruption_and_valid_shutdown_write_cont
 
     argv = [
         "--contract", str(cp), "--expected-contract-sha256", c_sha, "--expected-harness-manifest-sha256", m_sha,
-        "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(tmp_path / "v.json"),
+        "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--archives-root", str(tmp_path), "--out", str(tmp_path / "v.json"),
     ]
     # 1) Valid shutdown-write continuity PASSES AND both overwritten index payloads (v1 + v2) survive in cache_blobs/!
     assert eval_main(argv) == 0

@@ -409,7 +409,7 @@ def test_21_verifier_rejects_authoritative_pins_none_health_raw_finite_t0_and_na
     assert eval_main([
         "--contract", str(contract_p), "--expected-contract-sha256", c_sha,
         "--expected-harness-manifest-sha256", m_sha,
-        "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(out_v),
+        "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--archives-root", str(tmp_path), "--out", str(out_v),
     ]) == 0
 
     # Wrong authoritative contract SHA or harness manifest SHA -> fail closed!
@@ -417,13 +417,13 @@ def test_21_verifier_rejects_authoritative_pins_none_health_raw_finite_t0_and_na
         eval_main([
             "--contract", str(contract_p), "--expected-contract-sha256", "0" * 64,
             "--expected-harness-manifest-sha256", m_sha,
-            "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(out_v),
+            "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--archives-root", str(tmp_path), "--out", str(out_v),
         ])
     with pytest.raises(ValueError, match="harness_source_manifest_sha256 mismatch"):
         eval_main([
             "--contract", str(contract_p), "--expected-contract-sha256", c_sha,
             "--expected-harness-manifest-sha256", "9" * 64,
-            "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(out_v),
+            "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--archives-root", str(tmp_path), "--out", str(out_v),
         ])
 
     # Every single direct verifier counterexample MUST raise ValueError/RuntimeError!

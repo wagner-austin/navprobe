@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--expected-contract-sha256", type=str, required=True)
     ap.add_argument("--expected-harness-manifest-sha256", type=str, required=True)
     ap.add_argument("--run-artifacts-dir", type=pathlib.Path, required=True)
-    ap.add_argument("--archives-root", type=pathlib.Path, default=pathlib.Path("/home/corvis/archives"))
+    ap.add_argument("--archives-root", type=pathlib.Path, required=True)
     ap.add_argument("--assets-root", type=pathlib.Path, required=True)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     args = ap.parse_args(argv)
