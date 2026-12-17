@@ -9,14 +9,10 @@ import pathlib
 import uuid
 
 import numpy as np
+from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
 
-from navprobe_stage5.cache_audit import persist_cache_snapshot
 from navprobe_stage5.eval_loop import execute_eval_loop
-from navprobe_stage5.guards import (
-    capture_gpu_telemetry,
-    evaluate_dual_vram_guard,
-    verify_isolated_caches,
-)
+from navprobe_stage5.guards import capture_gpu_telemetry, evaluate_dual_vram_guard
 from navprobe_stage5.io_utils import (
     HealthAbortError,
     sha256_file,

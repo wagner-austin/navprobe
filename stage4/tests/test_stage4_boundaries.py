@@ -12,15 +12,16 @@ import time
 
 import numpy as np
 import pytest
-from navprobe_stage4.cache_audit import persist_cache_snapshot
+from navprobe_harness.cache_store import (
+    EMPTY_CACHE_TREE_SHA256,
+    CacheRoleId,
+    persist_cache_snapshot,
+    snapshot_cache_dir_leaves,
+    verify_isolated_caches,
+)
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.eval_matrix import main as eval_main
-from navprobe_stage4.guards import (
-    limits_for_host,
-    snapshot_cache_dir_leaves,
-    validate_schedule_and_edges,
-    verify_isolated_cell_caches,
-)
+from navprobe_stage4.guards import limits_for_host, validate_schedule_and_edges
 from navprobe_stage4.orchestrator import run_cell_with_guards
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
@@ -33,12 +34,10 @@ from navprobe_stage4.rollout_io import (
     save_t0_state_npz,
 )
 from navprobe_stage4.schema import (
-    EMPTY_CACHE_TREE_SHA256,
     PINNED_SCENE_CLOSURE_SHA256,
     SCENE_DIMS,
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
-    CacheRoleId,
     GpuTelemetrySnapshot,
     PhysicalWitnessVerdict,
     RuntimeProvenanceRecord,
@@ -673,13 +672,13 @@ def test_24_option_a_cache_cohort_isolation_and_hash_chain_fail_closed(tmp_path:
     with pytest.raises(ValueError, match="Cache role mismatch"):
         validate_schedule_and_edges([c0, c1.model_copy(update={"cache_role": "cohort_first_empty"}), c2, c3], [])
 
-    # 4) Wrong cohort/host path rejected by verify_isolated_cell_caches!
+    # 4) Wrong cohort/host path rejected by verify_isolated_caches!
     xdg_bad = tmp_path / "caches" / "runX" / "diphtheria" / "S2_WARP119" / "xdg"
     cuda_bad = tmp_path / "caches" / "runX" / "diphtheria" / "S2_WARP119" / "cuda"
     xdg_bad.mkdir(parents=True)
     cuda_bad.mkdir(parents=True)
     with pytest.raises(ValueError, match="Cache cohort mismatch"):
-        verify_isolated_cell_caches(
+        verify_isolated_caches(
             {"XDG_CACHE_HOME": str(xdg_bad), "CUDA_CACHE_PATH": str(cuda_bad)},
             scratch_root=tmp_path, expected_host="diphtheria", expected_cohort_id="S0_BASE", cache_role="cohort_first_empty",
         )

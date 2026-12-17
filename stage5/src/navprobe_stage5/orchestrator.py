@@ -13,12 +13,16 @@ import time
 import uuid
 from collections.abc import Callable
 
-from navprobe_stage5.cache_audit import persist_cache_snapshot
+from navprobe_harness.cache_store import persist_cache_snapshot
+from navprobe_harness.gpu_host import (
+    ResidentComputeProcess,
+    exclusive_gpu_lock,
+    query_resident_compute_apps,
+)
+
 from navprobe_stage5.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
-    exclusive_gpu_lock,
-    query_resident_compute_apps,
     run_monitored_subprocess,
 )
 from navprobe_stage5.io_utils import sha256_file, verify_harness_source_manifest
@@ -33,7 +37,6 @@ from navprobe_stage5.schema import (
     GpuTelemetrySnapshot,
     PlannedEvalRun,
     PlannedTrainRun,
-    ResidentComputeProcess,
     SegmentId,
     Stage5Contract,
     TrainRunRecord,

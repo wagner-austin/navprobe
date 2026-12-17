@@ -13,11 +13,9 @@ import textwrap
 import numpy as np
 import pytest
 import torch
-from navprobe_stage5.cache_audit import (
-    CacheChainItem,
-    persist_cache_snapshot,
-    verify_segment_cache_chain,
-)
+from navprobe_harness.cache_store import EMPTY_CACHE_TREE_SHA256, persist_cache_snapshot
+from navprobe_harness.gpu_host import exclusive_gpu_lock
+from navprobe_stage5.cache_audit import CacheChainItem, verify_segment_cache_chain
 from navprobe_stage5.compare import (
     bootstrap_stat_95ci,
     compare_array_sets,
@@ -33,7 +31,6 @@ from navprobe_stage5.env_spec import (
 )
 from navprobe_stage5.guards import (
     evaluate_dual_vram_guard,
-    exclusive_gpu_lock,
     parse_nvidia_smi_csv,
     run_monitored_subprocess,
 )
@@ -47,7 +44,6 @@ from navprobe_stage5.ppo import (
     run_ppo_update,
 )
 from navprobe_stage5.schema import (
-    EMPTY_CACHE_TREE_SHA256,
     GpuTelemetrySnapshot,
     HostLimits,
     PpoConfig,

@@ -2,25 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import pathlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from navprobe_stage5.schema import EMPTY_CACHE_TREE_SHA256, CacheRoleId
-
-_HEX_CHARS = frozenset("0123456789abcdef")
-
-
-@dataclass(frozen=True)
-class CacheSnapshotReceipt:
-    """Persisted canonical cache-leaf snapshot bound to a manifest TSV and blob store."""
-
-    entries: int
-    tree_sha256: str
-    manifest_rel: str
+from navprobe_harness.cache_store import (
+    EMPTY_CACHE_TREE_SHA256,
+    CacheRoleId,
+    verify_persisted_cache_manifest,
+)
 
 
 @dataclass(frozen=True)
@@ -38,120 +29,6 @@ class CacheChainItem:
     cuda_pre_sha256: str
     xdg_pre_manifest_rel: str
     cuda_pre_manifest_rel: str
-
-
-def _store_blob_dedup(blobs_dir: pathlib.Path, digest: str, payload: bytes) -> None:
-    sub = blobs_dir / digest[:2]
-    dst = sub / digest
-    if dst.is_file():
-        return
-    sub.mkdir(parents=True, exist_ok=True)
-    tmp = sub / f".{digest}.{os.getpid()}.tmp"
-    tmp.write_bytes(payload)
-    os.replace(tmp, dst)
-
-
-def persist_cache_snapshot(
-    *,
-    cache_dir: pathlib.Path,
-    out_dir: pathlib.Path,
-    manifest_rel: str,
-) -> CacheSnapshotReceipt:
-    """Snapshot cache_dir into a canonical sorted relpath->SHA256 TSV and deduplicated cache_blobs/."""
-    root = cache_dir.resolve()
-    if not root.is_dir():
-        raise ValueError(f"Cache directory does not exist: {root}")
-    out_res = out_dir.resolve()
-    manifest_path = (out_res / manifest_rel).resolve()
-    manifests_root = (out_res / "cache_manifests").resolve()
-    if not manifest_path.is_relative_to(manifests_root):
-        raise ValueError(
-            f"Cache manifest path must reside under {manifests_root}: {manifest_path}"
-        )
-    blobs_dir = out_res / "cache_blobs"
-
-    leaves: list[tuple[str, str]] = []
-    for p in sorted(root.rglob("*")):
-        if p.is_symlink():
-            raise ValueError(f"Unexpected symlink inside isolated cache dir: {p}")
-        if p.is_file():
-            rel = p.relative_to(root).as_posix()
-            raw = p.read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            _store_blob_dedup(blobs_dir, digest, raw)
-            leaves.append((rel, digest))
-    leaves.sort(key=lambda pair: pair[0])
-
-    tsv_bytes = "".join(f"{rel}\t{digest}\n" for rel, digest in leaves).encode("utf-8")
-    tree_sha = hashlib.sha256(tsv_bytes).hexdigest()
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_bytes(tsv_bytes)
-    return CacheSnapshotReceipt(
-        entries=len(leaves), tree_sha256=tree_sha, manifest_rel=manifest_rel
-    )
-
-
-def verify_persisted_cache_manifest(
-    *,
-    out_dir: pathlib.Path,
-    manifest_rel: str,
-    expected_entries: int,
-    expected_sha256: str,
-) -> list[tuple[str, str]]:
-    """Verify persisted canonical cache-leaf TSV digest, sorted entries, and every referenced blob."""
-    out_res = out_dir.resolve()
-    manifests_root = (out_res / "cache_manifests").resolve()
-    manifest_path = (out_res / manifest_rel).resolve()
-    if not manifest_path.is_relative_to(manifests_root):
-        raise ValueError(f"Cache manifest path escapes cache_manifests/: {manifest_rel!r}")
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"Missing persisted cache manifest: {manifest_path}")
-
-    raw_bytes = manifest_path.read_bytes()
-    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
-    if actual_sha != expected_sha256:
-        raise ValueError(
-            f"Cache manifest SHA-256 mismatch for {manifest_rel}: {actual_sha} != {expected_sha256}"
-        )
-
-    lines = raw_bytes.decode("utf-8").splitlines()
-    if len(lines) != expected_entries:
-        raise ValueError(
-            f"Cache manifest leaf count mismatch for {manifest_rel}: {len(lines)} != {expected_entries}"
-        )
-
-    parsed: list[tuple[str, str]] = []
-    seen_rels: set[str] = set()
-    blobs_dir = out_res / "cache_blobs"
-    for ln in lines:
-        parts = ln.split("\t")
-        if len(parts) != 2:
-            raise ValueError(f"Malformed cache manifest line in {manifest_rel}: {ln!r}")
-        rel, digest = parts[0], parts[1]
-        if (
-            not rel
-            or rel in seen_rels
-            or len(digest) != 64
-            or any(ch not in _HEX_CHARS for ch in digest)
-        ):
-            raise ValueError(f"Invalid cache manifest entry in {manifest_rel}: {ln!r}")
-        seen_rels.add(rel)
-        blob_p = blobs_dir / digest[:2] / digest
-        if not blob_p.is_file():
-            raise FileNotFoundError(
-                f"Missing content-addressed cache leaf blob {digest} for {rel} in {manifest_rel}"
-            )
-        blob_sha = hashlib.sha256(blob_p.read_bytes()).hexdigest()
-        if blob_sha != digest:
-            raise ValueError(f"Corrupted cache leaf blob {digest} for {rel}: actual {blob_sha}")
-        parsed.append((rel, digest))
-
-    if [r for r, _ in parsed] != sorted(r for r, _ in parsed):
-        raise ValueError(f"Cache manifest {manifest_rel} is not canonically sorted by relpath")
-    canonical_check = "".join(f"{r}\t{d}\n" for r, d in parsed).encode("utf-8")
-    if canonical_check != raw_bytes:
-        raise ValueError(f"Cache manifest {manifest_rel} bytes are not canonical TSV")
-    return parsed
 
 
 def verify_segment_cache_chain(

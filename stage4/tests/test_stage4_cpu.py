@@ -7,6 +7,8 @@ import sys
 
 import numpy as np
 import pytest
+from navprobe_harness.cache_store import verify_isolated_caches
+from navprobe_harness.gpu_host import exclusive_gpu_lock
 from navprobe_stage4.compare import (
     Int32Array,
     compare_contact_multisets_csr,
@@ -15,11 +17,9 @@ from navprobe_stage4.compare import (
 )
 from navprobe_stage4.guards import (
     evaluate_dual_vram_guard,
-    exclusive_gpu_lock,
     limits_for_host,
     parse_nvidia_smi_csv,
     validate_schedule_and_edges,
-    verify_isolated_cell_caches,
 )
 from navprobe_stage4.schema import (
     CONTINUATION_ELEVEN_FIELDS,
@@ -343,18 +343,18 @@ def test_11_dual_vram_guard_gpu_lock_and_cache_isolation(tmp_path: pathlib.Path)
     cuda = tmp_path / "caches" / "run1" / "demure" / "OBS_DEMURE_S0" / "cuda"
     xdg.mkdir(parents=True)
     cuda.mkdir(parents=True)
-    verify_isolated_cell_caches(
+    verify_isolated_caches(
         {"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)},
         scratch_root=tmp_path, expected_host="demure", expected_cohort_id="OBS_DEMURE_S0", cache_role="cohort_first_empty",
     )
     (xdg / "stale.bin").write_bytes(b"1")
     with pytest.raises(ValueError, match="must start empty"):
-        verify_isolated_cell_caches(
+        verify_isolated_caches(
             {"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)},
             scratch_root=tmp_path, expected_host="demure", expected_cohort_id="OBS_DEMURE_S0", cache_role="cohort_first_empty",
         )
     # cohort_reuse accepts populated cohort dir and returns leaf count + canonical SHA-256
-    _, _, xn, cn, xsha, _csha, rid = verify_isolated_cell_caches(
+    _, _, xn, cn, xsha, _csha, rid = verify_isolated_caches(
         {"XDG_CACHE_HOME": str(xdg), "CUDA_CACHE_PATH": str(cuda)},
         scratch_root=tmp_path, expected_host="demure", expected_cohort_id="OBS_DEMURE_S0", cache_role="cohort_reuse",
     )

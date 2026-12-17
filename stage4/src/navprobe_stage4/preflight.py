@@ -13,12 +13,14 @@ import sys
 from dataclasses import dataclass
 
 import numpy as np
+from navprobe_harness.cache_store import (
+    EMPTY_CACHE_TREE_SHA256,
+    verify_persisted_cache_manifest,
+)
 
-from navprobe_stage4.cache_audit import verify_persisted_cache_manifest
 from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
 from navprobe_stage4.schema import (
     CONTINUATION_ELEVEN_FIELDS,
-    EMPTY_CACHE_TREE_SHA256,
     PINNED_SCENE_CLOSURE_SHA256,
     SCENE_DIMS,
     SCENE_FIELD_DIMS,

@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 import torch
 from cpu_backend import CpuMujocoBackend
+from navprobe_harness.cache_store import EMPTY_CACHE_TREE_SHA256
 from navprobe_stage5.checkpoint_audit import (
     verify_checkpoint_strict_schema,
     verify_telemetry_and_vram_recomputed,
@@ -45,7 +46,6 @@ from navprobe_stage5.ppo import (
     run_ppo_update,
 )
 from navprobe_stage5.schema import (
-    EMPTY_CACHE_TREE_SHA256,
     EnvConfig,
     FailureReceipt,
     GpuTelemetrySnapshot,

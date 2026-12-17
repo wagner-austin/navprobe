@@ -9,7 +9,14 @@ import pathlib
 import time
 import uuid
 
-from navprobe_stage4.cache_audit import persist_cache_snapshot, verify_host_cache_chain
+from navprobe_harness.cache_store import (
+    EMPTY_CACHE_TREE_SHA256,
+    persist_cache_snapshot,
+    snapshot_cache_dir_leaves,
+)
+from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute_apps
+
+from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.continuation_run3 import (
     KNOWN_S4_FAILED_STOP_EDGE_ID,
     host_literal,
@@ -19,10 +26,7 @@ from navprobe_stage4.continuation_run3 import (
 from navprobe_stage4.continuation_run5 import verify_immutable_run5_demure_archive
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
-    exclusive_gpu_lock,
     limits_for_host,
-    query_resident_compute_apps,
-    snapshot_cache_dir_leaves,
     validate_schedule_and_edges,
 )
 from navprobe_stage4.orchestrator import evaluate_edge_from_loaded, run_cell_with_guards
@@ -35,7 +39,6 @@ from navprobe_stage4.preflight import (
     verify_staged_harness_manifest,
 )
 from navprobe_stage4.schema import (
-    EMPTY_CACHE_TREE_SHA256,
     HostId,
     Stage4CellRecord,
     Stage4CellSpec,

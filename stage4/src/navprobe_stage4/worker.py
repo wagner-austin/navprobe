@@ -16,16 +16,17 @@ import time
 import uuid
 
 import numpy as np
+from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
+from navprobe_harness.overlay import OverlayPRSession
+from navprobe_harness.warp_hooks import WarpArrayLike
+from navprobe_harness.wheel_observer import PureWheelObserver
 
-from navprobe_stage4.cache_audit import persist_cache_snapshot
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
     limits_for_host,
-    verify_isolated_cell_caches,
 )
-from navprobe_stage4.overlay import OverlayPRSession, PureWheelObserver, WarpArrayLike
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
     verify_expected_stack_preflight,
@@ -179,7 +180,7 @@ def run_single_cell_live(
         preflight_path.write_bytes(preflight_bytes)
         preflight_sha = hashlib.sha256(preflight_bytes).hexdigest()
 
-        xdg_p, cuda_p, xdg_init, cuda_init, xdg_pre_sha, cuda_pre_sha, cache_run_id = verify_isolated_cell_caches(
+        xdg_p, cuda_p, xdg_init, cuda_init, xdg_pre_sha, cuda_pre_sha, cache_run_id = verify_isolated_caches(
             os.environ,
             scratch_root=scratch_root,
             expected_host=cell.host,

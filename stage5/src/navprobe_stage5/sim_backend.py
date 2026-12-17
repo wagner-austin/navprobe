@@ -14,13 +14,15 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
+from navprobe_harness.overlay import OverlayPRSession
+from navprobe_harness.warp_hooks import WarpArrayLike
+from navprobe_harness.wheel_observer import PureWheelObserver
 from numpy.typing import NDArray
 
 from navprobe_stage5.overflow import (
     PINNED_WARN_OVERFLOW_MASK,
     validate_pinned_mujoco_warp_overflow_enum,
 )
-from navprobe_stage5.overlay import OverlayPRSession, PureWheelObserver, WarpArrayLike
 from navprobe_stage5.schema import (
     EnvConfig,
     PpoConfig,

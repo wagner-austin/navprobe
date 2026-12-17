@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
+from navprobe_harness.cache_store import CacheRoleId
 from pydantic import BaseModel, ConfigDict, Field
-
-EMPTY_CACHE_TREE_SHA256: str = (
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-)
 
 
 class StrictModel(BaseModel):
@@ -19,7 +16,6 @@ class StrictModel(BaseModel):
 
 VariantId = Literal["NONE_W", "ALL_W", "ALL_PR"]
 RepeatId = Literal["r0", "r1"]
-CacheRoleId = Literal["cohort_first_empty", "cohort_reuse"]
 SegmentId = Literal["seg1_none_and_pr", "seg2_all_w", "seg3_heldout_eval"]
 
 
@@ -183,12 +179,6 @@ class Stage5Contract(StrictModel):
     planned_train_runs: tuple[PlannedTrainRun, ...]
     planned_eval_runs: tuple[PlannedEvalRun, ...]
     scientific_scope_and_disclosures: tuple[str, ...]
-
-
-class ResidentComputeProcess(StrictModel):
-    pid: int
-    process_name: str
-    used_memory_mib: float | None
 
 
 class GpuTelemetrySnapshot(StrictModel):

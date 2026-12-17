@@ -9,8 +9,9 @@ import sys
 
 import numpy as np
 import pytest
+from navprobe_harness.cache_store import CacheRoleId, persist_cache_snapshot
 from navprobe_stage4 import continuation as cont_mod
-from navprobe_stage4.cache_audit import persist_cache_snapshot, verify_host_cache_chain
+from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.compare import Float32Array
 from navprobe_stage4.continuation import (
     evaluate_v5_2_continuation_matrix,
@@ -30,7 +31,6 @@ from navprobe_stage4.schema import (
     SCENE_DIMS,
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
-    CacheRoleId,
     GpuTelemetrySnapshot,
     HostId,
     PhysicalWitnessVerdict,

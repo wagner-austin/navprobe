@@ -9,24 +9,26 @@ import logging
 import os
 import pathlib
 import shutil
-import signal
 import subprocess
 import time
 import uuid
 from collections.abc import Callable, Mapping
 from typing import Literal
 
-from navprobe_stage4.cache_audit import persist_cache_snapshot
+from navprobe_harness.cache_store import (
+    persist_cache_snapshot,
+    snapshot_cache_dir_leaves,
+)
+from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute_apps
+from navprobe_harness.process_group import terminate_process_group
+
 from navprobe_stage4.compare import (
     compare_contact_multisets_csr,
     compare_traces_raw_u32,
 )
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
-    exclusive_gpu_lock,
     limits_for_host,
-    query_resident_compute_apps,
-    snapshot_cache_dir_leaves,
     validate_schedule_and_edges,
 )
 from navprobe_stage4.preflight import (
@@ -104,21 +106,6 @@ def evaluate_edge_from_loaded(
         stop_triggered=stop_trig,
         note=note,
     )
-
-
-def _terminate_process_group(proc: subprocess.Popen[bytes] | subprocess.Popen[str]) -> int:
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    try:
-        return proc.wait(timeout=5.0)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        return proc.wait()
 
 
 DEFAULT_OPENGL_DRIVER_LIB_DIR: pathlib.Path = pathlib.Path("/run/opengl-driver/lib")
@@ -265,30 +252,30 @@ def run_cell_with_guards(
                 if rc_opt is not None:
                     return rc_opt, None, None
                 if time.monotonic() >= effective_deadline:
-                    return _emit_timeout(_terminate_process_group(proc))
+                    return _emit_timeout(terminate_process_group(proc))
 
                 tel_timeout = min(5.0, max(0.2, effective_deadline - time.monotonic()))
                 try:
                     tel = telemetry_fn(limits.gpu_uuid, tel_timeout) if telemetry_fn is not None else capture_gpu_telemetry(limits.gpu_uuid, timeout_s=tel_timeout)
                 except Exception as exc:
                     logger.exception("run_cell_with_guards: recording the exception as a failed result")
-                    return _emit_vram_stop(_terminate_process_group(proc), "telemetry_exception", None, None, f"{type(exc).__name__}:{exc}")
+                    return _emit_vram_stop(terminate_process_group(proc), "telemetry_exception", None, None, f"{type(exc).__name__}:{exc}")
 
                 if time.monotonic() >= effective_deadline:
-                    return _emit_timeout(_terminate_process_group(proc))
+                    return _emit_timeout(terminate_process_group(proc))
                 if not tel.telemetry_ok or tel.mem_used_mib is None:
                     return _emit_vram_stop(
-                        _terminate_process_group(proc), "telemetry_unhealthy",
+                        terminate_process_group(proc), "telemetry_unhealthy",
                         tel.mem_used_mib, tel.mem_free_mib, tel.error or "unhealthy_telemetry_or_missing_vram",
                     )
                 if tel.mem_used_mib > limits.max_total_device_used_mib:
                     return _emit_vram_stop(
-                        _terminate_process_group(proc), "vram_cap_exceeded", tel.mem_used_mib, tel.mem_free_mib, "",
+                        terminate_process_group(proc), "vram_cap_exceeded", tel.mem_used_mib, tel.mem_free_mib, "",
                     )
                 time.sleep(min(poll_interval_s, max(0.01, effective_deadline - time.monotonic())))
         finally:
             if proc.poll() is None:
-                _terminate_process_group(proc)
+                terminate_process_group(proc)
 
 
 def run_host_matrix(

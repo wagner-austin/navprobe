@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from navprobe_harness.cache_store import CacheRoleId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SceneId = Literal["sharpa_wave", "unitree_g1_with_hands"]
@@ -20,8 +21,6 @@ StackId = Literal[
 ]
 VariantId = Literal["ALL_W", "ALL_PR", "NONE_W"]
 RepeatId = Literal["r0", "r1", "r2_drift"]
-CacheRoleId = Literal["cohort_first_empty", "cohort_reuse"]
-EMPTY_CACHE_TREE_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 WitnessScopeId = Literal["full_grasp_lift_and_taxels", "floor_com_and_contact"]
 ExecutionPhaseId = Literal[
     "phase1a_diphtheria_baseline",
@@ -187,14 +186,6 @@ class GpuTelemetrySnapshot(StrictStage4Model):
     telemetry_ok: bool
     unavailable_fields: tuple[str, ...] = ()
     error: str = ""
-
-
-class ResidentComputeProcess(StrictStage4Model):
-    """One live GPU compute process reported by nvidia-smi --query-compute-apps."""
-
-    pid: int = Field(ge=0)
-    process_name: str
-    used_memory_mib: float | None
 
 
 class VramGuardVerdict(StrictStage4Model):

@@ -2,56 +2,28 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime
-import fcntl
-import hashlib
 import math
-import pathlib
 import subprocess
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Sequence
 from typing import Literal
 
+from navprobe_harness.cache_store import CacheRoleId
+from navprobe_harness.gpu_host import (
+    VRAM_ACCOUNTING_TOLERANCE_MIB,
+    parse_optional_float,
+    parse_optional_int,
+)
+
 from navprobe_stage4.schema import (
-    EMPTY_CACHE_TREE_SHA256,
     HOST_VRAM_LIMITS,
-    CacheRoleId,
     GpuTelemetrySnapshot,
     HostId,
     HostVramLimits,
-    ResidentComputeProcess,
     Stage4CellSpec,
     Stage4EdgeSpec,
     VramGuardVerdict,
 )
-
-VRAM_ACCOUNTING_TOLERANCE_MIB: float = 16.0
-
-
-def _parse_opt_int(raw: str) -> tuple[int | None, bool]:
-    s = raw.strip()
-    if not s or s.upper() in ("N/A", "[N/A]", "[NOT SUPPORTED]"):
-        return None, False
-    try:
-        val = float(s)
-        if not math.isfinite(val):
-            return None, True
-        return int(round(val)), False
-    except (ValueError, OverflowError):
-        return None, True
-
-
-def _parse_opt_float(raw: str) -> tuple[float | None, bool]:
-    s = raw.strip()
-    if not s or s.upper() in ("N/A", "[N/A]", "[NOT SUPPORTED]"):
-        return None, False
-    try:
-        val = float(s)
-        if not math.isfinite(val):
-            return None, True
-        return val, False
-    except (ValueError, OverflowError):
-        return None, True
 
 
 def parse_nvidia_smi_csv(csv_line: str, expected_gpu_uuid: str, captured_utc_iso: str) -> GpuTelemetrySnapshot:
@@ -65,15 +37,15 @@ def parse_nvidia_smi_csv(csv_line: str, expected_gpu_uuid: str, captured_utc_iso
             error=f"expected_10_csv_fields_got_{len(parts)}",
         )
     gpu_uuid = parts[0]
-    sm_clk, sm_bad = _parse_opt_int(parts[1])
-    mem_clk, mc_bad = _parse_opt_int(parts[2])
-    temp_c, t_bad = _parse_opt_int(parts[3])
-    power_w, p_bad = _parse_opt_float(parts[4])
-    util_pct, u_bad = _parse_opt_int(parts[5])
-    mem_used, mu_bad = _parse_opt_float(parts[6])
-    mem_free, mf_bad = _parse_opt_float(parts[7])
-    mem_reserved, mr_bad = _parse_opt_float(parts[8])
-    mem_total, mt_bad = _parse_opt_float(parts[9])
+    sm_clk, sm_bad = parse_optional_int(parts[1])
+    mem_clk, mc_bad = parse_optional_int(parts[2])
+    temp_c, t_bad = parse_optional_int(parts[3])
+    power_w, p_bad = parse_optional_float(parts[4])
+    util_pct, u_bad = parse_optional_int(parts[5])
+    mem_used, mu_bad = parse_optional_float(parts[6])
+    mem_free, mf_bad = parse_optional_float(parts[7])
+    mem_reserved, mr_bad = parse_optional_float(parts[8])
+    mem_total, mt_bad = parse_optional_float(parts[9])
 
     unavailable = tuple(
         name for name, val in (
@@ -134,31 +106,6 @@ def capture_gpu_telemetry(expected_gpu_uuid: str, *, timeout_s: float = 5.0) -> 
     return parse_nvidia_smi_csv(proc.stdout.strip().splitlines()[0], expected_gpu_uuid, now_iso)
 
 
-def query_resident_compute_apps(expected_gpu_uuid: str) -> tuple[ResidentComputeProcess, ...]:
-    """Query live GPU compute processes on expected_gpu_uuid via nvidia-smi."""
-    cmd = [
-        "nvidia-smi", f"--id={expected_gpu_uuid}",
-        "--query-compute-apps=pid,process_name,used_memory",
-        "--format=csv,noheader,nounits",
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"nvidia-smi query-compute-apps failed rc={proc.returncode}: {proc.stderr.strip()}")
-    rows: list[ResidentComputeProcess] = []
-    for line in proc.stdout.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        parts = [p.strip() for p in s.split(",")]
-        if len(parts) != 3:
-            continue
-        pid_v, pid_bad = _parse_opt_int(parts[0])
-        mem_v, _ = _parse_opt_float(parts[2])
-        if pid_v is not None and not pid_bad:
-            rows.append(ResidentComputeProcess(pid=pid_v, process_name=parts[1], used_memory_mib=mem_v))
-    return tuple(rows)
-
-
 def evaluate_dual_vram_guard(
     *,
     limits: HostVramLimits,
@@ -202,86 +149,6 @@ def evaluate_dual_vram_guard(
         wp_pool_highwater_source=wp_pool_highwater_source,
         reasons=tuple(reasons),
     )
-
-
-def snapshot_cache_dir_leaves(cache_dir: pathlib.Path) -> tuple[int, str]:
-    """Return (leaf_file_count, canonical_sha256) over all regular files under cache_dir sorted by POSIX relpath."""
-    root = cache_dir.resolve()
-    if not root.is_dir():
-        raise ValueError(f"Cache directory does not exist: {root}")
-    leaves: list[tuple[str, str]] = []
-    for p in sorted(root.rglob("*")):
-        if p.is_symlink():
-            raise ValueError(f"Unexpected symlink inside isolated cache dir: {p}")
-        if p.is_file():
-            rel = p.relative_to(root).as_posix()
-            leaves.append((rel, hashlib.sha256(p.read_bytes()).hexdigest()))
-    leaves.sort(key=lambda pair: pair[0])
-    h = hashlib.sha256()
-    for rel, digest in leaves:
-        h.update(f"{rel}\t{digest}\n".encode())
-    return len(leaves), h.hexdigest()
-
-
-def verify_isolated_cell_caches(
-    env: Mapping[str, str],
-    *,
-    scratch_root: pathlib.Path,
-    expected_host: HostId,
-    expected_cohort_id: str,
-    cache_role: CacheRoleId,
-) -> tuple[pathlib.Path, pathlib.Path, int, int, str, str, str]:
-    """Verify run+host+cohort isolated XDG/CUDA caches under scratch_root/caches and return leaf counts, hashes, and run_id."""
-    raw_xdg = env.get("XDG_CACHE_HOME", "").strip()
-    raw_cuda = env.get("CUDA_CACHE_PATH", "").strip()
-    if not raw_xdg or not raw_cuda:
-        raise ValueError(f"Missing XDG_CACHE_HOME={raw_xdg!r} or CUDA_CACHE_PATH={raw_cuda!r}")
-    caches_root = (scratch_root / "caches").resolve()
-    xdg_p = pathlib.Path(raw_xdg).resolve()
-    cuda_p = pathlib.Path(raw_cuda).resolve()
-    if not xdg_p.is_relative_to(caches_root) or not cuda_p.is_relative_to(caches_root):
-        raise ValueError(f"Cache dirs must reside under {caches_root}: xdg={xdg_p}, cuda={cuda_p}")
-    xdg_rel = xdg_p.relative_to(caches_root).parts
-    cuda_rel = cuda_p.relative_to(caches_root).parts
-    if len(xdg_rel) != 4 or len(cuda_rel) != 4:
-        raise ValueError(f"Cache paths must match caches/<run_id>/<host>/<cohort>/(xdg|cuda): {xdg_rel}, {cuda_rel}")
-    if xdg_rel[:3] != cuda_rel[:3] or xdg_rel[3] != "xdg" or cuda_rel[3] != "cuda":
-        raise ValueError(f"Mismatched XDG/CUDA cache cohort paths: {xdg_rel} vs {cuda_rel}")
-    run_id, path_host, path_cohort = xdg_rel[0], xdg_rel[1], xdg_rel[2]
-    if not run_id or path_host != expected_host or path_cohort != expected_cohort_id:
-        raise ValueError(
-            f"Cache cohort mismatch: got ({run_id}, {path_host}, {path_cohort}) != expected (*, {expected_host}, {expected_cohort_id})"
-        )
-    if not xdg_p.is_dir() or not cuda_p.is_dir():
-        raise ValueError(f"Cache dirs must exist: xdg={xdg_p}, cuda={cuda_p}")
-    xdg_n, xdg_sha = snapshot_cache_dir_leaves(xdg_p)
-    cuda_n, cuda_sha = snapshot_cache_dir_leaves(cuda_p)
-    if cache_role == "cohort_first_empty" and (
-        xdg_n != 0 or cuda_n != 0 or xdg_sha != EMPTY_CACHE_TREE_SHA256 or cuda_sha != EMPTY_CACHE_TREE_SHA256
-    ):
-        raise ValueError(
-            f"cohort_first_empty caches must start empty: xdg=({xdg_n},{xdg_sha[:12]}), cuda=({cuda_n},{cuda_sha[:12]})"
-        )
-    return xdg_p, cuda_p, xdg_n, cuda_n, xdg_sha, cuda_sha, run_id
-
-
-@contextlib.contextmanager
-def exclusive_gpu_lock(lock_dir: pathlib.Path, gpu_uuid: str) -> Iterator[pathlib.Path]:
-    """Enforce strictly at most ONE benchmark cell per physical GPU via non-blocking fcntl.flock."""
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = lock_dir / f"{gpu_uuid}.lock"
-    fh = lock_path.open("a+", encoding="utf-8")
-    try:
-        try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError(f"GPU {gpu_uuid} already locked by another Stage 4 cell ({lock_path})") from exc
-        yield lock_path
-    finally:
-        try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        finally:
-            fh.close()
 
 
 def validate_schedule_and_edges(

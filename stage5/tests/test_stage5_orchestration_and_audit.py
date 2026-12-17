@@ -13,6 +13,7 @@ from typing import Literal
 import numpy as np
 import pytest
 from cpu_backend import CpuMujocoBackend
+from navprobe_harness.cache_store import EMPTY_CACHE_TREE_SHA256
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
 from navprobe_stage5.env_spec import generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
@@ -22,7 +23,6 @@ from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.online_gates import OnlineStopGateError
 from navprobe_stage5.orchestrator import run_segment
 from navprobe_stage5.schema import (
-    EMPTY_CACHE_TREE_SHA256,
     EnvConfig,
     EvalRunRecord,
     GpuTelemetrySnapshot,
