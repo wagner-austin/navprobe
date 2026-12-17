@@ -1,0 +1,16 @@
+# The shared harness: its one directly launched module, and the stages that import the rest.
+# ../tools/check_reachability.py fails when a harness module is reached from neither its own
+# entrypoint nor any consumer's; each consumer's own check judges that consumer's packages.
+packages = ["navprobe_harness"]
+
+[[entrypoints]]
+module = "navprobe_harness.staging"
+launched_by = "the operator, to stage the harness copy and manifest before a run (--stage-package navprobe_stage4 or navprobe_stage5)"
+
+[[consumers]]
+declaration = "../stage4/reachability.toml"
+source_root = "../stage4/src"
+
+[[consumers]]
+declaration = "../stage5/reachability.toml"
+source_root = "../stage5/src"

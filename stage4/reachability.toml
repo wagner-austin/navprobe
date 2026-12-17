@@ -1,7 +1,7 @@
 # Stage 4 modules launched directly, and what launches each. ../tools/check_reachability.py
-# fails when a module in these packages is imported by none of them. navprobe_harness is
-# checked here too because this stage's entrypoints are what import it.
-packages = ["navprobe_stage4", "navprobe_harness"]
+# fails when a module in this package is imported by none of them. The shared harness is
+# judged by ../harness/reachability.toml, which counts these entrypoints as a consumer's.
+packages = ["navprobe_stage4"]
 
 [[entrypoints]]
 module = "navprobe_stage4.orchestrator"
@@ -18,7 +18,3 @@ launched_by = "the operator, for the run 5 and run 6 continuations (recorded in 
 [[entrypoints]]
 module = "navprobe_stage4.eval_matrix"
 launched_by = "the operator, to evaluate all 119 edges from the frozen raw traces into the verdict file"
-
-[[entrypoints]]
-module = "navprobe_harness.staging"
-launched_by = "the operator, to stage the harness copy and manifest before a run (--stage-package navprobe_stage4)"

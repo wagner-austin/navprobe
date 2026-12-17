@@ -134,6 +134,73 @@ def test_a_package_main_module_is_launchable_without_a_main_block(tmp_path: path
     assert proc.stdout.strip() == "REACHABILITY OK: all 8 modules of app are reached from 3 declared entrypoints"
 
 
+# A shared package lib, imported by a consumer project svc whose source sits outside this
+# environment's path: svc.cli uses lib.used, svc.orphan is svc's own business, and nothing
+# imports lib.spare.
+SHARED_TREE: dict[str, str] = {
+    "lib/__init__.py": "",
+    "lib/used.py": "",
+    "lib/stage.py": MAIN_BLOCK,
+}
+CONSUMER_TREE: dict[str, str] = {
+    "svc/__init__.py": "",
+    "svc/cli.py": "import lib.used\n" + MAIN_BLOCK,
+    "svc/orphan.py": "",
+}
+SHARED_DECLARATION = (
+    'packages = ["lib"]\n'
+    '[[entrypoints]]\nmodule = "lib.stage"\nlaunched_by = "the operator"\n'
+    '[[consumers]]\ndeclaration = "consumer/reachability.toml"\nsource_root = "consumer/src"\n'
+)
+
+
+def _run_shared(
+    tmp_path: pathlib.Path, shared: dict[str, str], consumer_declaration: str, declaration: str = SHARED_DECLARATION
+) -> subprocess.CompletedProcess[str]:
+    for rel, body in CONSUMER_TREE.items():
+        path = tmp_path / "consumer" / "src" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    (tmp_path / "consumer" / "reachability.toml").write_text(consumer_declaration, encoding="utf-8")
+    return _run(tmp_path, shared, declaration)
+
+
+CONSUMER_DECLARATION = 'packages = ["svc"]\n[[entrypoints]]\nmodule = "svc.cli"\nlaunched_by = "the operator"\n'
+
+
+def test_a_shared_module_reached_only_through_a_consumer_is_reached(tmp_path: pathlib.Path) -> None:
+    # svc.orphan is unreached, but svc is its own check's business, not the shared package's.
+    proc = _run_shared(tmp_path, SHARED_TREE, CONSUMER_DECLARATION)
+    assert proc.returncode == 0, proc.stderr
+    # lib, lib.used, lib.stage; roots lib.stage and svc.cli.
+    assert proc.stdout.strip() == (
+        "REACHABILITY OK: all 3 modules of lib are reached from 2 declared entrypoints (1 of them in consumers svc)"
+    )
+
+
+def test_a_shared_module_no_consumer_imports_is_unreached(tmp_path: pathlib.Path) -> None:
+    proc = _run_shared(tmp_path, {**SHARED_TREE, "lib/spare.py": ""}, CONSUMER_DECLARATION)
+    assert proc.returncode == 1
+    assert proc.stderr.splitlines()[1:] == ["  unreached module: lib.spare"]
+
+
+def test_a_package_checked_by_both_a_consumer_and_its_shared_declaration_is_refused(tmp_path: pathlib.Path) -> None:
+    overlapping = CONSUMER_DECLARATION.replace('["svc"]', '["svc", "lib"]')
+    proc = _run_shared(tmp_path, SHARED_TREE, overlapping)
+    assert proc.returncode == 2
+    assert "also checks ['lib']; each package is checked by exactly one declaration" in proc.stderr
+
+    nested = CONSUMER_DECLARATION + '[[consumers]]\ndeclaration = "x.toml"\nsource_root = "src"\n'
+    proc = _run_shared(tmp_path, SHARED_TREE, nested)
+    assert proc.returncode == 2
+    assert "a consumer declares consumers of its own" in proc.stderr
+
+    no_roots = 'packages = ["lib"]\n'
+    proc = _run_shared(tmp_path, SHARED_TREE, CONSUMER_DECLARATION, no_roots)
+    assert proc.returncode == 2
+    assert "declares no entrypoints and no consumers" in proc.stderr
+
+
 def test_malformed_declaration_is_refused_before_any_graph_is_built(tmp_path: pathlib.Path) -> None:
     duplicate = _declaration((*ROOTS, ROOTS[0]))
     proc = _run(tmp_path, LIVE_TREE, duplicate)

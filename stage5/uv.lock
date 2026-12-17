@@ -257,6 +257,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "grimp", specifier = "==3.21" },
     { name = "mypy" },
     { name = "pytest" },
 ]

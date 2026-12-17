@@ -1,6 +1,6 @@
-"""Fail when a module in a stage's packages is imported by none of its declared entrypoints.
+"""Fail when a module in a project's packages is imported by none of its declared entrypoints.
 
-Run from a stage directory (the root, stage4/ or stage5/) in that stage's environment:
+Run from a project directory (the root, harness/, stage4/ or stage5/) in that project's environment:
 
     uv run --locked python <repo>/tools/check_reachability.py reachability.toml
 
@@ -16,6 +16,15 @@ module with a top-level ``if __name__ == "__main__":`` block (or named ``__main_
 declared, and every declared module has one, since ``python -m`` on a module without it
 runs nothing. Source files are found from each package's import spec without importing
 any package, so the check never runs package code.
+
+A shared package that other projects import (the harness, imported by stage4 and stage5)
+declares those projects as ``[[consumers]]``: each names the consumer's own
+reachability.toml and the source root its packages live under, both relative to the
+declaring file. The graph then spans the shared packages and every consumer's packages,
+the roots are the shared package's own entrypoints plus every consumer's, and a shared
+module counts as reached when any consumer reaches it. Only the shared packages are
+judged here; each consumer's own check judges its packages, so a package is checked by
+exactly one declaration.
 
 This is a static check. It cannot see a launch by string, which is why every launch is
 declared, and it does not show that a reached module runs correctly: each stage's
@@ -49,11 +58,20 @@ class Entrypoint:
 
 
 @dataclass(frozen=True)
+class Consumer:
+    """A project that imports the declared packages: its declaration file and its source root."""
+
+    declaration: Path
+    source_root: Path
+
+
+@dataclass(frozen=True)
 class Declaration:
-    """One stage's packages and the modules launched directly from them."""
+    """One project's packages, the modules launched directly from them, and who imports them."""
 
     packages: tuple[str, ...]
     entrypoints: tuple[Entrypoint, ...]
+    consumers: tuple[Consumer, ...]
 
 
 def _text(value: object, where: str) -> str:
@@ -70,7 +88,7 @@ def parse_declaration(text: str, source: str) -> Declaration:
         raise DeclarationError(f"{source}: {exc}") from exc
     if not isinstance(raw, dict):
         raise DeclarationError(f"{source}: expected a table")
-    unknown = sorted(set(raw) - {"packages", "entrypoints"})
+    unknown = sorted(set(raw) - {"packages", "entrypoints", "consumers"})
     if unknown:
         raise DeclarationError(f"{source}: unknown keys {unknown}")
 
@@ -79,9 +97,26 @@ def parse_declaration(text: str, source: str) -> Declaration:
         raise DeclarationError(f"{source}: packages must be a non-empty list")
     packages = tuple(_text(p, f"{source}: packages[{i}]") for i, p in enumerate(packages_raw))
 
-    entries_raw: object = raw.get("entrypoints")
-    if not isinstance(entries_raw, list) or not entries_raw:
-        raise DeclarationError(f"{source}: entrypoints must be a non-empty array of tables")
+    consumers_raw: object = raw.get("consumers", [])
+    if not isinstance(consumers_raw, list):
+        raise DeclarationError(f"{source}: consumers must be an array of tables")
+    consumers: list[Consumer] = []
+    for i, entry in enumerate(consumers_raw):
+        where = f"{source}: consumers[{i}]"
+        if not isinstance(entry, dict) or set(entry) != {"declaration", "source_root"}:
+            raise DeclarationError(f"{where} must have exactly the keys declaration and source_root")
+        consumers.append(
+            Consumer(
+                declaration=Path(_text(entry["declaration"], f"{where}.declaration")),
+                source_root=Path(_text(entry["source_root"], f"{where}.source_root")),
+            )
+        )
+
+    entries_raw: object = raw.get("entrypoints", [])
+    if not isinstance(entries_raw, list):
+        raise DeclarationError(f"{source}: entrypoints must be an array of tables")
+    if not entries_raw and not consumers:
+        raise DeclarationError(f"{source}: declares no entrypoints and no consumers, so nothing can reach its modules")
     entrypoints: list[Entrypoint] = []
     for i, entry in enumerate(entries_raw):
         where = f"{source}: entrypoints[{i}]"
@@ -97,7 +132,29 @@ def parse_declaration(text: str, source: str) -> Declaration:
     repeated = sorted({m for m in modules if modules.count(m) > 1})
     if repeated:
         raise DeclarationError(f"{source}: entrypoints declared more than once: {repeated}")
-    return Declaration(packages=packages, entrypoints=tuple(entrypoints))
+    return Declaration(packages=packages, entrypoints=tuple(entrypoints), consumers=tuple(consumers))
+
+
+def load_consumers(declaration: Declaration, base: Path) -> tuple[tuple[Declaration, ...], tuple[Path, ...]]:
+    """Each consumer's declaration and source root, resolved against the declaring file's directory."""
+    loaded: list[Declaration] = []
+    roots: list[Path] = []
+    for consumer in declaration.consumers:
+        path = (base / consumer.declaration).resolve()
+        source_root = (base / consumer.source_root).resolve()
+        if not path.is_file():
+            raise DeclarationError(f"consumer declaration {path} does not exist")
+        if not source_root.is_dir():
+            raise DeclarationError(f"consumer source root {source_root} is not a directory")
+        parsed = parse_declaration(path.read_text(encoding="utf-8"), str(path))
+        if parsed.consumers:
+            raise DeclarationError(f"{path}: a consumer declares consumers of its own; declare each shared package once")
+        shared = sorted(set(parsed.packages) & set(declaration.packages))
+        if shared:
+            raise DeclarationError(f"{path}: also checks {shared}; each package is checked by exactly one declaration")
+        loaded.append(parsed)
+        roots.append(source_root)
+    return tuple(loaded), tuple(roots)
 
 
 def reached_modules(graph: grimp.ImportGraph, roots: tuple[str, ...]) -> set[str]:
@@ -155,32 +212,44 @@ def has_main_block(module: str, source: str) -> bool:
     return False
 
 
-def check(declaration: Declaration) -> tuple[list[str], str]:
-    """Return the failure lines (empty when every module is reached) and the summary line."""
-    graph = grimp.build_graph(*declaration.packages, exclude_type_checking_imports=True, cache_dir=None)
-    roots = tuple(e.module for e in declaration.entrypoints)
+def check(declaration: Declaration, consumers: tuple[Declaration, ...] = ()) -> tuple[list[str], str]:
+    """Return the failure lines (empty when every declared module is reached) and the summary line."""
+    consumer_packages = tuple(p for c in consumers for p in c.packages)
+    graph = grimp.build_graph(
+        *declaration.packages, *consumer_packages, exclude_type_checking_imports=True, cache_dir=None
+    )
+    own_roots = tuple(e.module for e in declaration.entrypoints)
+    consumer_roots = tuple(e.module for c in consumers for e in c.entrypoints)
+    roots = own_roots + consumer_roots
     packages = ", ".join(declaration.packages)
     missing = sorted(m for m in roots if m not in graph.modules)
     if missing:
-        return [f"declared entrypoint is not a module of {packages}: {m}" for m in missing], ""
+        all_packages = ", ".join(declaration.packages + consumer_packages)
+        return [f"declared entrypoint is not a module of {all_packages}: {m}" for m in missing], ""
+    own_modules = {m for m in graph.modules if m.split(".", 1)[0] in declaration.packages}
     directories = package_directories(declaration.packages)
     launchable = {
-        m for m in graph.modules if has_main_block(m, module_source(directories, m).read_text(encoding="utf-8"))
+        m for m in own_modules if has_main_block(m, module_source(directories, m).read_text(encoding="utf-8"))
     }
-    failures = [f"declared entrypoint has no __main__ block, so launching it runs nothing: {m}" for m in sorted(set(roots) - launchable)]
+    failures = [
+        f"declared entrypoint has no __main__ block, so launching it runs nothing: {m}"
+        for m in sorted(set(own_roots) - launchable)
+    ]
     failures += [
         f"undeclared entrypoint: {m} has a __main__ block; declare what launches it or remove the block"
-        for m in sorted(launchable - set(roots))
+        for m in sorted(launchable - set(own_roots))
     ]
     reached = reached_modules(graph, roots)
-    for module in sorted(graph.modules - reached):
+    for module in sorted(own_modules - reached):
         importers = sorted(graph.find_modules_that_directly_import(module))
         via = f" (imported only by unreached {', '.join(importers)})" if importers else ""
         failures.append(f"unreached module: {module}{via}")
     summary = (
-        f"REACHABILITY OK: all {len(graph.modules)} modules of {packages} "
+        f"REACHABILITY OK: all {len(own_modules)} modules of {packages} "
         f"are reached from {len(roots)} declared entrypoints"
     )
+    if consumers:
+        summary += f" ({len(consumer_roots)} of them in consumers {', '.join(consumer_packages)})"
     return failures, summary
 
 
@@ -191,7 +260,10 @@ def main(argv: list[str]) -> int:
     path = Path(argv[0])
     try:
         declaration = parse_declaration(path.read_text(encoding="utf-8"), str(path))
-        failures, summary = check(declaration)
+        consumers, source_roots = load_consumers(declaration, path.resolve().parent)
+        # Consumer packages are found by their source roots, since this environment does not install them.
+        sys.path[:0] = [str(root) for root in source_roots]
+        failures, summary = check(declaration, consumers)
     except DeclarationError as exc:
         print(f"REACHABILITY DECLARATION INVALID: {exc}", file=sys.stderr)
         return 2

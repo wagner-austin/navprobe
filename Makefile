@@ -17,10 +17,10 @@ check-root:
 	$(NO_WRITES) $(UV) run --locked python tools/check_reachability.py reachability.toml
 	$(NO_WRITES) $(UV) run --locked pytest -p no:cacheprovider
 
-# The shared harness's modules are reached from the stage entrypoints, so its reachability is
-# checked by check-stage4 and check-stage5; here it gets its own typecheck and tests.
+# The shared harness's reachability counts the stage entrypoints it declares as consumers.
 check-harness:
 	$(NO_WRITES) $(UV) --directory harness run --locked mypy --cache-dir=/dev/null src tests
+	$(NO_WRITES) $(UV) --directory harness run --locked python ../tools/check_reachability.py reachability.toml
 	$(NO_WRITES) $(UV) --directory harness run --locked pytest -p no:cacheprovider
 
 check-stage4:
