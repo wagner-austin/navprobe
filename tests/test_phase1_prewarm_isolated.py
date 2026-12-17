@@ -12,12 +12,12 @@ import sys
 import pytest
 from test_phase1_workers import _setup_job_env
 
+from navprobe_stage3b.phase1_child_process import SubprocessExecFn
 from navprobe_stage3b.phase1_exec_track2_job import (
     run_track3b2_prewarm_subprocess_live,
 )
 from navprobe_stage3b.phase1_preflight import load_and_verify_frozen_contract
-from navprobe_stage3b.phase1_prewarm_isolated import (
-    SubprocessExecFn,
+from navprobe_stage3b.phase1_prewarm_orchestrate import (
     orchestrate_track3b2_prewarm_isolated,
 )
 from navprobe_stage3b.phase1_prewarm_schema import (

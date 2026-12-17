@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import pathlib
-import subprocess
 import sys
-from collections.abc import Callable
 from typing import Literal
 
 import numpy as np
@@ -19,6 +17,7 @@ from navprobe_stage3b.phase1_audit_edges import (
     audit_frozen_comparison_edge_from_disk,
     certify_completed_ladder_stages_from_disk,
 )
+from navprobe_stage3b.phase1_child_process import SubprocessExecFn, run_child_process
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     FrozenInputManifestEntry,
@@ -55,9 +54,6 @@ from navprobe_stage3b.phase1_types import (
 )
 
 SHARED_STAGE3A_CKPT_REL: str = "frozen_inputs/stage3a_ac59348e_sharpa_t350_ckpt.npz"
-
-SubprocessExecFn = Callable[[list[str]], int]
-
 
 def _verify_and_preserve_shared_stage3a_ckpt(
     *,
@@ -157,10 +153,6 @@ def freeze_phase1_inputs_live(
     return man, sha256_file_bytes(man_path)
 
 
-def _default_subprocess_exec(cmd: list[str]) -> int:
-    return int(subprocess.run(cmd, check=False).returncode)
-
-
 def execute_track3b1_ladder_stage_live(
     *,
     contract_path: pathlib.Path,
@@ -193,7 +185,7 @@ def execute_track3b1_ladder_stage_live(
     input_manifest, _ = load_verified_input_manifest(
         input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root
     )
-    runner = _default_subprocess_exec if subprocess_exec is None else subprocess_exec
+    runner = run_child_process if subprocess_exec is None else subprocess_exec
     out_dir.mkdir(parents=True, exist_ok=True)
     prov_path = job_provenance_path or (out_dir / f"{gpu_model}_job_provenance.json")
 

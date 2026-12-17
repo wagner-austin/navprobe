@@ -16,4 +16,4 @@ launched_by = "the Phase 1 sbatch wrappers rendered by phase1_slurm_wrappers.py,
 
 [[entrypoints]]
 module = "navprobe_stage3b.phase1_prewarm_isolated"
-launched_by = "itself: the Track 3B-2 prewarm parent starts one fresh child interpreter per unit"
+launched_by = "navprobe_stage3b.phase1_prewarm_orchestrate, which starts one fresh child interpreter per Track 3B-2 prewarm unit"

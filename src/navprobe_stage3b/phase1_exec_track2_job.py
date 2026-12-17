@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gc
 import pathlib
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from navprobe_stage3b.phase1_audit_trials import audit_track3b2_job_from_disk
+from navprobe_stage3b.phase1_child_process import SubprocessExecFn, run_child_process
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     load_verified_input_manifest,
@@ -57,7 +57,6 @@ from navprobe_stage3b.phase1_types import (
 )
 from stage2_pkg.protocols import MjDataProto, MjModelWarpProto
 
-SubprocessExecFn = Callable[[list[str]], int]
 PrewarmUnitFn = Callable[[SceneId, int, TimingVariantId, pathlib.Path, str], None]
 
 
@@ -210,7 +209,7 @@ def run_track3b2_prewarm_subprocess_live(
     subprocess_exec: SubprocessExecFn | None = None,
 ) -> Phase1CacheWarmupRecord:
     """Orchestrate Track 3B-2 prewarm via sequential fresh child processes per frozen unit (v3-a5)."""
-    from navprobe_stage3b.phase1_prewarm_isolated import (
+    from navprobe_stage3b.phase1_prewarm_orchestrate import (
         orchestrate_track3b2_prewarm_isolated,
     )
 
@@ -231,10 +230,6 @@ def run_track3b2_prewarm_subprocess_live(
         subprocess_exec=subprocess_exec,
     )
     return wrec
-
-
-def _default_subprocess_exec(cmd: list[str]) -> int:
-    return int(subprocess.run(cmd, check=False).returncode)
 
 
 def build_approved_cell_timing_pins_from_job_anchors(
@@ -304,7 +299,7 @@ def execute_track3b2_job_live(
     input_manifest, _ = load_verified_input_manifest(
         input_manifest_path, expected_input_manifest_sha256, artifacts_root=artifacts_root
     )
-    runner = _default_subprocess_exec if subprocess_exec is None else subprocess_exec
+    runner = run_child_process if subprocess_exec is None else subprocess_exec
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Job-start preflight in exiting subprocess
