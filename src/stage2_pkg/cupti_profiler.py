@@ -8,7 +8,10 @@ import hashlib
 import json
 import logging
 import pathlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import TracebackType
+from typing import Protocol, Self, SupportsInt
 
 from stage2_pkg.schema import CuptiDropQueryResult, CuptiProfileReport, CuptiTopKernel
 
@@ -204,12 +207,80 @@ def build_cupti_report_from_records(
     )
 
 
+class CuptiActivityKinds(Protocol):
+    """The activity kinds a live session enables and classifies, as cupti.ActivityKind spells them."""
+
+    @property
+    def CONCURRENT_KERNEL(self) -> SupportsInt: ...
+
+    @property
+    def KERNEL(self) -> SupportsInt: ...
+
+    @property
+    def MEMSET(self) -> SupportsInt: ...
+
+    @property
+    def MEMCPY(self) -> SupportsInt: ...
+
+
+class CuptiActivityApi(Protocol):
+    """The cupti-python calls a live session makes: the real cupti.cupti module, or a test's recording stand-in."""
+
+    @property
+    def ActivityKind(self) -> CuptiActivityKinds: ...
+
+    def activity_register_callbacks(
+        self, request: Callable[[], tuple[int, int]], complete: Callable[[list[object]], None]
+    ) -> None: ...
+
+    def activity_enable(self, kind: SupportsInt) -> None: ...
+
+    def activity_disable(self, kind: SupportsInt) -> None: ...
+
+    def activity_flush_all(self, flag: int) -> None: ...
+
+    def activity_get_num_dropped_records(self, context: int, stream_id: int, out_address: int) -> None: ...
+
+    def get_context_id(self, context: int) -> int: ...
+
+
+class CuptiDisableError(RuntimeError):
+    """One or more CUPTI activity kinds could not be disabled, so collection is still running."""
+
+
+def load_cupti_api() -> CuptiActivityApi:
+    """The installed cupti-python module, imported only when a live session is made."""
+    from cupti import cupti
+
+    api: CuptiActivityApi = cupti
+    return api
+
+
+def warp_context_handles() -> list[int]:
+    """The CUcontext handle of every CUDA device Warp has initialized."""
+    import warp as wp
+
+    handles: list[int] = []
+    for dev in wp.get_cuda_devices():
+        raw_ctx: object = getattr(dev, "context", 0)
+        ctx_ptr = int(raw_ctx) if isinstance(raw_ctx, int) else 0
+        if ctx_ptr > 0:
+            handles.append(ctx_ptr)
+    return handles
+
+
 @dataclass
 class LiveCuptiSession:
-    """Manages live cupti-python activity collection enabled before CUDA Graph capture."""
+    """Live cupti-python activity collection, enabled before CUDA Graph capture.
 
+    Use it as a context manager: entering starts collection, and leaving disables every kind that
+    was enabled, on success, on a failure in the block and on a partial start alike.
+    """
+
+    api: CuptiActivityApi = field(default_factory=load_cupti_api)
+    context_handles: Callable[[], list[int]] = warp_context_handles
     # Activity kinds enabled so far, in order; stop() disables exactly these.
-    _enabled_kinds: list[object] = field(default_factory=list)
+    _enabled_kinds: list[SupportsInt] = field(default_factory=list)
     records: list[RawCuptiRecord] = field(default_factory=list)
     warmup_invalid_timestamp_count: int = 0
     invalid_timestamp_count: int = 0
@@ -218,28 +289,44 @@ class LiveCuptiSession:
     warmup_drop_queries: list[CuptiDropQueryResult] = field(default_factory=list)
     measured_drop_queries: list[CuptiDropQueryResult] = field(default_factory=list)
 
-    def register_context_handle(self, ctx_handle: int) -> int:
-        from cupti import cupti
+    def __enter__(self) -> Self:
+        try:
+            self.start()
+        except BaseException as exc:
+            self._stop_beneath(exc)
+            raise
+        return self
 
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        if exc is None:
+            self.stop()
+        else:
+            self._stop_beneath(exc)
+
+    def _stop_beneath(self, primary: BaseException) -> None:
+        """Stop after `primary` failed: a stop failure is attached to it as a note rather than replacing it."""
+        try:
+            self.stop()
+        except CuptiDisableError as stop_exc:
+            primary.add_note(f"then disabling CUPTI failed too: {stop_exc}")
+
+    def register_context_handle(self, ctx_handle: int) -> int:
         if ctx_handle == 0:
             raise RuntimeError("Cannot register null CUcontext handle for CUPTI drop mapping")
-        cid = int(cupti.get_context_id(ctx_handle))
+        cid = int(self.api.get_context_id(ctx_handle))
         if cid <= 0:
             raise RuntimeError(f"cupti.get_context_id({hex(ctx_handle)}) returned non-positive id={cid}")
         self.context_id_to_handle[cid] = ctx_handle
         return cid
 
     def _register_known_warp_contexts(self) -> None:
-        import warp as wp
-
-        for dev in wp.get_cuda_devices():
-            raw_ctx: object = getattr(dev, "context", 0)
-            ctx_ptr = int(raw_ctx) if isinstance(raw_ctx, int) else 0
-            if ctx_ptr > 0:
-                self.register_context_handle(ctx_ptr)
+        for ctx_ptr in self.context_handles():
+            self.register_context_handle(ctx_ptr)
 
     def start(self) -> None:
-        from cupti import cupti
+        cupti = self.api
 
         def _buf_req() -> tuple[int, int]:
             return 8 * 1024 * 1024, 0
@@ -290,7 +377,7 @@ class LiveCuptiSession:
         self._register_known_warp_contexts()
 
     def _query_drops(self, phase: str) -> list[CuptiDropQueryResult]:
-        from cupti import cupti
+        cupti = self.api
 
         self._register_known_warp_contexts()
         pairs: list[tuple[int, int]] = [(0, 0), *sorted(self.observed_ctx_streams)]
@@ -358,9 +445,7 @@ class LiveCuptiSession:
         return out
 
     def finish_warmup_and_reset(self) -> None:
-        from cupti import cupti
-
-        cupti.activity_flush_all(1)
+        self.api.activity_flush_all(1)
         self.warmup_drop_queries = self._query_drops("warmup")
         self.warmup_invalid_timestamp_count += self.invalid_timestamp_count
         self.records.clear()
@@ -368,9 +453,7 @@ class LiveCuptiSession:
         self.observed_ctx_streams.clear()
 
     def finish_measured_and_stop(self, wall_ms: float, steps: int, raw_out_path: pathlib.Path) -> CuptiProfileReport:
-        from cupti import cupti
-
-        cupti.activity_flush_all(1)
+        self.api.activity_flush_all(1)
         self.measured_drop_queries = self._query_drops("measured")
         self.stop()
         return build_cupti_report_from_records(
@@ -388,12 +471,20 @@ class LiveCuptiSession:
     def stop(self) -> None:
         """Disable every activity kind start() enabled, including after a partial start; a second call does nothing.
 
-        A failed disable raises: CUPTI left enabled would distort every later timing.
+        CUPTI left enabled would distort every later timing, so every kind is attempted even after one
+        fails, and the failures are then raised together as CuptiDisableError, chained to the first.
         """
-        if not self._enabled_kinds:
-            return
-        from cupti import cupti
-
+        failures: list[str] = []
+        first: Exception | None = None
         while self._enabled_kinds:
-            cupti.activity_disable(self._enabled_kinds[-1])
-            self._enabled_kinds.pop()
+            kind = self._enabled_kinds.pop()
+            try:
+                self.api.activity_disable(kind)
+            except Exception as exc:
+                logger.exception("stop: disabling CUPTI activity kind %s failed; disabling the others", kind)
+                failures.append(f"{kind}: {type(exc).__name__}: {exc}")
+                first = exc if first is None else first
+        if first is not None:
+            raise CuptiDisableError(
+                f"{len(failures)} CUPTI activity kind(s) are still enabled: {'; '.join(failures)}"
+            ) from first

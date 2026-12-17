@@ -105,9 +105,8 @@ def run_cupti_probe_live(
         d_step_err.zero_()
         wp.synchronize()
 
-        sess = LiveCuptiSession()
-        try:
-            sess.start()  # inside the try, so a partial start is undone by stop()
+        # Leaving the block disables every enabled CUPTI kind, after a partial start or a failure too.
+        with LiveCuptiSession() as sess:
             wp.copy(d.ctrl, d_ctrl_steps[0])
             wp.capture_launch(cap.graph)
             wp.synchronize()
@@ -147,8 +146,6 @@ def run_cupti_probe_live(
             wp.synchronize()
             elapsed_ms = (time.perf_counter() - t_start) * 1000.0
             rep = sess.finish_measured_and_stop(wall_ms=elapsed_ms, steps=steps, raw_out_path=cupti_out_gz)
-        finally:
-            sess.stop()
 
         mj_h_arr = np.asarray(mj_hist.numpy(), dtype=np.int32).copy()
         wp_h_arr = np.asarray(wp_hist.numpy(), dtype=np.int32).copy()

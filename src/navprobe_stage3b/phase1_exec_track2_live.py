@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import time
 from dataclasses import dataclass
@@ -137,42 +138,46 @@ def live_run_track2_trial_sim(
             pure_obs.reset_step_error()
         wp.synchronize()
 
-        cupti_sess: LiveCuptiSession | None = None
-        if spec.track == "cupti":
-            cupti_sess = LiveCuptiSession()
-            cupti_sess.start()
-            cupti_sess.finish_warmup_and_reset()
-            wp.synchronize()
-
-        trace_lists: dict[str, list[Float32Array]] = {f: [] for f in TRACKED_SEVEN_FIELDS}
-        c_offsets: list[int] = [0]
-        c_wids: list[NDArray[np.int32]] = []
-        c_geoms: list[NDArray[np.int32]] = []
-        if spec.track == "observe":
-            for f, arr in snapshot_tracked_fields(d).items():
-                trace_lists[f].append(np.ascontiguousarray(arr, dtype=np.dtype("<f4")))
-
-        t_loop_0 = time.perf_counter()
-        for s_idx in range(spec.steps):
-            wp.copy(d.ctrl, d_ctrl_steps[s_idx])
-            wp.copy(d.overflow, d_zero_ov)
-            wp.capture_launch(graph)
-            if spec.track == "observe":
-                wp.synchronize()
-                for f, arr in snapshot_tracked_fields(d).items():
-                    trace_lists[f].append(np.ascontiguousarray(arr, dtype=np.dtype("<f4")))
-                nacon = int(d.nacon.numpy()[0])
-                c_wids.append(np.asarray(d.contact.worldid.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
-                c_geoms.append(np.asarray(d.contact.geom.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
-                c_offsets.append(c_offsets[-1] + nacon)
-        wp.synchronize()
-        wall_ms = (time.perf_counter() - t_loop_0) * 1000.0
-
         cupti_rep: CuptiProfileReport | None = None
         cupti_raw_p: pathlib.Path | None = None
-        if cupti_sess is not None:
-            cupti_raw_p = out_path.with_suffix(".cupti_raw.jsonl.gz")
-            cupti_rep = cupti_sess.finish_measured_and_stop(wall_ms=wall_ms, steps=spec.steps, raw_out_path=cupti_raw_p)
+        # Leaving this block disables every enabled CUPTI kind, after a partial start, a failed
+        # warmup or a failed replay too; the overlay is uninstalled only after that, in finally.
+        with contextlib.ExitStack() as cupti_scope:
+            cupti_sess: LiveCuptiSession | None = None
+            if spec.track == "cupti":
+                cupti_sess = cupti_scope.enter_context(LiveCuptiSession())
+                cupti_sess.finish_warmup_and_reset()
+                wp.synchronize()
+
+            trace_lists: dict[str, list[Float32Array]] = {f: [] for f in TRACKED_SEVEN_FIELDS}
+            c_offsets: list[int] = [0]
+            c_wids: list[NDArray[np.int32]] = []
+            c_geoms: list[NDArray[np.int32]] = []
+            if spec.track == "observe":
+                for f, arr in snapshot_tracked_fields(d).items():
+                    trace_lists[f].append(np.ascontiguousarray(arr, dtype=np.dtype("<f4")))
+
+            t_loop_0 = time.perf_counter()
+            for s_idx in range(spec.steps):
+                wp.copy(d.ctrl, d_ctrl_steps[s_idx])
+                wp.copy(d.overflow, d_zero_ov)
+                wp.capture_launch(graph)
+                if spec.track == "observe":
+                    wp.synchronize()
+                    for f, arr in snapshot_tracked_fields(d).items():
+                        trace_lists[f].append(np.ascontiguousarray(arr, dtype=np.dtype("<f4")))
+                    nacon = int(d.nacon.numpy()[0])
+                    c_wids.append(np.asarray(d.contact.worldid.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
+                    c_geoms.append(np.asarray(d.contact.geom.numpy(), dtype=np.dtype("<i4"))[:nacon].copy())
+                    c_offsets.append(c_offsets[-1] + nacon)
+            wp.synchronize()
+            wall_ms = (time.perf_counter() - t_loop_0) * 1000.0
+
+            if cupti_sess is not None:
+                cupti_raw_p = out_path.with_suffix(".cupti_raw.jsonl.gz")
+                cupti_rep = cupti_sess.finish_measured_and_stop(
+                    wall_ms=wall_ms, steps=spec.steps, raw_out_path=cupti_raw_p
+                )
 
         mj_hist = np.asarray(d_mj_hist.numpy(), dtype=np.dtype("<i4")).copy()
         wp_hist = np.asarray(d_wp_hist.numpy(), dtype=np.dtype("<i4")).copy()
