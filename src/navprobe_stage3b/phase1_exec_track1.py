@@ -25,7 +25,6 @@ from navprobe_stage3b.phase1_audit import (
 from navprobe_stage3b.phase1_audit_csr import (
     BaseHardwarePins,
     EndpointProvenancePins,
-    KinematicRecomputeFn,
     compute_final_seven_field_sha256,
 )
 from navprobe_stage3b.phase1_exec_track1_live import (
@@ -43,6 +42,7 @@ from navprobe_stage3b.phase1_live_device import (
     live_init_gpu_uuid,
     live_query_pool_highwater,
 )
+from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
 from navprobe_stage3b.phase1_preflight import (
     VerifiedNodePreflightReceipt,
     load_and_verify_frozen_contract,

@@ -14,10 +14,7 @@ from navprobe_stage3b.phase0_constants import is_hex64
 from navprobe_stage3b.phase1_audit_csr import (
     BaseHardwarePins,
     EndpointProvenancePins,
-    KinematicRecomputeFn,
-    build_scene_xml_kinematic_recomputer,
     compute_final_seven_field_sha256,
-    evaluate_recomputed_physical_witnesses,
     load_rollout_npz_raw,
 )
 from navprobe_stage3b.phase1_inputs import (
@@ -26,6 +23,11 @@ from navprobe_stage3b.phase1_inputs import (
     verify_and_load_cell_input_bundle,
     verify_checkpoint_matches_t0_state,
     verify_saved_t0_continuation_npz,
+)
+from navprobe_stage3b.phase1_physical_witness import (
+    KinematicRecomputeFn,
+    build_scene_xml_kinematic_recomputer,
+    evaluate_recomputed_physical_witnesses,
 )
 from navprobe_stage3b.phase1_prior_cert import VerifiedRolloutArtifactReceipt
 from navprobe_stage3b.phase1_schema import (

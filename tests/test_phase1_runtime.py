@@ -15,16 +15,11 @@ from navprobe_stage3b.phase1_audit_archive import (
     audit_stage3a_archive_reference_edge_from_disk,
 )
 from navprobe_stage3b.phase1_audit_csr import (
-    SHARPA_EXPECTED_TACTILE_SENSOR_DIMS,
     BaseHardwarePins,
     EndpointProvenancePins,
-    KinematicWitnessArrays,
     compare_raw_contact_multisets_csr,
     compute_final_seven_field_sha256,
-    compute_per_frame_min_moving_geom_z_tw,
-    evaluate_recomputed_physical_witnesses,
     load_rollout_npz_raw,
-    validate_sharpa_tactile_sensor_metadata,
 )
 from navprobe_stage3b.phase1_audit_edges import (
     audit_frozen_comparison_edge_from_disk,
@@ -39,6 +34,13 @@ from navprobe_stage3b.phase1_inputs import (
     expected_continuation_shape,
     make_input_bundle_key,
     save_t0_continuation_npz,
+)
+from navprobe_stage3b.phase1_physical_witness import (
+    SHARPA_EXPECTED_TACTILE_SENSOR_DIMS,
+    KinematicWitnessArrays,
+    compute_per_frame_min_moving_geom_z_tw,
+    evaluate_recomputed_physical_witnesses,
+    validate_sharpa_tactile_sensor_metadata,
 )
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_runner import evaluate_phase1_vram_guard

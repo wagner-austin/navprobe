@@ -11,7 +11,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from navprobe_stage3b.phase1_audit_csr import KinematicRecomputeFn
 from navprobe_stage3b.phase1_audit_trials import audit_track3b2_job_from_disk
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
@@ -19,6 +18,7 @@ from navprobe_stage3b.phase1_inputs import (
     resolve_approved_input_entry,
 )
 from navprobe_stage3b.phase1_job_anchors import certify_track3b2_job_anchors_once
+from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
 from navprobe_stage3b.phase1_preflight import (
     load_and_verify_frozen_contract,
     sha256_file_bytes,

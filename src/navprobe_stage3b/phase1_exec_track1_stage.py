@@ -13,7 +13,7 @@ import numpy as np
 from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
 from navprobe_stage3b.phase0_constants import Hpc3GpuModel
 from navprobe_stage3b.phase1_audit import resolve_cell_endpoint_pins
-from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, KinematicRecomputeFn
+from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins
 from navprobe_stage3b.phase1_audit_edges import (
     VerifiedEdgeAuditReceipt,
     audit_frozen_comparison_edge_from_disk,
@@ -27,6 +27,7 @@ from navprobe_stage3b.phase1_inputs import (
     make_input_bundle_key,
     validate_frozen_input_manifest_strict,
 )
+from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
 from navprobe_stage3b.phase1_preflight import (
     load_and_verify_frozen_contract,
     sha256_file_bytes,

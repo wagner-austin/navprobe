@@ -13,10 +13,10 @@ from navprobe_stage3b.phase1_audit import (
 from navprobe_stage3b.phase1_audit_csr import (
     ContactCsrAuditVerdict,
     EndpointProvenancePins,
-    KinematicRecomputeFn,
     compare_raw_contact_multisets_csr,
     load_rollout_npz_raw,
 )
+from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
 from navprobe_stage3b.phase1_schema import (
     Phase1ArchiveReferenceEdge,
     Phase1RolloutCellSpec,

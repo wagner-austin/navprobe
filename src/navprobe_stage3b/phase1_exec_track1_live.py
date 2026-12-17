@@ -8,8 +8,10 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from navprobe_stage3b.phase1_audit_csr import compute_per_frame_min_moving_geom_z_tw
 from navprobe_stage3b.phase1_inputs import StateArrayMap
+from navprobe_stage3b.phase1_physical_witness import (
+    compute_per_frame_min_moving_geom_z_tw,
+)
 from navprobe_stage3b.phase1_schema import Phase1RolloutCellSpec
 from navprobe_stage3b.phase1_stats import Float32Array
 from navprobe_stage3b.phase1_types import TRACKED_SEVEN_FIELDS

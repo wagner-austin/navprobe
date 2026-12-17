@@ -33,11 +33,7 @@ from navprobe_stage3b.phase1_audit import (
     audit_rollout_artifact_from_disk,
     resolve_cell_endpoint_pins,
 )
-from navprobe_stage3b.phase1_audit_csr import (
-    BaseHardwarePins,
-    EndpointProvenancePins,
-    KinematicRecomputeFn,
-)
+from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, EndpointProvenancePins
 from navprobe_stage3b.phase1_audit_edges import (
     certify_completed_ladder_stages_from_disk,
 )
@@ -46,6 +42,7 @@ from navprobe_stage3b.phase1_inputs import (
     load_verified_input_manifest,
     resolve_approved_input_entry,
 )
+from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
 from navprobe_stage3b.phase1_prior_cert import (
     PriorCertBridgeOptions,
     verify_and_materialize_prior_cert_receipt,
