@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
+from navprobe_harness.mujoco_model import MjModelLike, model_option_fields
 from navprobe_harness.overlay import OverlayPRSession
 from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
@@ -132,32 +133,14 @@ def _fmt_ver_tuple(ver: object) -> str:
 
 
 def effective_model_options_sha(
-    mjm: object,
+    mjm: MjModelLike,
     det_mode_str: str,
     nconmax: int,
     njmax: int,
     warn_overflow_mask: int = PINNED_WARN_OVERFLOW_MASK,
 ) -> str:
-    opt = getattr(mjm, "opt")
-    grav = [float(x) for x in np.asarray(getattr(opt, "gravity"), dtype=np.float64).tolist()]
     info: dict[str, str | int | float | bool] = {
-        "timestep": float(getattr(opt, "timestep")),
-        "gravity_x": grav[0],
-        "gravity_y": grav[1],
-        "gravity_z": grav[2],
-        "iterations": int(getattr(opt, "iterations")),
-        "ls_iterations": int(getattr(opt, "ls_iterations")),
-        "tolerance": float(getattr(opt, "tolerance")),
-        "ls_tolerance": float(getattr(opt, "ls_tolerance")),
-        "cone": int(getattr(opt, "cone")),
-        "solver": int(getattr(opt, "solver")),
-        "integrator": int(getattr(opt, "integrator")),
-        "jacobian": int(getattr(opt, "jacobian")),
-        "nq": int(getattr(mjm, "nq")),
-        "nv": int(getattr(mjm, "nv")),
-        "nu": int(getattr(mjm, "nu")),
-        "nbody": int(getattr(mjm, "nbody")),
-        "ngeom": int(getattr(mjm, "ngeom")),
+        **model_option_fields(mjm),
         "nconmax": int(nconmax),
         "njmax": int(njmax),
         "deterministic_mode": det_mode_str,

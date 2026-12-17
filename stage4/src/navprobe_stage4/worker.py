@@ -17,6 +17,7 @@ import uuid
 
 import numpy as np
 from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
+from navprobe_harness.mujoco_model import MjModelLike, MjwDataLike, model_option_fields
 from navprobe_harness.overlay import OverlayPRSession
 from navprobe_harness.staging import verify_module_under_root
 from navprobe_harness.warp_hooks import WarpArrayLike
@@ -97,13 +98,13 @@ def _capture_eleven_fields(d: object) -> dict[str, Float32Array]:
     return out
 
 
-def _restore_eleven_fields(d: object, state: dict[str, Float32Array]) -> None:
+def _restore_eleven_fields(d: MjwDataLike, state: dict[str, Float32Array]) -> None:
     import warp as wp
 
     for fname in CONTINUATION_ELEVEN_FIELDS:
         dst = getattr(d, fname)
         dst.assign(wp.array(state[fname], dtype=getattr(dst, "dtype", wp.float32)))
-    getattr(d, "overflow").zero_()
+    d.overflow.zero_()
 
 
 def _snapshot_seven_fields(d: object) -> dict[str, Float32Array]:
@@ -117,19 +118,11 @@ def _snapshot_seven_fields(d: object) -> dict[str, Float32Array]:
 
 
 def _extract_effective_model_options(
-    mjm: object, det_mode_str: str, nconmax: int, njmax: int
+    mjm: MjModelLike, det_mode_str: str, nconmax: int, njmax: int
 ) -> tuple[dict[str, str | int | float | bool], str]:
-    opt = getattr(mjm, "opt")
-    grav = [float(x) for x in np.asarray(getattr(opt, "gravity"), dtype=np.float64).tolist()]
     info: dict[str, str | int | float | bool] = {
-        "timestep": float(getattr(opt, "timestep")), "gravity_x": grav[0], "gravity_y": grav[1], "gravity_z": grav[2],
-        "iterations": int(getattr(opt, "iterations")), "ls_iterations": int(getattr(opt, "ls_iterations")),
-        "tolerance": float(getattr(opt, "tolerance")), "ls_tolerance": float(getattr(opt, "ls_tolerance")),
-        "cone": int(getattr(opt, "cone")), "solver": int(getattr(opt, "solver")),
-        "integrator": int(getattr(opt, "integrator")), "jacobian": int(getattr(opt, "jacobian")),
-        "nq": int(getattr(mjm, "nq")), "nv": int(getattr(mjm, "nv")), "nu": int(getattr(mjm, "nu")),
-        "nbody": int(getattr(mjm, "nbody")), "ngeom": int(getattr(mjm, "ngeom")),
-        "nsensordata": int(getattr(mjm, "nsensordata")), "nconmax": int(nconmax), "njmax": int(njmax),
+        **model_option_fields(mjm),
+        "nsensordata": int(mjm.nsensordata), "nconmax": int(nconmax), "njmax": int(njmax),
         "deterministic_mode": det_mode_str,
     }
     return info, hashlib.sha256(json.dumps(info, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
