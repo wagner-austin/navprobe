@@ -68,9 +68,9 @@ NumPy 2.5.5. Stage 5 also pins CPU PyTorch 2.9.1 and Python 3.12.15.
 Stage 4 installs its orchestrator; the versions it compares run in separate
 environments on the measurement host.
 
-Known check limitation: tests that require retained run archives or staged
-environments skip when those inputs are absent, and a local test pass does
-not rerun the GPU studies.
+Known check limitation: tests that require retained run archives, staged
+environments, or optional external packages skip when those inputs are
+absent, and a local test pass does not rerun the GPU studies.
 
 ## Reproduce a recorded run
 
