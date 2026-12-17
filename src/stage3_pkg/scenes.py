@@ -24,7 +24,7 @@ from stage2_pkg.protocols import (
     WarpScatterTargetProto,
     WarpStreamProto,
 )
-from stage2_pkg.warp_runtime import stream_capture_state
+from stage2_pkg.warp_runtime import attribute_replaced, stream_capture_state
 from stage3_pkg.schema import DispatchTargetAudit, SceneId
 from stage3_pkg.wheel_helper_kernel import accumulate_error_wp_kernel
 
@@ -240,8 +240,8 @@ class PureWheelDetObserver:
         self.excluded_counter_buf_count: int = 0
         self.step_error_buf: WarpArrayProto = wp.zeros((1,), dtype=wp.int32)
         self.dispatch_records: list[DispatchTargetAudit] = []
-        self._orig_launch: object = None
-        self._orig_run: object = None
+        self._orig_launch: Callable[..., object] | None = None
+        self._orig_run: RunSortReduceFn | None = None
         self._installed: bool = False
         self._current_kernel_key: str = "unknown"
         self._seen_site_keys: set[tuple[bool, str, str]] = set()
@@ -326,7 +326,7 @@ class PureWheelDetObserver:
         ) -> object:
             prev_key = obs._current_kernel_key
             obs._current_kernel_key = str(getattr(kernel, "key", "unknown"))
-            orig_zeros: Callable[..., WarpArrayProto] = getattr(wp, "zeros")
+            orig_zeros: Callable[..., WarpArrayProto] = wp.zeros
             orig_alloc_scatter: Callable[..., object] = wdet.allocate_scatter_buffers
             orig_alloc_counter: Callable[..., object] = wdet.allocate_counter_buffers
 
@@ -356,44 +356,43 @@ class PureWheelDetObserver:
                         obs.excluded_counter_buf_count += 1
                 return arr
 
-            setattr(wdet, "allocate_scatter_buffers", hooked_alloc_scatter)
-            setattr(wdet, "allocate_counter_buffers", hooked_alloc_counter)
-            setattr(wp, "zeros", hooked_zeros)
             try:
-                res = orig_launch(
-                    kernel,
-                    hooks,
-                    user_params,
-                    bounds,
-                    device,
-                    stream,
-                    max_blocks,
-                    block_dim,
-                    det_meta,
-                    fwd_args,
-                    adj_args=adj_args,
-                    adjoint=adjoint,
-                    module_exec=module_exec,
-                )
-                ov_arr = launch_ov_buf[0]
-                if ov_arr is not None and stream_capture_state(stream).is_capturing:
-                    obs.overflow_bufs.append(ov_arr)
-                    wp.launch(
-                        accumulate_error_wp_kernel,
-                        dim=1,
-                        inputs=[ov_arr, obs.step_error_buf],
-                        device=device,
-                        stream=stream,
+                with (
+                    attribute_replaced(wdet, "allocate_scatter_buffers", hooked_alloc_scatter),
+                    attribute_replaced(wdet, "allocate_counter_buffers", hooked_alloc_counter),
+                    attribute_replaced(wp, "zeros", hooked_zeros),
+                ):
+                    res = orig_launch(
+                        kernel,
+                        hooks,
+                        user_params,
+                        bounds,
+                        device,
+                        stream,
+                        max_blocks,
+                        block_dim,
+                        det_meta,
+                        fwd_args,
+                        adj_args=adj_args,
+                        adjoint=adjoint,
+                        module_exec=module_exec,
                     )
-                return res
+                    ov_arr = launch_ov_buf[0]
+                    if ov_arr is not None and stream_capture_state(stream).is_capturing:
+                        obs.overflow_bufs.append(ov_arr)
+                        wp.launch(
+                            accumulate_error_wp_kernel,
+                            dim=1,
+                            inputs=[ov_arr, obs.step_error_buf],
+                            device=device,
+                            stream=stream,
+                        )
+                    return res
             finally:
-                setattr(wdet, "allocate_scatter_buffers", orig_alloc_scatter)
-                setattr(wdet, "allocate_counter_buffers", orig_alloc_counter)
-                setattr(wp, "zeros", orig_zeros)
                 obs._current_kernel_key = prev_key
 
-        setattr(wdet, "run_sort_reduce", hooked_run)
-        setattr(wdet, "launch_deterministic", hooked_launch)
+        wdet.run_sort_reduce = hooked_run
+        wdet.launch_deterministic = hooked_launch
         self._installed = True
 
     def reset_capture_tracking(self) -> None:
@@ -414,9 +413,9 @@ class PureWheelDetObserver:
         import warp._src.deterministic as wdet
 
         if self._orig_run is not None:
-            setattr(wdet, "run_sort_reduce", self._orig_run)
+            wdet.run_sort_reduce = self._orig_run
         if self._orig_launch is not None:
-            setattr(wdet, "launch_deterministic", self._orig_launch)
+            wdet.launch_deterministic = self._orig_launch
         self._installed = False
 
 

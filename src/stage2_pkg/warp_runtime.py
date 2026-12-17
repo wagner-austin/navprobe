@@ -2,9 +2,27 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from stage2_pkg.protocols import WarpGraphProto, WarpRuntimeProto, WarpStreamProto
+
+
+@contextlib.contextmanager
+def attribute_replaced(owner: object, name: str, value: object) -> Iterator[None]:
+    """``owner.<name>`` is ``value`` inside the block and its previous value again after it, however the block ends.
+
+    The launch observers swap Warp's allocators (``wp.zeros`` among them, whose typed overloads no
+    wrapper can match) for exactly one ``launch_deterministic`` call, so the swap is untyped by
+    nature; this is the one place it happens.
+    """
+    previous: object = getattr(owner, name)
+    setattr(owner, name, value)
+    try:
+        yield
+    finally:
+        setattr(owner, name, previous)
 
 
 def current_warp_runtime() -> WarpRuntimeProto:

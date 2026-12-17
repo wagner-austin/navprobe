@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import pathlib
+import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -32,7 +33,7 @@ from stage2_pkg.protocols import (
 )
 from stage2_pkg.schema import VariantId
 from stage2_pkg.skip_fill_proxy import SkipFullFillProxy
-from stage2_pkg.warp_runtime import stream_capture_state
+from stage2_pkg.warp_runtime import attribute_replaced, stream_capture_state
 
 __all__ = [
     "OverlaySession",
@@ -52,8 +53,8 @@ class OverlaySession:
     workspace_reuse_hits: int = 0
     workspace_reuse_misses: int = 0
     _overlay: OverlayCDLL | None = None
-    _orig_run_sort_reduce: object = None
-    _orig_launch_det: object = None
+    _orig_run_sort_reduce: RunSortReduceFn | None = None
+    _orig_launch_det: Callable[..., object] | None = None
     _installed: bool = False
     _eager_inv_counter: int = 0
 
@@ -84,6 +85,11 @@ class OverlaySession:
         ctx_capture_graph: list[WarpGraphProto | None] = [None]
         ctx_overflow_buf: list[WarpArrayProto | None] = [None]
         ctx_has_counter: list[bool] = [False]
+        # Workspace slots reused across replays of one captured graph, per stream; an entry
+        # lives exactly as long as its graph, without adding an attribute to Warp's object.
+        ws_pools_by_graph: weakref.WeakKeyDictionary[WarpGraphProto, dict[int, list[WarpArrayProto]]] = (
+            weakref.WeakKeyDictionary()
+        )
 
         def wrapped_run_sort_reduce(
             runtime: WarpRuntimeProto,
@@ -165,13 +171,7 @@ class OverlaySession:
             in_use_slot_ids: set[int] = set()
             ws_pool: list[WarpArrayProto] | None = None
             if use_reuse and capture_graph is not None:
-                pool_map_obj: object = getattr(capture_graph, "_stage2_ws_pools", None)
-                if not isinstance(pool_map_obj, dict):
-                    pool_map: dict[int, list[WarpArrayProto]] = {}
-                    setattr(capture_graph, "_stage2_ws_pools", pool_map)
-                else:
-                    pool_map = pool_map_obj
-                ws_pool = pool_map.setdefault(stream_ptr, [])
+                ws_pool = ws_pools_by_graph.setdefault(capture_graph, {}).setdefault(stream_ptr, [])
 
             for idx, target in enumerate(scatter_targets):
                 keys, values, counter, capacity = scatter_buffers[idx]
@@ -377,7 +377,7 @@ class OverlaySession:
             ctx_overflow_buf[0] = None
 
             orig_alloc_scatter: Callable[..., list[ScatterBufferTuple]] = wdet.allocate_scatter_buffers
-            orig_wp_zeros_fn = getattr(wp, "zeros")
+            orig_wp_zeros_fn: Callable[..., WarpArrayProto] = wp.zeros
 
             def hooked_wp_zeros(*z_args: object, **z_kwargs: object) -> WarpArrayProto:
                 arr: WarpArrayProto = orig_wp_zeros_fn(*z_args, **z_kwargs)
@@ -394,42 +394,42 @@ class OverlaySession:
                     return wrapped_bufs
                 return bufs
 
-            setattr(wdet, "allocate_scatter_buffers", hooked_alloc_scatter)
-            setattr(wp, "zeros", hooked_wp_zeros)
             try:
-                res = orig_launch(
-                    kernel,
-                    hooks,
-                    user_params,
-                    bounds,
-                    device,
-                    stream,
-                    max_blocks,
-                    block_dim,
-                    det_meta,
-                    fwd_args,
-                    adj_args=adj_args,
-                    adjoint=adjoint,
-                    module_exec=module_exec,
-                )
-                if stream_is_capturing and session.observer is not None and ctx_overflow_buf[0] is not None:
-                    ov_cdll = session.overlay
-                    ov_cdll.lib.wp_overlay_set_stream(int(stream.cuda_stream))
-                    rc_acc = int(
-                        ov_cdll.lib.wp_overlay_accumulate_error(
-                            int(ctx_overflow_buf[0].ptr),
-                            int(session.observer.d_step_error.ptr),
-                        )
+                with (
+                    attribute_replaced(wdet, "allocate_scatter_buffers", hooked_alloc_scatter),
+                    attribute_replaced(wp, "zeros", hooked_wp_zeros),
+                ):
+                    res = orig_launch(
+                        kernel,
+                        hooks,
+                        user_params,
+                        bounds,
+                        device,
+                        stream,
+                        max_blocks,
+                        block_dim,
+                        det_meta,
+                        fwd_args,
+                        adj_args=adj_args,
+                        adjoint=adjoint,
+                        module_exec=module_exec,
                     )
-                    ov_cdll.check_ok("accumulate_error_post_launch", rc_acc)
-                return res
+                    if stream_is_capturing and session.observer is not None and ctx_overflow_buf[0] is not None:
+                        ov_cdll = session.overlay
+                        ov_cdll.lib.wp_overlay_set_stream(int(stream.cuda_stream))
+                        rc_acc = int(
+                            ov_cdll.lib.wp_overlay_accumulate_error(
+                                int(ctx_overflow_buf[0].ptr),
+                                int(session.observer.d_step_error.ptr),
+                            )
+                        )
+                        ov_cdll.check_ok("accumulate_error_post_launch", rc_acc)
+                    return res
             finally:
-                setattr(wdet, "allocate_scatter_buffers", orig_alloc_scatter)
-                setattr(wp, "zeros", orig_wp_zeros_fn)
                 ctx_kernel_key[0], ctx_capture_graph[0], ctx_overflow_buf[0], ctx_has_counter[0] = prev
 
-        setattr(wdet, "run_sort_reduce", wrapped_run_sort_reduce)
-        setattr(wdet, "launch_deterministic", wrapped_launch_det)
+        wdet.run_sort_reduce = wrapped_run_sort_reduce
+        wdet.launch_deterministic = wrapped_launch_det
         self._installed = True
 
     def record_step_witness(
@@ -464,7 +464,7 @@ class OverlaySession:
         import warp._src.deterministic as wdet
 
         if self._orig_run_sort_reduce is not None:
-            setattr(wdet, "run_sort_reduce", self._orig_run_sort_reduce)
+            wdet.run_sort_reduce = self._orig_run_sort_reduce
         if self._orig_launch_det is not None:
-            setattr(wdet, "launch_deterministic", self._orig_launch_det)
+            wdet.launch_deterministic = self._orig_launch_det
         self._installed = False

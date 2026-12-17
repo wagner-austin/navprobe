@@ -85,8 +85,8 @@ def test_v8_1_freeze_cli_shared_checkpoint_to_production_pins_and_none_binder(
             np.array(perm if perm is not None else tuple(range(nw)), dtype=np.dtype("<i4")),
         )
 
-    setattr(scenes_stub, "load_scene_mjmodel", _load_scene)
-    setattr(scenes_stub, "build_frozen_inputs", _build_inputs)
+    monkeypatch.setattr(scenes_stub, "load_scene_mjmodel", _load_scene, raising=False)
+    monkeypatch.setattr(scenes_stub, "build_frozen_inputs", _build_inputs, raising=False)
     monkeypatch.setitem(sys.modules, "mujoco", types.ModuleType("mujoco"))
     monkeypatch.setitem(sys.modules, "stage3_pkg.scenes", scenes_stub)
     monkeypatch.setattr(track1_stage_mod, "verify_scene_closure_manifest", lambda *_a: (PINNED_STAGE3A_SCENE_CLOSURE_SHA256, 194))
