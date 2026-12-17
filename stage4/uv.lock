@@ -35,6 +35,24 @@ wheels = [
 ]
 
 [[package]]
+name = "grimp"
+version = "3.21"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c7/83/00c33951789de4a5ed1663e3131efb88f599e32e7d3e1af7b19308599871/grimp-3.21.tar.gz", hash = "sha256:90c00c3cd0e734395d96e28fe28998d57c47706b64983a3cdcadaab10cd2af55", size = 837739, upload-time = "2026-12-11T15:20:03.017Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/61/b7/a0aa9a5f9251420f4f0401bae4a118d0012f64c232c750a912f84476ebc5/grimp-3.21-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:05e46747bd9616d917c64ce364eb67a230c9094e14a1e1ded1382e0fe196ad4b", size = 2297228, upload-time = "2026-12-11T15:18:19.698Z" },
+    { url = "https://files.pythonhosted.org/packages/09/44/5659bdd309870c5d09c8fe50f594414429a4c22c6f0169c48987ee3f9702/grimp-3.21-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:f837fa8d9a0d2e0654c74091db7cf587e2d5aa03a24d1ebcbf653d12bb01c3a3", size = 2555712, upload-time = "2026-12-11T15:18:25.483Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/52/cd8665c5118acdc1f9334bf351bc367b2b972de1bf064aa08d6ac6b3bc77/grimp-3.21-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4b5af1cc6e417c860c75a9178f101779feab5409f962f1a7fb8de878cd53da63", size = 2296953, upload-time = "2026-12-11T15:18:40.768Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/c2/13c36a0dc6c36b79e8422fcf50ba98ab07cb86104d5c18fd1123811ba369/grimp-3.21-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:c50b24cd68c6825abdf930c0667a3ffe125993233c04aa8bdffb89a5b7a872a3", size = 2555302, upload-time = "2026-12-11T15:18:47.125Z" },
+    { url = "https://files.pythonhosted.org/packages/83/b7/9e0b0fed737f5a5f661321d1e6f6a2d91a573339249222f217b376307595/grimp-3.21-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:26cf16dc1f29b93a39d043251851dac021dfb6af99a3750b71d436ca45560391", size = 2298247, upload-time = "2026-12-11T15:19:03.625Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/63/b0571b19f7d5b35ac4b907e100289a9338694c4587429a74c12ef03d6c74/grimp-3.21-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:1427eba4f954044a9f4cb1354a4e8dceeb3fbef5c863be5dedeae537071d6497", size = 2557172, upload-time = "2026-12-11T15:19:11.715Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/a2/9f0264037e5af1efa16dd3bbff2da3af72ea7099626b91304d29bcc4f8f4/grimp-3.21-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1c9f8aa4a79f8108352172989a994e9d90012a75fcb2be5d9e68e81fee0dd528", size = 2300742, upload-time = "2026-12-11T15:19:26.918Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/ac/163fa303616aa4d13d517c80b86f43a9d7a2dfd9f63ff9797cfaacd9bf6f/grimp-3.21-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:7bfe43454dc044e02e154c22e648dbec0e88d6624919670445fdb2660aa2181e", size = 2558298, upload-time = "2026-12-11T15:19:34.725Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/5d/7ccae487b75faa14daa5d386fdf5186b2adb2aedb32309b2c8d3585734c9/grimp-3.21-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:909650c06938f17108a05d95d6133748d23a83b84d26c830d873a1b5199a6ef5", size = 2298872, upload-time = "2026-12-11T15:19:45.41Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/e1/22460738a3e25015878b91a77626c4a8f41e2ffaef4aa8da8ce0e29c9f78/grimp-3.21-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:bf8e26eb0609c50cb0c4d1c55a59b917f2403086cc9b5a0b0b37715ddcbf9d66", size = 2301104, upload-time = "2026-12-11T15:19:56.589Z" },
+]
+
+[[package]]
 name = "iniconfig"
 version = "2.3.1"
 source = { registry = "https://pypi.org/simple" }
@@ -119,6 +137,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "grimp" },
     { name = "mypy" },
     { name = "pytest" },
 ]
@@ -131,6 +150,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "grimp", specifier = "==3.21" },
     { name = "mypy" },
     { name = "pytest" },
 ]

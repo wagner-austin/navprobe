@@ -1,0 +1,19 @@
+# Stage 3B modules launched directly, and what launches each. tools/check_reachability.py
+# fails when a module in these packages is imported by none of them.
+packages = ["navprobe_stage3b", "stage2_pkg", "stage3_pkg"]
+
+[[entrypoints]]
+module = "navprobe_stage3b.build_overlay"
+launched_by = "contracts/hpc3_jobs/phase0a_overlay_build_run.json (python -m on the HPC3 build node)"
+
+[[entrypoints]]
+module = "navprobe_stage3b.phase0_probe"
+launched_by = "contracts/hpc3_jobs/phase0b_probe_*_run.json (one Slurm job per GPU architecture)"
+
+[[entrypoints]]
+module = "navprobe_stage3b.phase1_cli"
+launched_by = "the Phase 1 sbatch wrappers rendered by phase1_slurm_wrappers.py, and subprocesses of phase1_exec_track1_stage and phase1_exec_track2_job"
+
+[[entrypoints]]
+module = "navprobe_stage3b.phase1_prewarm_isolated"
+launched_by = "itself: the Track 3B-2 prewarm parent starts one fresh child interpreter per unit"

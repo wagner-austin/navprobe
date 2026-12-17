@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "navprobe-stage5"
 version = "0.1.0"
 description = "NavProbe Stage 5 fixed-budget downstream RL seed-reproducibility harness for MuJoCo-Warp v4.1.0"
-requires-python = ">=3.12"
+requires-python = "==3.12.*"
 # Pinned to navprobe_stage5.schema.RuntimePins.
 dependencies = [
     "mujoco==4.1.0",
@@ -20,6 +20,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "grimp==3.21",
     "mypy",
     "pytest",
 ]

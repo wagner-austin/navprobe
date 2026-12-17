@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "navprobe-stage3b"
 version = "0.1.0"
 description = "Stage 3B UCI HPC3 cross-architecture determinism and active-prefix scaling harness"
-requires-python = ">=3.12"
+requires-python = "==3.12.*"
 # Direct imports of src/, pinned to contracts/navprobe-cu128-phase1-image-spec.json.
 dependencies = [
     "cupti-python==12.8.0",
@@ -19,8 +19,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "grimp==3.21",
     "mypy",
     "pytest",
+    "ruff==0.17.1",
 ]
 
 [tool.pytest.ini_options]

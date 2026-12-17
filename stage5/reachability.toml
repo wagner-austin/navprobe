@@ -1,0 +1,15 @@
+# Stage 5 modules launched directly, and what launches each. ../tools/check_reachability.py
+# fails when a module in this package is imported by none of them.
+packages = ["navprobe_stage5"]
+
+[[entrypoints]]
+module = "navprobe_stage5.orchestrator"
+launched_by = "the operator, once per run segment (recorded in the sealed Stage 5 run records)"
+
+[[entrypoints]]
+module = "navprobe_stage5.worker"
+launched_by = "orchestrator.py, once per seed process"
+
+[[entrypoints]]
+module = "navprobe_stage5.evaluator"
+launched_by = "the operator, to evaluate a finished Stage 5 archive into its verdict file"

@@ -1,0 +1,5 @@
+# One ruff configuration for the root (Stage 3B), stage4/ and stage5/.
+# The rule set is ruff 0.17.1's default selection. The version is pinned here
+# and in the root dev group so the rule set cannot change under the check.
+required-version = "==0.17.1"
+target-version = "py312"

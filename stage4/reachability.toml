@@ -1,0 +1,19 @@
+# Stage 4 modules launched directly, and what launches each. ../tools/check_reachability.py
+# fails when a module in this package is imported by none of them.
+packages = ["navprobe_stage4"]
+
+[[entrypoints]]
+module = "navprobe_stage4.orchestrator"
+launched_by = "the operator, once per measurement host (recorded in the sealed run launch receipts)"
+
+[[entrypoints]]
+module = "navprobe_stage4.worker"
+launched_by = "orchestrator.py, once per cell inside the cell's version environment"
+
+[[entrypoints]]
+module = "navprobe_stage4.continuation"
+launched_by = "the operator, for the run 5 and run 6 continuations (recorded in their launch receipts)"
+
+[[entrypoints]]
+module = "navprobe_stage4.eval_matrix"
+launched_by = "the operator, to evaluate all 119 edges from the frozen raw traces into the verdict file"
