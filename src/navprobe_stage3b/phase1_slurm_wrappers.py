@@ -10,10 +10,10 @@ from pydantic import Field
 
 from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, Hpc3GpuModel
 from navprobe_stage3b.phase1_capacity import MODEL_SLURM_PARTITION
-from navprobe_stage3b.phase1_schema import (
+from navprobe_stage3b.phase1_schema import Phase1FrozenContract
+from navprobe_stage3b.phase1_types import (
     SCENE_TAR_SHA256,
     STAGE3A_T350_CKPT_SHA256,
-    Phase1FrozenContract,
     StrictPhase1Model,
 )
 

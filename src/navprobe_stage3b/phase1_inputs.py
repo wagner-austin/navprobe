@@ -11,10 +11,10 @@ from numpy.typing import NDArray
 
 from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256, is_hex64
 from navprobe_stage3b.phase1_runner import verify_frozen_input_bundle
-from navprobe_stage3b.phase1_schema import (
+from navprobe_stage3b.phase1_schema import Phase1RolloutCellSpec
+from navprobe_stage3b.phase1_types import (
     CONTINUATION_ELEVEN_FIELDS,
     STAGE3A_T350_CKPT_SHA256,
-    Phase1RolloutCellSpec,
     SceneId,
     StrictPhase1Model,
     WindowId,

@@ -18,18 +18,20 @@ from navprobe_stage3b.phase1_audit_csr import (
     load_rollout_npz_raw,
 )
 from navprobe_stage3b.phase1_schema import (
-    SCENE_FIELD_DIMS,
-    TRACKED_SEVEN_FIELDS,
     Phase1ArchiveReferenceEdge,
     Phase1RolloutCellSpec,
     Phase1RolloutRecord,
-    SceneId,
-    StrictPhase1Model,
 )
 from navprobe_stage3b.phase1_stats import (
     Float32Array,
     RawTraceComparisonVerdict,
     compare_raw_float32_arrays_strict,
+)
+from navprobe_stage3b.phase1_types import (
+    SCENE_FIELD_DIMS,
+    TRACKED_SEVEN_FIELDS,
+    SceneId,
+    StrictPhase1Model,
 )
 
 

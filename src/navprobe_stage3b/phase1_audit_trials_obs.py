@@ -30,13 +30,10 @@ from navprobe_stage3b.phase1_runner import (
     evaluate_phase1_vram_guard,
     select_vram_profile_for_node,
 )
-from navprobe_stage3b.phase1_schema import (
-    SCENE_FIELD_DIMS,
-    TRACKED_SEVEN_FIELDS,
-    Phase1GpuTelemetrySnapshot,
+from navprobe_stage3b.phase1_schema import Phase1Track3b2TrialSpec
+from navprobe_stage3b.phase1_schema_trials import (
     Phase1ObserveTrialAuditReceipt,
     Phase1ObserveTrialRecord,
-    Phase1Track3b2TrialSpec,
 )
 from navprobe_stage3b.phase1_stats import (
     ApprovedCellTimingPins,
@@ -45,6 +42,11 @@ from navprobe_stage3b.phase1_stats import (
     compare_raw_float32_arrays_strict,
 )
 from navprobe_stage3b.phase1_t0_binding import verify_trial_initial_t0_binding
+from navprobe_stage3b.phase1_types import (
+    SCENE_FIELD_DIMS,
+    TRACKED_SEVEN_FIELDS,
+    Phase1GpuTelemetrySnapshot,
+)
 from stage2_pkg.schema import ObserveReport, ObserveSiteSummary
 
 # Exact keys written by stage2_pkg.overlay_abi.summarize_observe_history (shared writer/reader schema, V7-1)

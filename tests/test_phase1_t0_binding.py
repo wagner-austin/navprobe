@@ -24,16 +24,18 @@ from navprobe_stage3b.phase1_inputs import (
     load_verified_input_manifest,
     validate_frozen_input_manifest_strict,
 )
-from navprobe_stage3b.phase1_schema import (
-    CONTINUATION_ELEVEN_FIELDS,
-    SCENE_FIELD_DIMS,
+from navprobe_stage3b.phase1_schema import Phase1FrozenContract
+from navprobe_stage3b.phase1_schema_trials import (
     Phase1CertifiedAnchorEntry,
     Phase1CertifiedJobAnchorsReceipt,
-    Phase1FrozenContract,
-    SceneId,
 )
 from navprobe_stage3b.phase1_stats import Float32Array
 from navprobe_stage3b.phase1_t0_binding import verify_trial_initial_t0_binding
+from navprobe_stage3b.phase1_types import (
+    CONTINUATION_ELEVEN_FIELDS,
+    SCENE_FIELD_DIMS,
+    SceneId,
+)
 
 
 def test_v8_1_freeze_cli_shared_checkpoint_to_production_pins_and_none_binder(

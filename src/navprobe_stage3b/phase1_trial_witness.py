@@ -8,12 +8,12 @@ import pathlib
 import numpy as np
 
 from navprobe_stage3b.phase1_audit_csr import compute_final_seven_field_sha256
-from navprobe_stage3b.phase1_schema import (
+from navprobe_stage3b.phase1_stats import Float32Array, Int32Array
+from navprobe_stage3b.phase1_types import (
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
     SceneId,
 )
-from navprobe_stage3b.phase1_stats import Float32Array, Int32Array
 
 
 def verify_witness_npz_raw(

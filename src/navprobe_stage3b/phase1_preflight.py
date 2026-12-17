@@ -25,12 +25,14 @@ from navprobe_stage3b.phase0_schema import (
     is_hex64,
 )
 from navprobe_stage3b.phase1_audit import (
-    BaseHardwarePins,
-    EndpointProvenancePins,
-    KinematicRecomputeFn,
     audit_rollout_artifact_from_disk,
     certify_completed_ladder_stages_from_disk,
     resolve_cell_endpoint_pins,
+)
+from navprobe_stage3b.phase1_audit_csr import (
+    BaseHardwarePins,
+    EndpointProvenancePins,
+    KinematicRecomputeFn,
 )
 from navprobe_stage3b.phase1_capacity import MODEL_SLURM_PARTITION
 from navprobe_stage3b.phase1_inputs import (
@@ -52,21 +54,25 @@ from navprobe_stage3b.phase1_runner import (
     verify_frozen_input_bundle,
 )
 from navprobe_stage3b.phase1_schema import (
+    Phase1FrozenContract,
+    Phase1NodeRunProvenance,
+    Phase1RolloutRecord,
+)
+from navprobe_stage3b.phase1_schema_trials import (
+    Phase1CertifiedAnchorEntry,
+    Phase1CertifiedJobAnchorsReceipt,
+)
+from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins
+from navprobe_stage3b.phase1_types import (
     PHASE1_CONTROLLED_DRIVER_VERSION,
     PHASE1_TIMING_STEPS,
     SCENE_TAR_SHA256,
     ExecutionLadderStage,
-    Phase1CertifiedAnchorEntry,
-    Phase1CertifiedJobAnchorsReceipt,
-    Phase1FrozenContract,
     Phase1GpuTelemetrySnapshot,
-    Phase1NodeRunProvenance,
-    Phase1RolloutRecord,
     SceneId,
     StrictPhase1Model,
     WindowId,
 )
-from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins
 
 
 class VerifiedNodePreflightReceipt(StrictPhase1Model):

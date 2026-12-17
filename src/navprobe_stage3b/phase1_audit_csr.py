@@ -15,14 +15,14 @@ from navprobe_stage3b.phase0_schema import (
     PINNED_STAGE3A_SCENE_CLOSURE_FILES,
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
 )
-from navprobe_stage3b.phase1_schema import (
+from navprobe_stage3b.phase1_schema import Phase1RolloutCellSpec
+from navprobe_stage3b.phase1_stats import Float32Array, Int32Array
+from navprobe_stage3b.phase1_types import (
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
-    Phase1RolloutCellSpec,
     SceneId,
     StrictPhase1Model,
 )
-from navprobe_stage3b.phase1_stats import Float32Array, Int32Array
 from stage3_pkg.schema import (
     SCENE_EXPECTED_SCHEMAS,
     SHARPA_DISTINCT_ACTIVE_TAXELS_MIN,

@@ -9,13 +9,15 @@ import time
 
 import pytest
 from navprobe_stage4.continuation import (
-    KNOWN_S4_FAILED_STOP_EDGE_ID,
     evaluate_v5_2_continuation_matrix,
     run_host_continuation_segment,
+)
+from navprobe_stage4.continuation_run3 import (
+    KNOWN_S4_FAILED_STOP_EDGE_ID,
     verify_immutable_run3_archive,
     verify_immutable_run4_phase1c_archive,
-    verify_immutable_run5_demure_archive,
 )
+from navprobe_stage4.continuation_run5 import verify_immutable_run5_demure_archive
 from navprobe_stage4.guards import limits_for_host, parse_nvidia_smi_csv
 from navprobe_stage4.orchestrator import (
     DEFAULT_OPENGL_DRIVER_LIB_DIR,

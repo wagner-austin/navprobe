@@ -11,9 +11,7 @@ from navprobe_stage3b.phase0_schema import is_hex64
 from navprobe_stage3b.phase1_audit import resolve_contained_path
 from navprobe_stage3b.phase1_audit_trials_cupti import audit_cupti_trial_from_disk
 from navprobe_stage3b.phase1_audit_trials_obs import (
-    audit_observe_trial_from_disk as audit_observe_trial_from_disk,
-)
-from navprobe_stage3b.phase1_audit_trials_obs import (
+    audit_observe_trial_from_disk,
     recompute_trial_resource_and_metadata_verdict,
 )
 from navprobe_stage3b.phase1_inputs import (
@@ -21,14 +19,16 @@ from navprobe_stage3b.phase1_inputs import (
     verify_saved_t0_continuation_npz,
 )
 from navprobe_stage3b.phase1_schema import (
+    Phase1Track3b2JobSpec,
+    Phase1Track3b2TrialSpec,
+)
+from navprobe_stage3b.phase1_schema_trials import (
     Phase1CuptiTrialAuditReceipt,
     Phase1CuptiTrialRecord,
     Phase1ObserveTrialAuditReceipt,
     Phase1ObserveTrialRecord,
     Phase1TimingTrialAuditReceipt,
     Phase1TimingTrialRecord,
-    Phase1Track3b2JobSpec,
-    Phase1Track3b2TrialSpec,
 )
 from navprobe_stage3b.phase1_stats import (
     ApprovedCellTimingPins,

@@ -10,30 +10,13 @@ import numpy as np
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, is_hex64
 from navprobe_stage3b.phase1_audit_csr import (
-    BaseHardwarePins as BaseHardwarePins,
-)
-from navprobe_stage3b.phase1_audit_csr import (
-    ContactCsrAuditVerdict as ContactCsrAuditVerdict,
-)
-from navprobe_stage3b.phase1_audit_csr import (
-    EndpointProvenancePins as EndpointProvenancePins,
-)
-from navprobe_stage3b.phase1_audit_csr import (
-    KinematicRecomputeFn as KinematicRecomputeFn,
-)
-from navprobe_stage3b.phase1_audit_csr import (
-    KinematicWitnessArrays as KinematicWitnessArrays,
-)
-from navprobe_stage3b.phase1_audit_csr import (
-    build_scene_xml_kinematic_recomputer as build_scene_xml_kinematic_recomputer,
-)
-from navprobe_stage3b.phase1_audit_csr import (
-    compare_raw_contact_multisets_csr as compare_raw_contact_multisets_csr,
-)
-from navprobe_stage3b.phase1_audit_csr import (
-    compute_final_seven_field_sha256 as compute_final_seven_field_sha256,
-)
-from navprobe_stage3b.phase1_audit_csr import (
+    BaseHardwarePins,
+    ContactCsrAuditVerdict,
+    EndpointProvenancePins,
+    KinematicRecomputeFn,
+    build_scene_xml_kinematic_recomputer,
+    compare_raw_contact_multisets_csr,
+    compute_final_seven_field_sha256,
     evaluate_recomputed_physical_witnesses,
     load_rollout_npz_raw,
 )
@@ -47,37 +30,31 @@ from navprobe_stage3b.phase1_inputs import (
     verify_saved_t0_continuation_npz,
 )
 from navprobe_stage3b.phase1_prior_cert import (
-    PreverifiedRolloutEntry as PreverifiedRolloutEntry,
-)
-from navprobe_stage3b.phase1_prior_cert import (
-    ReviewedImageBridge as ReviewedImageBridge,
-)
-from navprobe_stage3b.phase1_prior_cert import (
-    VerifiedRolloutArtifactReceipt as VerifiedRolloutArtifactReceipt,
-)
-from navprobe_stage3b.phase1_prior_cert import (
+    PreverifiedRolloutEntry,
+    ReviewedImageBridge,
+    VerifiedRolloutArtifactReceipt,
     canonical_record_sha256,
     image_pair_explicitly_bridged,
-)
-from navprobe_stage3b.phase1_prior_cert import (
-    make_preverified_rollout_entry as make_preverified_rollout_entry,
+    make_preverified_rollout_entry,
 )
 from navprobe_stage3b.phase1_schema import (
-    PHASE1_CONTROLLED_DRIVER_VERSION,
-    STAGE3A_T350_CKPT_SHA256,
-    TRACKED_SEVEN_FIELDS,
-    ExecutionLadderStage,
-    InterventionId,
     Phase1ComparisonEdge,
     Phase1RolloutCellSpec,
     Phase1RolloutRecord,
-    StratumId,
-    StrictPhase1Model,
 )
 from navprobe_stage3b.phase1_stats import (
     Float32Array,
     RawTraceComparisonVerdict,
     compare_raw_float32_arrays_strict,
+)
+from navprobe_stage3b.phase1_types import (
+    PHASE1_CONTROLLED_DRIVER_VERSION,
+    STAGE3A_T350_CKPT_SHA256,
+    TRACKED_SEVEN_FIELDS,
+    ExecutionLadderStage,
+    InterventionId,
+    StratumId,
+    StrictPhase1Model,
 )
 
 

@@ -12,12 +12,8 @@ from pydantic import Field, field_validator
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, is_hex64
 from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, EndpointProvenancePins
-from navprobe_stage3b.phase1_schema import (
-    ExecutionLadderStage,
-    Phase1FrozenContract,
-    Phase1RolloutRecord,
-    StrictPhase1Model,
-)
+from navprobe_stage3b.phase1_schema import Phase1FrozenContract, Phase1RolloutRecord
+from navprobe_stage3b.phase1_types import ExecutionLadderStage, StrictPhase1Model
 
 TRACK1_STAGE_ORDER: tuple[Literal["ladder_n1", "ladder_n9", "ladder_n64", "ladder_large"], ...] = (
     "ladder_n1",

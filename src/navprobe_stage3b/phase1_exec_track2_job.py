@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from navprobe_stage3b.phase1_audit import KinematicRecomputeFn
+from navprobe_stage3b.phase1_audit_csr import KinematicRecomputeFn
 from navprobe_stage3b.phase1_audit_trials import audit_track3b2_job_from_disk
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
@@ -34,22 +34,26 @@ from navprobe_stage3b.phase1_runner import (
     verify_frozen_input_bundle,
 )
 from navprobe_stage3b.phase1_schema import (
-    PHASE1_TIMING_STEPS,
-    STAGE3A_T350_CKPT_SHA256,
     Phase1CacheWarmupRecord,
-    Phase1CertifiedJobAnchorsReceipt,
-    Phase1GpuTelemetrySnapshot,
     Phase1NodeRunProvenance,
-    Phase1Track3b2JobAuditReceipt,
     Phase1Track3b2JobSpec,
     Phase1VramGuardProfile,
-    SceneId,
-    TimingVariantId,
-    WindowId,
+)
+from navprobe_stage3b.phase1_schema_trials import (
+    Phase1CertifiedJobAnchorsReceipt,
+    Phase1Track3b2JobAuditReceipt,
 )
 from navprobe_stage3b.phase1_stats import (
     ApprovedCellTimingPins,
     CellTimingAggregateVerdict,
+)
+from navprobe_stage3b.phase1_types import (
+    PHASE1_TIMING_STEPS,
+    STAGE3A_T350_CKPT_SHA256,
+    Phase1GpuTelemetrySnapshot,
+    SceneId,
+    TimingVariantId,
+    WindowId,
 )
 from stage2_pkg.protocols import MjDataProto, MjModelWarpProto
 

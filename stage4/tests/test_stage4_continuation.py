@@ -13,12 +13,14 @@ from navprobe_stage4 import continuation as cont_mod
 from navprobe_stage4.cache_audit import persist_cache_snapshot, verify_host_cache_chain
 from navprobe_stage4.compare import Float32Array
 from navprobe_stage4.continuation import (
-    KNOWN_S4_FAILED_STOP_EDGE_ID,
     evaluate_v5_2_continuation_matrix,
     run_host_continuation_segment,
-    verify_immutable_run3_archive,
 )
-from navprobe_stage4.continuation_run3 import verify_stopped_prefix_host_cache_chain
+from navprobe_stage4.continuation_run3 import (
+    KNOWN_S4_FAILED_STOP_EDGE_ID,
+    verify_immutable_run3_archive,
+    verify_stopped_prefix_host_cache_chain,
+)
 from navprobe_stage4.guards import limits_for_host
 from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
 from navprobe_stage4.preflight import load_trace_npz_strict

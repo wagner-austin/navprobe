@@ -8,14 +8,16 @@ from typing import Literal
 from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, ArchSm, Hpc3GpuModel
 from navprobe_stage3b.phase1_edges import make_cell_id
 from navprobe_stage3b.phase1_schema import (
-    PHASE1_SCHEDULE_SEED,
-    PHASE1_TIMING_BLOCKS,
-    PHASE1_TIMING_STEPS,
-    SCENE_FIELD_DIMS,
     Phase1DeviceBufferPredictionRow,
     Phase1RetainedInvocationMemorySpec,
     Phase1Track3b2JobSpec,
     Phase1Track3b2TrialSpec,
+)
+from navprobe_stage3b.phase1_types import (
+    PHASE1_SCHEDULE_SEED,
+    PHASE1_TIMING_BLOCKS,
+    PHASE1_TIMING_STEPS,
+    SCENE_FIELD_DIMS,
     Phase1VariantId,
     SceneId,
     SmCountSourceId,

@@ -8,8 +8,6 @@ from typing import Literal
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, ImageRecord
 from navprobe_stage3b.phase1_audit import (
-    BaseHardwarePins,
-    KinematicRecomputeFn,
     audit_frozen_comparison_edge_from_disk,
     audit_rollout_artifact_from_disk,
     resolve_cell_endpoint_pins,
@@ -17,6 +15,7 @@ from navprobe_stage3b.phase1_audit import (
 from navprobe_stage3b.phase1_audit_archive import (
     audit_stage3a_archive_reference_edge_from_disk,
 )
+from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, KinematicRecomputeFn
 from navprobe_stage3b.phase1_audit_trials import audit_cell_timing_from_disk
 from navprobe_stage3b.phase1_inputs import load_verified_input_manifest
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
@@ -30,17 +29,14 @@ from navprobe_stage3b.phase1_prior_cert import (
     ReviewedImageBridge,
 )
 from navprobe_stage3b.phase1_prior_cert_cpu import certify_prior_stages_cpu
-from navprobe_stage3b.phase1_schema import (
-    ExecutionLadderStage,
-    Phase1RolloutRecord,
-    Phase1TimingTrialRecord,
-    SceneId,
-)
+from navprobe_stage3b.phase1_schema import Phase1RolloutRecord
+from navprobe_stage3b.phase1_schema_trials import Phase1TimingTrialRecord
 from navprobe_stage3b.phase1_slurm_wrappers import (
     Phase1PinnedRemotePaths,
     export_hpc3_submit_json,
     render_all_phase1_slurm_specs,
 )
+from navprobe_stage3b.phase1_types import ExecutionLadderStage, SceneId
 
 
 def _req(val: str | None, flag: str) -> str:

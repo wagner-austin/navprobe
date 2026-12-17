@@ -51,10 +51,12 @@ from navprobe_stage3b.phase1_runner import (
     verify_effective_env_cache_isolation,
 )
 from navprobe_stage3b.phase1_schema import (
-    PHASE1_TIMING_STEPS,
     Phase1CacheWarmupRecord,
-    Phase1GpuTelemetrySnapshot,
     Phase1NodeRunProvenance,
+)
+from navprobe_stage3b.phase1_types import (
+    PHASE1_TIMING_STEPS,
+    Phase1GpuTelemetrySnapshot,
     TimingVariantId,
     WindowId,
 )

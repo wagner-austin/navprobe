@@ -28,24 +28,22 @@ from navprobe_stage3b.phase1_exec_track1 import (
 from navprobe_stage3b.phase1_exec_track1_live import Track1SimRunOutput
 from navprobe_stage3b.phase1_exec_track2 import (
     Track2TrialHooks,
-    Track2TrialSimOutput,
     execute_track3b2_single_trial_live,
 )
 from navprobe_stage3b.phase1_exec_track2_job import (
     run_track3b2_prewarm_subprocess_live,
 )
+from navprobe_stage3b.phase1_exec_track2_live import Track2TrialSimOutput
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     FrozenInputManifestEntry,
 )
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_preflight import certify_track3b2_job_anchors_once
-from navprobe_stage3b.phase1_schema import (
-    TRACKED_SEVEN_FIELDS,
-    Phase1TimingTrialRecord,
-)
+from navprobe_stage3b.phase1_schema_trials import Phase1TimingTrialRecord
 from navprobe_stage3b.phase1_slurm_wrappers import Phase1PinnedRemotePaths
 from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins, Float32Array
+from navprobe_stage3b.phase1_types import TRACKED_SEVEN_FIELDS
 
 
 def _setup_job_env(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, pathlib.Path | str]:

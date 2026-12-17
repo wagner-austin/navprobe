@@ -12,128 +12,29 @@ from navprobe_stage3b.phase0_schema import (
     SlurmNodeContext,
     WarpRuntimeProvenance,
 )
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1CertifiedAnchorEntry as Phase1CertifiedAnchorEntry,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1CertifiedJobAnchorsReceipt as Phase1CertifiedJobAnchorsReceipt,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1CuptiTrialAuditReceipt as Phase1CuptiTrialAuditReceipt,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1CuptiTrialRecord as Phase1CuptiTrialRecord,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1ObserveTrialAuditReceipt as Phase1ObserveTrialAuditReceipt,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1ObserveTrialRecord as Phase1ObserveTrialRecord,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1TimingTrialAuditReceipt as Phase1TimingTrialAuditReceipt,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1TimingTrialRecord as Phase1TimingTrialRecord,
-)
-from navprobe_stage3b.phase1_schema_trials import (
-    Phase1Track3b2JobAuditReceipt as Phase1Track3b2JobAuditReceipt,
-)
 from navprobe_stage3b.phase1_types import (
-    CONTINUATION_ELEVEN_FIELDS as CONTINUATION_ELEVEN_FIELDS,
-)
-from navprobe_stage3b.phase1_types import (
-    CUDA128_CUPTI_DROP_SEMANTICS_NOTE as CUDA128_CUPTI_DROP_SEMANTICS_NOTE,
-)
-from navprobe_stage3b.phase1_types import (
-    PERM_N9_ORDER as PERM_N9_ORDER,
-)
-from navprobe_stage3b.phase1_types import (
-    PHASE1_BOOTSTRAP_RESAMPLES as PHASE1_BOOTSTRAP_RESAMPLES,
-)
-from navprobe_stage3b.phase1_types import (
-    PHASE1_BOOTSTRAP_SEED as PHASE1_BOOTSTRAP_SEED,
-)
-from navprobe_stage3b.phase1_types import (
-    PHASE1_CONTROLLED_DRIVER_VERSION as PHASE1_CONTROLLED_DRIVER_VERSION,
-)
-from navprobe_stage3b.phase1_types import (
-    PHASE1_SCHEDULE_SEED as PHASE1_SCHEDULE_SEED,
-)
-from navprobe_stage3b.phase1_types import (
-    PHASE1_TIMING_BLOCKS as PHASE1_TIMING_BLOCKS,
-)
-from navprobe_stage3b.phase1_types import (
-    PHASE1_TIMING_STEPS as PHASE1_TIMING_STEPS,
-)
-from navprobe_stage3b.phase1_types import (
-    SCENE_FIELD_DIMS as SCENE_FIELD_DIMS,
-)
-from navprobe_stage3b.phase1_types import (
-    SCENE_MANIFEST_SHA256 as SCENE_MANIFEST_SHA256,
-)
-from navprobe_stage3b.phase1_types import (
-    SCENE_TAR_SHA256 as SCENE_TAR_SHA256,
-)
-from navprobe_stage3b.phase1_types import (
-    STAGE3A_T350_CKPT_SHA256 as STAGE3A_T350_CKPT_SHA256,
-)
-from navprobe_stage3b.phase1_types import (
-    TRACKED_SEVEN_FIELDS as TRACKED_SEVEN_FIELDS,
-)
-from navprobe_stage3b.phase1_types import (
-    CheckpointSourceId as CheckpointSourceId,
-)
-from navprobe_stage3b.phase1_types import (
-    DetModeId as DetModeId,
-)
-from navprobe_stage3b.phase1_types import (
-    ExecutionLadderStage as ExecutionLadderStage,
-)
-from navprobe_stage3b.phase1_types import (
-    InitialConditionFamilyId as InitialConditionFamilyId,
-)
-from navprobe_stage3b.phase1_types import (
-    InterventionId as InterventionId,
-)
-from navprobe_stage3b.phase1_types import (
-    Phase1GpuTelemetrySnapshot as Phase1GpuTelemetrySnapshot,
-)
-from navprobe_stage3b.phase1_types import (
-    Phase1VariantId as Phase1VariantId,
-)
-from navprobe_stage3b.phase1_types import (
-    SceneId as SceneId,
-)
-from navprobe_stage3b.phase1_types import (
-    SlurmPartitionId as SlurmPartitionId,
-)
-from navprobe_stage3b.phase1_types import (
-    SlurmRestartCountSource as SlurmRestartCountSource,
-)
-from navprobe_stage3b.phase1_types import (
-    SmCountSourceId as SmCountSourceId,
-)
-from navprobe_stage3b.phase1_types import (
-    StratumId as StratumId,
-)
-from navprobe_stage3b.phase1_types import (
-    StrictPhase1Model as StrictPhase1Model,
-)
-from navprobe_stage3b.phase1_types import (
-    TimingVariantId as TimingVariantId,
-)
-from navprobe_stage3b.phase1_types import (
-    VramClearanceStatus as VramClearanceStatus,
-)
-from navprobe_stage3b.phase1_types import (
-    VramGuardPhase as VramGuardPhase,
-)
-from navprobe_stage3b.phase1_types import (
-    WindowId as WindowId,
-)
-from navprobe_stage3b.phase1_types import (
-    WitnessScopeId as WitnessScopeId,
+    PHASE1_CONTROLLED_DRIVER_VERSION,
+    SCENE_MANIFEST_SHA256,
+    SCENE_TAR_SHA256,
+    STAGE3A_T350_CKPT_SHA256,
+    TRACKED_SEVEN_FIELDS,
+    CheckpointSourceId,
+    DetModeId,
+    ExecutionLadderStage,
+    InitialConditionFamilyId,
+    InterventionId,
+    Phase1GpuTelemetrySnapshot,
+    Phase1VariantId,
+    SceneId,
+    SlurmPartitionId,
+    SlurmRestartCountSource,
+    SmCountSourceId,
+    StratumId,
+    StrictPhase1Model,
+    TimingVariantId,
+    VramClearanceStatus,
+    WindowId,
+    WitnessScopeId,
 )
 
 

@@ -17,10 +17,10 @@ from navprobe_stage3b.phase1_inputs import (
     StateArrayMap,
     verify_saved_t0_continuation_npz,
 )
-from navprobe_stage3b.phase1_schema import (
+from navprobe_stage3b.phase1_schema import Phase1Track3b2TrialSpec
+from navprobe_stage3b.phase1_schema_trials import (
     Phase1CuptiTrialAuditReceipt,
     Phase1CuptiTrialRecord,
-    Phase1Track3b2TrialSpec,
 )
 from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins
 from navprobe_stage3b.phase1_t0_binding import verify_trial_initial_t0_binding

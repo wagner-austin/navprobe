@@ -15,14 +15,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH
-from navprobe_stage3b.phase1_audit import (
+from navprobe_stage3b.phase1_audit_csr import (
     compare_raw_contact_multisets_csr,
     compute_final_seven_field_sha256,
 )
 from navprobe_stage3b.phase1_exec_track2_live import (
-    Track2TrialSimOutput as Track2TrialSimOutput,
-)
-from navprobe_stage3b.phase1_exec_track2_live import (
+    Track2TrialSimOutput,
     live_run_track2_trial_sim,
 )
 from navprobe_stage3b.phase1_inputs import (
@@ -46,17 +44,19 @@ from navprobe_stage3b.phase1_runner import (
     evaluate_phase1_vram_guard,
     select_vram_profile_for_node,
 )
-from navprobe_stage3b.phase1_schema import (
-    TRACKED_SEVEN_FIELDS,
+from navprobe_stage3b.phase1_schema import Phase1Track3b2TrialSpec
+from navprobe_stage3b.phase1_schema_trials import (
     Phase1CuptiTrialRecord,
-    Phase1GpuTelemetrySnapshot,
     Phase1ObserveTrialRecord,
     Phase1TimingTrialRecord,
-    Phase1Track3b2TrialSpec,
 )
 from navprobe_stage3b.phase1_stats import (
     Float32Array,
     verify_scientific_full_trace_parity,
+)
+from navprobe_stage3b.phase1_types import (
+    TRACKED_SEVEN_FIELDS,
+    Phase1GpuTelemetrySnapshot,
 )
 from navprobe_stage3b.phase1_verdicts import (
     CommonExecutionHealth,

@@ -23,16 +23,11 @@ from navprobe_stage3b.phase1_plan import (
     validate_comparison_edge,
 )
 from navprobe_stage3b.phase1_schema import (
-    CUDA128_CUPTI_DROP_SEMANTICS_NOTE,
-    SCENE_FIELD_DIMS,
-    TRACKED_SEVEN_FIELDS,
     Phase1ComparisonEdge,
-    Phase1CuptiTrialRecord,
     Phase1FrozenContract,
-    Phase1GpuTelemetrySnapshot,
     Phase1RolloutCellSpec,
-    SceneId,
 )
+from navprobe_stage3b.phase1_schema_trials import Phase1CuptiTrialRecord
 from navprobe_stage3b.phase1_stats import (
     Float32Array,
     Int32Array,
@@ -41,6 +36,13 @@ from navprobe_stage3b.phase1_stats import (
     reconcile_driver_strata,
     verify_cell_manifest_completeness,
     verify_scientific_full_trace_parity,
+)
+from navprobe_stage3b.phase1_types import (
+    CUDA128_CUPTI_DROP_SEMANTICS_NOTE,
+    SCENE_FIELD_DIMS,
+    TRACKED_SEVEN_FIELDS,
+    Phase1GpuTelemetrySnapshot,
+    SceneId,
 )
 
 

@@ -26,12 +26,10 @@ from navprobe_stage3b.phase0_schema import (
     SlurmNodeContext,
     WarpRuntimeProvenance,
 )
-from navprobe_stage3b.phase1_audit import compute_final_seven_field_sha256
-from navprobe_stage3b.phase1_audit_trials import (
-    audit_observe_trial_from_disk,
-    audit_timing_trial_from_disk,
-)
+from navprobe_stage3b.phase1_audit_csr import compute_final_seven_field_sha256
+from navprobe_stage3b.phase1_audit_trials import audit_timing_trial_from_disk
 from navprobe_stage3b.phase1_audit_trials_cupti import audit_cupti_trial_from_disk
+from navprobe_stage3b.phase1_audit_trials_obs import audit_observe_trial_from_disk
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
@@ -44,21 +42,25 @@ from navprobe_stage3b.phase1_preflight import (
     verify_child_worker_against_job_provenance,
 )
 from navprobe_stage3b.phase1_schema import (
-    SCENE_FIELD_DIMS,
-    TRACKED_SEVEN_FIELDS,
-    Phase1CuptiTrialRecord,
     Phase1FrozenContract,
     Phase1NodeRunProvenance,
+    Phase1Track3b2TrialSpec,
+)
+from navprobe_stage3b.phase1_schema_trials import (
+    Phase1CuptiTrialRecord,
     Phase1ObserveTrialRecord,
     Phase1TimingTrialRecord,
-    Phase1Track3b2TrialSpec,
-    SlurmRestartCountSource,
-    TimingVariantId,
 )
 from navprobe_stage3b.phase1_stats import (
     ApprovedCellTimingPins,
     CellTimingAggregateVerdict,
     Float32Array,
+)
+from navprobe_stage3b.phase1_types import (
+    SCENE_FIELD_DIMS,
+    TRACKED_SEVEN_FIELDS,
+    SlurmRestartCountSource,
+    TimingVariantId,
 )
 from stage2_pkg.cupti_profiler import RawCuptiRecord, build_cupti_report_from_records
 from stage2_pkg.overlay_abi import SiteMeta, summarize_observe_history

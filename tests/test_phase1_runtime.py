@@ -11,20 +11,20 @@ import pytest
 
 from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
 from navprobe_stage3b.phase1_audit import (
-    BaseHardwarePins,
-    EndpointProvenancePins,
-    KinematicWitnessArrays,
     audit_frozen_comparison_edge_from_disk,
     audit_rollout_artifact_from_disk,
     certify_completed_ladder_stages_from_disk,
-    compare_raw_contact_multisets_csr,
-    compute_final_seven_field_sha256,
 )
 from navprobe_stage3b.phase1_audit_archive import (
     audit_stage3a_archive_reference_edge_from_disk,
 )
 from navprobe_stage3b.phase1_audit_csr import (
     SHARPA_EXPECTED_TACTILE_SENSOR_DIMS,
+    BaseHardwarePins,
+    EndpointProvenancePins,
+    KinematicWitnessArrays,
+    compare_raw_contact_multisets_csr,
+    compute_final_seven_field_sha256,
     compute_per_frame_min_moving_geom_z_tw,
     evaluate_recomputed_physical_witnesses,
     load_rollout_npz_raw,
@@ -42,20 +42,19 @@ from navprobe_stage3b.phase1_inputs import (
 )
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_runner import evaluate_phase1_vram_guard
-from navprobe_stage3b.phase1_schema import (
+from navprobe_stage3b.phase1_schema import Phase1RolloutCellSpec, Phase1RolloutRecord
+from navprobe_stage3b.phase1_stats import (
+    ApprovedCellTimingPins,
+    Float32Array,
+    aggregate_cell_timing_ratios,
+)
+from navprobe_stage3b.phase1_types import (
     CONTINUATION_ELEVEN_FIELDS,
     SCENE_FIELD_DIMS,
     STAGE3A_T350_CKPT_SHA256,
     TRACKED_SEVEN_FIELDS,
     Phase1GpuTelemetrySnapshot,
-    Phase1RolloutCellSpec,
-    Phase1RolloutRecord,
     SceneId,
-)
-from navprobe_stage3b.phase1_stats import (
-    ApprovedCellTimingPins,
-    Float32Array,
-    aggregate_cell_timing_ratios,
 )
 from navprobe_stage3b.phase1_verdicts import (
     CommonExecutionHealth,

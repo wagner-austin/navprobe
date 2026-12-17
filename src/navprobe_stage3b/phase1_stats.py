@@ -11,6 +11,16 @@ from numpy.typing import NDArray
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, is_hex64
 from navprobe_stage3b.phase1_schema import (
+    Phase1RatioSummary,
+    Phase1RolloutCellSpec,
+    Phase1Track3b2TrialSpec,
+    Phase1VramGuardProfile,
+)
+from navprobe_stage3b.phase1_schema_trials import (
+    Phase1TimingTrialAuditReceipt,
+    Phase1TimingTrialRecord,
+)
+from navprobe_stage3b.phase1_types import (
     PHASE1_BOOTSTRAP_RESAMPLES,
     PHASE1_BOOTSTRAP_SEED,
     PHASE1_CONTROLLED_DRIVER_VERSION,
@@ -19,12 +29,6 @@ from navprobe_stage3b.phase1_schema import (
     PHASE1_TIMING_STEPS,
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
-    Phase1RatioSummary,
-    Phase1RolloutCellSpec,
-    Phase1TimingTrialAuditReceipt,
-    Phase1TimingTrialRecord,
-    Phase1Track3b2TrialSpec,
-    Phase1VramGuardProfile,
     SceneId,
     StrictPhase1Model,
     TimingVariantId,

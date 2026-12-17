@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel
 from navprobe_stage3b.phase1_schema import (
-    InterventionId,
     Phase1ArchiveReferenceEdge,
     Phase1ComparisonEdge,
     Phase1RolloutCellSpec,
+)
+from navprobe_stage3b.phase1_types import (
+    InterventionId,
     Phase1VariantId,
     SceneId,
     StratumId,

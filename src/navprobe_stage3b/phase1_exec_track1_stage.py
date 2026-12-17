@@ -13,16 +13,12 @@ import numpy as np
 from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel
 from navprobe_stage3b.phase1_audit import (
-    BaseHardwarePins,
-    KinematicRecomputeFn,
-    PreverifiedRolloutEntry,
     VerifiedEdgeAuditReceipt,
-    VerifiedRolloutArtifactReceipt,
     audit_frozen_comparison_edge_from_disk,
     certify_completed_ladder_stages_from_disk,
-    make_preverified_rollout_entry,
     resolve_cell_endpoint_pins,
 )
+from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, KinematicRecomputeFn
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     FrozenInputManifestEntry,
@@ -36,18 +32,23 @@ from navprobe_stage3b.phase1_preflight import (
     sha256_file_bytes,
 )
 from navprobe_stage3b.phase1_prior_cert import (
+    PreverifiedRolloutEntry,
     PriorCertBridgeOptions,
     VerifiedPriorSnapshot,
+    VerifiedRolloutArtifactReceipt,
+    make_preverified_rollout_entry,
     verify_and_materialize_prior_cert_receipt,
 )
 from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
 from navprobe_stage3b.phase1_runner import enforce_execution_ladder
 from navprobe_stage3b.phase1_schema import (
-    CONTINUATION_ELEVEN_FIELDS,
-    STAGE3A_T350_CKPT_SHA256,
     Phase1FrozenContract,
     Phase1NodeRunProvenance,
     Phase1RolloutRecord,
+)
+from navprobe_stage3b.phase1_types import (
+    CONTINUATION_ELEVEN_FIELDS,
+    STAGE3A_T350_CKPT_SHA256,
 )
 
 SHARED_STAGE3A_CKPT_REL: str = "frozen_inputs/stage3a_ac59348e_sharpa_t350_ckpt.npz"

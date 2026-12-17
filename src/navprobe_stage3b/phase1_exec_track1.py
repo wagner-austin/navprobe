@@ -15,14 +15,15 @@ from numpy.typing import NDArray
 
 from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, ArchSm, Hpc3GpuModel
 from navprobe_stage3b.phase1_audit import (
-    EndpointProvenancePins,
-    KinematicRecomputeFn,
-    VerifiedRolloutArtifactReceipt,
     audit_rollout_artifact_from_disk,
-    compute_final_seven_field_sha256,
     resolve_cell_endpoint_pins,
 )
-from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins
+from navprobe_stage3b.phase1_audit_csr import (
+    BaseHardwarePins,
+    EndpointProvenancePins,
+    KinematicRecomputeFn,
+    compute_final_seven_field_sha256,
+)
 from navprobe_stage3b.phase1_exec_track1_live import (
     Track1SimRunOutput,
     live_run_track1_sim,
@@ -45,7 +46,10 @@ from navprobe_stage3b.phase1_preflight import (
     verify_allocated_node_preflight_strict,
     verify_child_worker_against_job_provenance,
 )
-from navprobe_stage3b.phase1_prior_cert import PriorCertBridgeOptions
+from navprobe_stage3b.phase1_prior_cert import (
+    PriorCertBridgeOptions,
+    VerifiedRolloutArtifactReceipt,
+)
 from navprobe_stage3b.phase1_runner import (
     capture_gpu_telemetry_snapshot,
     evaluate_phase1_vram_guard,
@@ -53,13 +57,15 @@ from navprobe_stage3b.phase1_runner import (
     verify_effective_env_cache_isolation,
 )
 from navprobe_stage3b.phase1_schema import (
+    Phase1NodeRunProvenance,
+    Phase1RolloutCellSpec,
+    Phase1RolloutRecord,
+)
+from navprobe_stage3b.phase1_types import (
     STAGE3A_T350_CKPT_SHA256,
     TRACKED_SEVEN_FIELDS,
     ExecutionLadderStage,
     Phase1GpuTelemetrySnapshot,
-    Phase1NodeRunProvenance,
-    Phase1RolloutCellSpec,
-    Phase1RolloutRecord,
 )
 from navprobe_stage3b.phase1_verdicts import (
     CommonExecutionHealth,

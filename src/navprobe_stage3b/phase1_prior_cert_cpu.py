@@ -14,11 +14,10 @@ from navprobe_stage3b.phase0_schema import (
     OverlayBuildReceipt,
 )
 from navprobe_stage3b.phase1_audit import (
-    BaseHardwarePins,
-    KinematicRecomputeFn,
     certify_completed_ladder_stages_from_disk,
     resolve_contained_path,
 )
+from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, KinematicRecomputeFn
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     load_verified_input_manifest,

@@ -11,20 +11,12 @@ import uuid
 
 from navprobe_stage4.cache_audit import persist_cache_snapshot, verify_host_cache_chain
 from navprobe_stage4.continuation_run3 import (
-    KNOWN_S4_FAILED_STOP_EDGE_ID as KNOWN_S4_FAILED_STOP_EDGE_ID,
-)
-from navprobe_stage4.continuation_run3 import (
+    KNOWN_S4_FAILED_STOP_EDGE_ID,
     host_literal,
+    verify_immutable_run3_archive,
+    verify_immutable_run4_phase1c_archive,
 )
-from navprobe_stage4.continuation_run3 import (
-    verify_immutable_run3_archive as verify_immutable_run3_archive,
-)
-from navprobe_stage4.continuation_run3 import (
-    verify_immutable_run4_phase1c_archive as verify_immutable_run4_phase1c_archive,
-)
-from navprobe_stage4.continuation_run5 import (
-    verify_immutable_run5_demure_archive as verify_immutable_run5_demure_archive,
-)
+from navprobe_stage4.continuation_run5 import verify_immutable_run5_demure_archive
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     exclusive_gpu_lock,
