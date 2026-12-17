@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import signal
 import sys
 
 import numpy as np
@@ -27,6 +28,8 @@ from navprobe_stage4.schema import (
     SCENE_FIELD_DIMS,
     SHARPA_EXPECTED_TACTILE_SENSOR_DIMS,
     TRACKED_SEVEN_FIELDS,
+    GpuTelemetrySnapshot,
+    HostVramLimits,
     Stage4CellSpec,
     Stage4EdgeSpec,
 )
@@ -36,6 +39,7 @@ from navprobe_stage4.witness import (
     evaluate_physical_witness,
     verify_eleven_field_restore_exact,
 )
+from process_group_fixtures import SurvivorProbe
 from pydantic import ValidationError
 from stage4_trace_fixtures import zero_eleven_state, zero_trace
 
@@ -485,21 +489,15 @@ def test_15_real_warp_wheel_kernel_construction_without_gpu() -> None:
     assert "warp" not in sys.modules
 
 
-def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib.Path) -> None:
-    """Real subprocess tests for shared host wall-clock deadline clamping AND in-flight VRAM cap termination."""
-    import time
-
-    from navprobe_stage4.cell_launch import run_cell_with_guards
-    from navprobe_stage4.schema import GpuTelemetrySnapshot
-
-    sha = "b" * 64
+def _guarded_cell() -> tuple[Stage4CellSpec, HostVramLimits, GpuTelemetrySnapshot]:
+    """One demure cell, demure's VRAM limits, and a healthy telemetry reading well under the cap."""
     cell = Stage4CellSpec(
         execution_order=0, execution_phase="phase1a_diphtheria_baseline",
         cell_id="S0_BASE__g1_n9_s0_100__ALL_W__r0", stack_id="S0_BASE", host="demure",
         scene_key="g1_n9_s0_100", scene="unitree_g1_with_hands", window="s0_100",
         nworld=9, steps=100, nconmax=128, njmax=512, variant="ALL_W", repeat="r0",
         witness_scope="floor_com_and_contact", input_bundle_rel="frozen_inputs/g1.npz",
-        input_bundle_sha256=sha, watchdog_timeout_s=600,
+        input_bundle_sha256="b" * 64, watchdog_timeout_s=600,
         cache_cohort_id="OBS_DEMURE_S0", cache_role="cohort_first_empty",
     )
     limits = limits_for_host("demure")
@@ -508,6 +506,17 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
         sm_clock_mhz=1000, mem_clock_mhz=9000, temp_c=40, power_w=50.0, gpu_util_pct=5,
         mem_used_mib=2000.0, mem_free_mib=22000.0, mem_total_mib=24576.0, telemetry_ok=True,
     )
+    return cell, limits, ok_tel
+
+
+def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib.Path) -> None:
+    """Real subprocess tests for shared host wall-clock deadline clamping AND in-flight VRAM cap termination."""
+    import time
+
+    from navprobe_stage4.cell_launch import run_cell_with_guards
+
+    sha = "b" * 64
+    cell, limits, ok_tel = _guarded_cell()
     out1 = tmp_path / "out_deadline"
     rc1, t_rec, v_rec = run_cell_with_guards(
         cell=cell, limits=limits, venv_python=pathlib.Path(sys.executable),
@@ -546,6 +555,53 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
     assert v_rec2.observed_mem_used_mib == 15000.0
     assert v_rec2.max_total_device_used_mib == 14336.0
     assert (out2 / f"{cell.cell_id}_vram_stop_receipt.json").is_file()
+
+
+@pytest.mark.parametrize("mode", ["exit", "hang"])
+def test_16b_a_cell_ends_its_worker_whole_group_on_every_exit(tmp_path: pathlib.Path, mode: str) -> None:
+    """A child the worker left running ignoring SIGTERM is killed whether the worker exits or the VRAM guard stops it.
+
+    "exit": the worker exits 3 by itself; the cell returns 3 and writes no receipt.
+    "hang": the in-flight VRAM cap stops the worker and the receipt records the status reaped.
+    """
+    import time
+
+    from navprobe_stage4.cell_launch import run_cell_with_guards
+
+    cell, limits, ok_tel = _guarded_cell()
+    tel = ok_tel if mode == "exit" else ok_tel.model_copy(update={"mem_used_mib": 15000.0, "mem_free_mib": 9576.0})
+    probe = SurvivorProbe(tmp_path)
+
+    def _telemetry(_uuid: str, _timeout_s: float) -> GpuTelemetrySnapshot:
+        if mode == "hang":
+            probe.survivor_started()  # breach the cap only once the worker's child is running
+        return tel
+
+    gone = False
+    try:
+        rc, t_rec, v_rec = run_cell_with_guards(
+            cell=cell, limits=limits, venv_python=pathlib.Path(sys.executable),
+            contract_path=tmp_path / "c.json", expected_contract_sha256="b" * 64,
+            harness_root=tmp_path, harness_manifest_path=tmp_path / "m.txt",
+            expected_harness_manifest_sha256="c" * 64,
+            scratch_root=tmp_path / "scratch", assets_root=tmp_path, out_dir=tmp_path / "out",
+            cache_run_id=f"run_test16b_{mode}",
+            host_deadline_monotonic=time.monotonic() + 60.0,
+            poll_interval_s=0.01,
+            telemetry_fn=_telemetry,
+            cmd_override=probe.argv(mode),
+        )
+        probe.survivor_started()
+        gone = probe.survivor_gone()
+        assert gone, "the worker's SIGTERM-ignoring child outlived run_cell_with_guards"
+        assert t_rec is None
+        if mode == "exit":
+            assert (rc, v_rec) == (3, None)
+        else:
+            assert v_rec is not None and v_rec.stop_reason == "vram_cap_exceeded"
+            assert rc == v_rec.exit_code == -signal.SIGTERM
+    finally:
+        probe.close(survivor_gone=gone)
 
 
 def test_17_strict_raw_dtype_no_float64_collapse_and_no_silent_id_intersection(tmp_path: pathlib.Path) -> None:

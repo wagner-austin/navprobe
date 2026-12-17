@@ -16,7 +16,11 @@ import subprocess
 import sys
 
 import pytest
-from navprobe_harness.process_group import terminate_process_group
+from navprobe_harness.process_group import (
+    LeaderAlreadyReapedError,
+    leader_has_exited,
+    terminate_process_group,
+)
 
 # argv[1] is "exit" (the leader exits with status 3 at once) or "ignore" (it ignores SIGTERM and
 # waits). Either way it first forks a child that ignores SIGTERM, waits until the child says so,
@@ -70,10 +74,21 @@ def _cleanup(proc: subprocess.Popen[str], pidfd: int) -> None:
     proc.stdout.close()
 
 
+def _await_leader_exit(proc: subprocess.Popen[str]) -> None:
+    """Block until the leader has exited, leaving it unreaped, as a caller's watch loop does."""
+    leader = os.pidfd_open(proc.pid)
+    try:
+        assert _has_exited(leader, HANG_GUARD_S)
+    finally:
+        os.close(leader)
+
+
 def test_a_child_that_outlives_its_exited_leader_is_killed() -> None:
     proc, child = _start("exit")
     try:
-        assert proc.wait() == 3
+        _await_leader_exit(proc)
+        assert leader_has_exited(proc)
+        assert proc.returncode is None, "leader_has_exited must leave the leader unreaped"
         assert not _has_exited(child, 0.0), "the child must still be running once its leader has exited"
 
         assert terminate_process_group(proc) == 3
@@ -81,6 +96,29 @@ def test_a_child_that_outlives_its_exited_leader_is_killed() -> None:
         assert _has_exited(child, HANG_GUARD_S)
     finally:
         _cleanup(proc, child)
+
+
+def test_a_running_leader_has_not_exited() -> None:
+    proc, child = _start("ignore")
+    try:
+        assert not leader_has_exited(proc)
+    finally:
+        _cleanup(proc, child)
+
+
+def test_a_leader_already_reaped_is_refused_before_any_signal() -> None:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    assert proc.wait() == 0
+    sent: list[tuple[int, int]] = []
+
+    def record(pgid: int, sig: int) -> None:
+        sent.append((pgid, sig))
+
+    with pytest.raises(LeaderAlreadyReapedError, match=f"leader {proc.pid} was reaped"):
+        terminate_process_group(proc, kill_group=record)
+    with pytest.raises(LeaderAlreadyReapedError):
+        leader_has_exited(proc)
+    assert sent == []
 
 
 def test_a_leader_ignoring_sigterm_is_killed_with_its_group_after_the_grace_period() -> None:
@@ -93,9 +131,11 @@ def test_a_leader_ignoring_sigterm_is_killed_with_its_group_after_the_grace_peri
 
 
 def test_a_group_with_no_members_left_is_already_ended() -> None:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
-    assert proc.wait() == 0
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, text=True, start_new_session=True)
+    _await_leader_exit(proc)
     assert terminate_process_group(proc) == 0
+    assert proc.stdout is not None
+    proc.stdout.close()
 
 
 def test_a_failure_other_than_an_empty_group_is_raised() -> None:

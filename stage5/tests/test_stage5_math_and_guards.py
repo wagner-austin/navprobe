@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import textwrap
@@ -49,6 +50,7 @@ from navprobe_stage5.schema import (
     PpoConfig,
     RewardConfig,
 )
+from process_group_fixtures import SurvivorProbe
 from scipy.stats import trim_mean
 from stage5_receipt_fixtures import (
     cache_chain_row,
@@ -415,6 +417,42 @@ def test_nvidia_smi_10col_dual_vram_live_pipe_drain_and_telemetry_exception(tmp_
     )
     assert res_exc.killed_reason is not None and "inflight_telemetry_exception:OSError" in res_exc.killed_reason
     assert res_exc.elapsed_s < 5.0
+
+
+@pytest.mark.parametrize("mode", ["exit", "hang"])
+def test_monitored_subprocess_ends_the_whole_group_on_every_exit(tmp_path: pathlib.Path, mode: str) -> None:
+    """A child the worker left running ignoring SIGTERM is killed whether the worker exits or a guard stops it.
+
+    "exit": the worker exits 3 by itself and the call keeps that status with no kill reason.
+    "hang": the telemetry guard stops the worker, which the call reports as before.
+    """
+
+    probe = SurvivorProbe(tmp_path)
+
+    def _telemetry_fails(_t: float) -> GpuTelemetrySnapshot:
+        probe.survivor_started()  # stop the worker only once its child is running
+        raise OSError("simulated_nvidia_smi_crash")
+
+    gone = False
+    try:
+        res = run_monitored_subprocess(
+            probe.argv(mode),
+            env=dict(os.environ),
+            watchdog_s=60.0,
+            max_total_device_used_mib=10240.0,
+            telemetry_fn=(lambda _t: clean_telemetry()) if mode == "exit" else _telemetry_fails,
+            poll_interval_s=0.01,
+        )
+        probe.survivor_started()
+        gone = probe.survivor_gone()
+        assert gone, "the worker's SIGTERM-ignoring child outlived run_monitored_subprocess"
+        if mode == "exit":
+            assert (res.returncode, res.killed_reason) == (3, None)
+        else:
+            assert res.killed_reason is not None and res.killed_reason.startswith("inflight_telemetry_exception:OSError")
+            assert res.returncode == -signal.SIGTERM
+    finally:
+        probe.close(survivor_gone=gone)
 
 
 def test_option_a_cache_chain_warp_isolation_and_venv_tree_hash(tmp_path: pathlib.Path) -> None:

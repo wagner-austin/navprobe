@@ -18,7 +18,7 @@ from navprobe_harness.gpu_host import (
     parse_optional_float,
     parse_optional_int,
 )
-from navprobe_harness.process_group import terminate_process_group
+from navprobe_harness.process_group import leader_has_exited, terminate_process_group
 
 from navprobe_stage5.schema import GpuTelemetrySnapshot, HostLimits, VramGuardVerdict
 
@@ -274,7 +274,6 @@ def run_monitored_subprocess(
     killed_reason: str | None = None
     peak_used_mib = -1.0
     samples = 0
-    returncode = -9
 
     try:
         with out_p.open("wb") as fout, err_p.open("wb") as ferr:
@@ -285,17 +284,13 @@ def run_monitored_subprocess(
                 stderr=ferr,
                 start_new_session=True,
             )
+            # The loop only decides why the child stops; the finally ends the child's whole process
+            # group once on every way out, its own exit included, and returncode is what that reaped.
             try:
-                while True:
-                    rc = proc.poll()
-                    if rc is not None:
-                        returncode = int(rc)
-                        break
+                while not leader_has_exited(proc):
                     elapsed = time.monotonic() - t0
                     if elapsed >= watchdog_s:
                         killed_reason = f"watchdog_exceeded:{elapsed:.2f}s>={watchdog_s:.2f}s"
-                        terminate_process_group(proc)
-                        returncode = int(proc.returncode if proc.returncode is not None else -9)
                         break
                     rem = max(0.2, min(5.0, watchdog_s - elapsed))
                     try:
@@ -303,30 +298,22 @@ def run_monitored_subprocess(
                     except Exception as exc:
                         logger.exception("run_monitored_subprocess: recording the exception as a failed result")
                         killed_reason = f"inflight_telemetry_exception:{type(exc).__name__}:{exc}"
-                        terminate_process_group(proc)
-                        returncode = int(proc.returncode if proc.returncode is not None else -9)
                         break
                     samples += 1
                     if not snap.telemetry_ok or snap.mem_used_mib is None:
                         killed_reason = f"inflight_telemetry_unhealthy:{snap.error}"
-                        terminate_process_group(proc)
-                        returncode = int(proc.returncode if proc.returncode is not None else -9)
                         break
                     peak_used_mib = max(peak_used_mib, snap.mem_used_mib)
                     if snap.mem_used_mib > max_total_device_used_mib:
                         killed_reason = (
                             f"inflight_vram_exceeded:{snap.mem_used_mib:.1f}>{max_total_device_used_mib:.1f}"
                         )
-                        terminate_process_group(proc)
-                        returncode = int(proc.returncode if proc.returncode is not None else -9)
                         break
                     rem_after = watchdog_s - (time.monotonic() - t0)
                     if rem_after > 0.0:
                         time.sleep(min(poll_interval_s, rem_after))
             finally:
-                if proc.poll() is None:
-                    terminate_process_group(proc)
-                    returncode = int(proc.returncode if proc.returncode is not None else -9)
+                returncode = terminate_process_group(proc)
 
         stdout_txt = out_p.read_text(encoding="utf-8", errors="replace")
         stderr_txt = err_p.read_text(encoding="utf-8", errors="replace")

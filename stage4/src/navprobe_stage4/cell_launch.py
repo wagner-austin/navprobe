@@ -1,7 +1,8 @@
 """Launch one Stage 4 cell's worker in a fresh process under the host deadline, the VRAM cap and cache isolation.
 
 The host orchestrator and the continuation segment both launch cells through run_cell_with_guards, which
-writes a timeout or VRAM-stop receipt when it has to kill the worker's process group.
+ends the worker's whole process group whenever the cell ends, and writes a timeout or VRAM-stop receipt
+when a guard rather than the worker ended it.
 """
 
 from __future__ import annotations
@@ -14,9 +15,10 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Literal
 
-from navprobe_harness.process_group import terminate_process_group
+from navprobe_harness.process_group import leader_has_exited, terminate_process_group
 
 from navprobe_stage4.guards import capture_gpu_telemetry
 from navprobe_stage4.receipts import Stage4TimeoutReceipt, Stage4VramStopReceipt
@@ -26,6 +28,21 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_OPENGL_DRIVER_LIB_DIR: pathlib.Path = pathlib.Path("/run/opengl-driver/lib")
+
+
+@dataclass(frozen=True)
+class _TimeoutStop:
+    """The cell's watchdog or the shared host deadline ran out."""
+
+
+@dataclass(frozen=True)
+class _VramStop:
+    """The in-flight VRAM guard stopped the cell: over the cap, or telemetry it could not trust."""
+
+    reason: Literal["vram_cap_exceeded", "telemetry_unhealthy", "telemetry_exception"]
+    used_mib: float | None
+    free_mib: float | None
+    error: str
 
 
 def build_worker_subprocess_env(
@@ -161,35 +178,43 @@ def run_cell_with_guards(
         (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(vrec.model_dump_json(indent=2) + "\n", encoding="utf-8")
         return rc_val, None, vrec
 
+    # Why the guard stopped the worker; None when the worker exited on its own. The worker's whole
+    # process group is ended once, in the finally below, on every way out, so a process it left
+    # running never outlives the cell, and the receipt carries the status that call reaped.
+    stop: _TimeoutStop | _VramStop | None = None
     with stdout_p.open("w", encoding="utf-8") as fout, stderr_p.open("w", encoding="utf-8") as ferr:
         proc = subprocess.Popen(cmd, env=env, stdout=fout, stderr=ferr, start_new_session=True)
         try:
-            while True:
-                rc_opt = proc.poll()
-                if rc_opt is not None:
-                    return rc_opt, None, None
+            while not leader_has_exited(proc):
                 if time.monotonic() >= effective_deadline:
-                    return _emit_timeout(terminate_process_group(proc))
+                    stop = _TimeoutStop()
+                    break
 
                 tel_timeout = min(5.0, max(0.2, effective_deadline - time.monotonic()))
                 try:
                     tel = telemetry_fn(limits.gpu_uuid, tel_timeout) if telemetry_fn is not None else capture_gpu_telemetry(limits.gpu_uuid, timeout_s=tel_timeout)
                 except Exception as exc:
                     logger.exception("run_cell_with_guards: recording the exception as a failed result")
-                    return _emit_vram_stop(terminate_process_group(proc), "telemetry_exception", None, None, f"{type(exc).__name__}:{exc}")
+                    stop = _VramStop("telemetry_exception", None, None, f"{type(exc).__name__}:{exc}")
+                    break
 
                 if time.monotonic() >= effective_deadline:
-                    return _emit_timeout(terminate_process_group(proc))
+                    stop = _TimeoutStop()
+                    break
                 if not tel.telemetry_ok or tel.mem_used_mib is None:
-                    return _emit_vram_stop(
-                        terminate_process_group(proc), "telemetry_unhealthy",
-                        tel.mem_used_mib, tel.mem_free_mib, tel.error or "unhealthy_telemetry_or_missing_vram",
+                    stop = _VramStop(
+                        "telemetry_unhealthy", tel.mem_used_mib, tel.mem_free_mib,
+                        tel.error or "unhealthy_telemetry_or_missing_vram",
                     )
+                    break
                 if tel.mem_used_mib > limits.max_total_device_used_mib:
-                    return _emit_vram_stop(
-                        terminate_process_group(proc), "vram_cap_exceeded", tel.mem_used_mib, tel.mem_free_mib, "",
-                    )
+                    stop = _VramStop("vram_cap_exceeded", tel.mem_used_mib, tel.mem_free_mib, "")
+                    break
                 time.sleep(min(poll_interval_s, max(0.01, effective_deadline - time.monotonic())))
         finally:
-            if proc.poll() is None:
-                terminate_process_group(proc)
+            rc = terminate_process_group(proc)
+    if isinstance(stop, _TimeoutStop):
+        return _emit_timeout(rc)
+    if isinstance(stop, _VramStop):
+        return _emit_vram_stop(rc, stop.reason, stop.used_mib, stop.free_mib, stop.error)
+    return rc, None, None
