@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 GEOM_PLANE = 0
 GEOM_SPHERE = 2
 GEOM_CAPSULE = 3

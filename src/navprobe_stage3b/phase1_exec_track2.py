@@ -29,6 +29,7 @@ from navprobe_stage3b.phase1_inputs import (
     resolve_approved_input_entry,
     save_t0_continuation_npz,
 )
+from navprobe_stage3b.phase1_job_anchors import verify_certified_job_anchors_for_child
 from navprobe_stage3b.phase1_live_device import (
     live_init_gpu_uuid,
     live_query_pool_highwater,
@@ -36,7 +37,6 @@ from navprobe_stage3b.phase1_live_device import (
 from navprobe_stage3b.phase1_preflight import (
     load_and_verify_frozen_contract,
     sha256_file_bytes,
-    verify_certified_job_anchors_for_child,
     verify_child_worker_against_job_provenance,
 )
 from navprobe_stage3b.phase1_runner import (

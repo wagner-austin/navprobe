@@ -18,8 +18,8 @@ from navprobe_stage3b.phase1_inputs import (
     load_verified_input_manifest,
     resolve_approved_input_entry,
 )
+from navprobe_stage3b.phase1_job_anchors import certify_track3b2_job_anchors_once
 from navprobe_stage3b.phase1_preflight import (
-    certify_track3b2_job_anchors_once,
     load_and_verify_frozen_contract,
     sha256_file_bytes,
 )
@@ -43,7 +43,7 @@ from navprobe_stage3b.phase1_schema_trials import (
     Phase1CertifiedJobAnchorsReceipt,
     Phase1Track3b2JobAuditReceipt,
 )
-from navprobe_stage3b.phase1_stats import (
+from navprobe_stage3b.phase1_timing_stats import (
     ApprovedCellTimingPins,
     CellTimingAggregateVerdict,
 )

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Literal
 
-
 from stage3_pkg.schema import (
     DetModeId,
     Variant3Id,

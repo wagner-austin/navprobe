@@ -32,10 +32,12 @@ from navprobe_stage3b.phase1_stats import (
     Float32Array,
     Int32Array,
     compare_raw_float32_arrays_strict,
-    compute_paired_ratio_summary,
-    reconcile_driver_strata,
     verify_cell_manifest_completeness,
     verify_scientific_full_trace_parity,
+)
+from navprobe_stage3b.phase1_timing_stats import (
+    compute_paired_ratio_summary,
+    reconcile_driver_strata,
 )
 from navprobe_stage3b.phase1_types import (
     CUDA128_CUPTI_DROP_SEMANTICS_NOTE,

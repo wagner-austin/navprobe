@@ -38,11 +38,12 @@ from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     FrozenInputManifestEntry,
 )
+from navprobe_stage3b.phase1_job_anchors import certify_track3b2_job_anchors_once
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
-from navprobe_stage3b.phase1_preflight import certify_track3b2_job_anchors_once
 from navprobe_stage3b.phase1_schema_trials import Phase1TimingTrialRecord
 from navprobe_stage3b.phase1_slurm_wrappers import Phase1PinnedRemotePaths
-from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins, Float32Array
+from navprobe_stage3b.phase1_stats import Float32Array
+from navprobe_stage3b.phase1_timing_stats import ApprovedCellTimingPins
 from navprobe_stage3b.phase1_types import TRACKED_SEVEN_FIELDS
 
 

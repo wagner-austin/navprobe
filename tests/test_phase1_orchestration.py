@@ -51,10 +51,10 @@ from navprobe_stage3b.phase1_schema_trials import (
     Phase1ObserveTrialRecord,
     Phase1TimingTrialRecord,
 )
-from navprobe_stage3b.phase1_stats import (
+from navprobe_stage3b.phase1_stats import Float32Array
+from navprobe_stage3b.phase1_timing_stats import (
     ApprovedCellTimingPins,
     CellTimingAggregateVerdict,
-    Float32Array,
 )
 from navprobe_stage3b.phase1_types import (
     SCENE_FIELD_DIMS,

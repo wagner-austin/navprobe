@@ -30,12 +30,12 @@ from navprobe_stage3b.phase1_schema_trials import (
     Phase1TimingTrialAuditReceipt,
     Phase1TimingTrialRecord,
 )
-from navprobe_stage3b.phase1_stats import (
+from navprobe_stage3b.phase1_t0_binding import verify_trial_initial_t0_binding
+from navprobe_stage3b.phase1_timing_stats import (
     ApprovedCellTimingPins,
     CellTimingAggregateVerdict,
     aggregate_cell_timing_ratios,
 )
-from navprobe_stage3b.phase1_t0_binding import verify_trial_initial_t0_binding
 from navprobe_stage3b.phase1_trial_witness import verify_witness_npz_raw
 
 

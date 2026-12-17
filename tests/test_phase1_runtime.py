@@ -43,9 +43,9 @@ from navprobe_stage3b.phase1_inputs import (
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_runner import evaluate_phase1_vram_guard
 from navprobe_stage3b.phase1_schema import Phase1RolloutCellSpec, Phase1RolloutRecord
-from navprobe_stage3b.phase1_stats import (
+from navprobe_stage3b.phase1_stats import Float32Array
+from navprobe_stage3b.phase1_timing_stats import (
     ApprovedCellTimingPins,
-    Float32Array,
     aggregate_cell_timing_ratios,
 )
 from navprobe_stage3b.phase1_types import (

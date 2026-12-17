@@ -15,7 +15,7 @@ from navprobe_stage3b.phase1_inputs import (
 )
 from navprobe_stage3b.phase1_runner import verify_frozen_input_bundle
 from navprobe_stage3b.phase1_schema import Phase1Track3b2TrialSpec
-from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins
+from navprobe_stage3b.phase1_timing_stats import ApprovedCellTimingPins
 from navprobe_stage3b.phase1_types import STAGE3A_T350_CKPT_SHA256, TimingVariantId
 
 

@@ -36,12 +36,12 @@ from navprobe_stage3b.phase1_schema_trials import (
     Phase1ObserveTrialRecord,
 )
 from navprobe_stage3b.phase1_stats import (
-    ApprovedCellTimingPins,
     Float32Array,
     Int32Array,
     compare_raw_float32_arrays_strict,
 )
 from navprobe_stage3b.phase1_t0_binding import verify_trial_initial_t0_binding
+from navprobe_stage3b.phase1_timing_stats import ApprovedCellTimingPins
 from navprobe_stage3b.phase1_types import (
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
