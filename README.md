@@ -23,7 +23,11 @@ and is not included in the dependencies installed below.
 | `stage5/` | Do repeated training runs reproduce with GPU physics and a CPU learner? | Fixed-budget study measured; a CUDA learner is separate work. |
 
 The root contains `navprobe_stage3b` and its `stage2_pkg` and `stage3_pkg`
-dependencies. Each stage is a separate Python project with its own lockfile.
+dependencies. `harness/` is the `navprobe_harness` package that Stage 4 and
+Stage 5 both import: harness staging, cache snapshots, GPU host checks,
+the CUDA runtime probes, the MuJoCo model fingerprint fields, the Warp
+overlay and observer hooks, and the sha256sum and scene-closure verifiers.
+Each of these is a separate Python project with its own lockfile.
 These are research harnesses; matching runs establish repeatability under
 their recorded conditions, not universal cross-GPU equality or sim-to-real
 performance.
@@ -38,17 +42,25 @@ make check
 ```
 
 It runs `ruff check` over the whole repository, then for the root,
-`stage4/` and `stage5/` in turn: `mypy`, the reachability check and
-`pytest`, each in that project's own locked environment. It writes nothing
-to the tree; `make format` applies ruff's fixes.
+`harness/`, `stage4/` and `stage5/` in turn: `mypy`, the reachability check
+and `pytest`, each in that project's own locked environment. It writes
+nothing to the tree; `make format` applies ruff's fixes.
 
 The reachability check (`tools/check_reachability.py`) reads each
 project's `reachability.toml`, which lists the modules launched directly
 and what launches them. It fails when a source module is imported by none
 of them, or when a module's `if __name__ == "__main__":` block and the
-list disagree. Code that no entrypoint reaches is deleted rather than
-kept; the Stage 2A and 3A drivers removed this way remain in the commits
-listed under [Reproduce a recorded run](#reproduce-a-recorded-run).
+list disagree. The harness declares Stage 4 and Stage 5 as its consumers,
+so a harness module counts as reached when either stage's entrypoints
+reach it. Code that no entrypoint reaches is deleted rather than kept; the
+Stage 2A and 3A drivers removed this way remain in the commits listed under
+[Reproduce a recorded run](#reproduce-a-recorded-run).
+
+Before a Stage 4 or Stage 5 run, `python -m navprobe_harness.staging
+--stage-package navprobe_stage4 --out <dir>` (or `navprobe_stage5`) copies
+the stage and harness sources into `<dir>` and writes their manifest.
+Every launch path verifies that staged copy against the manifest SHA-256
+its contract pins; evaluation compares the recorded hashes only.
 
 Each stage keeps its own environment.
 The root and Stage 5 pin Warp 1.20.0 (`+cu12`), MuJoCo/MuJoCo-Warp 4.1.0 and
@@ -56,13 +68,9 @@ NumPy 2.5.5. Stage 5 also pins CPU PyTorch 2.9.1 and Python 3.12.15.
 Stage 4 installs its orchestrator; the versions it compares run in separate
 environments on the measurement host.
 
-Known check limitations:
-
-- `ruff check` still reports findings in the shared Stage 4 and Stage 5
-  harness modules; they are fixed together with the lift of that code into
-  one shared package.
-- Tests that require retained run archives or staged environments skip when
-  those inputs are absent. A local test pass does not rerun the GPU studies.
+Known check limitation: tests that require retained run archives or staged
+environments skip when those inputs are absent, and a local test pass does
+not rerun the GPU studies.
 
 ## Reproduce a recorded run
 
@@ -84,3 +92,15 @@ The three original stage histories are preserved in this repository. Image
 specifications live in [`contracts/`](contracts/). Source alone is insufficient
 to reproduce a historical measurement: its model inputs, runtime versions,
 device details and retained outputs belong to the run record.
+
+The verdict files, unlike the measurements, are recomputed on a CPU by the
+current code from the retained raw archives, and come out byte for byte the
+same as the sealed ones:
+
+- Stage 4: `python -m navprobe_stage4.continuation eval` with the v5.2.3
+  contract, the Run 3 to Run 6 directories, `--archives-root` and
+  `--assets-root` gives `stage4_v5_2_3_final_verdicts.json`, SHA-256
+  `57850484a7752fa4f873ad09bbf7e9b3015c8ef7878bcdb7f34d1fc302fc1589`.
+- Stage 5: `python -m navprobe_stage5.evaluator` with the v6 contract and
+  archive gives `stage5_verdicts.json`, SHA-256
+  `59e7872cef82757fd575ac78d398f73d0aa76d83479a033c3755339bb9512d38`.
