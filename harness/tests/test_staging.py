@@ -13,10 +13,10 @@ import subprocess
 import sys
 
 import pytest
+from navprobe_harness.sha256sums import parse_sha256sums
 from navprobe_harness.staging import (
     MANIFEST_NAME,
     StagedHarnessError,
-    parse_manifest,
     stage_harness,
     staged_packages,
     verify_staged_harness,
@@ -52,14 +52,14 @@ def test_staging_copies_every_source_file_of_both_packages_and_hashes_each(stage
     root, manifest_sha = staged
     manifest = root / MANIFEST_NAME
     assert manifest_sha == hashlib.sha256(manifest.read_bytes()).hexdigest()
-    rels = [e.rel for e in parse_manifest(manifest)]
+    rels = [e.rel for e in parse_sha256sums(manifest)]
     harness_dir = pathlib.Path(__file__).resolve().parents[1] / "src" / "navprobe_harness"
     expected_harness = sorted(f"src/navprobe_harness/{p.name}" for p in harness_dir.glob("*.py"))
     assert rels == sorted(
         ["pyproject.toml", "src/fake_stage/__init__.py", "src/fake_stage/runner.py", "src/fake_stage/sub/__init__.py"]
         + expected_harness
     )
-    for entry in parse_manifest(manifest):
+    for entry in parse_sha256sums(manifest):
         assert entry.sha256 == hashlib.sha256((root / entry.rel).read_bytes()).hexdigest()
     assert _verify(root, manifest_sha) == manifest_sha
 
@@ -99,25 +99,6 @@ def test_a_package_the_manifest_does_not_stage_is_refused(staged: tuple[pathlib.
             harness_root=root, manifest_path=root / MANIFEST_NAME, expected_manifest_sha256=manifest_sha,
             packages=("other_stage", "navprobe_harness"),
         )
-
-
-@pytest.mark.parametrize(
-    ("line", "reason"),
-    [
-        ("abc  src/a.py", "Malformed sha256sum line"),
-        (f"{'A' * 64}  src/a.py", "Malformed sha256sum line"),
-        (f"{'a' * 64}", "Malformed sha256sum line"),
-        (f"{'a' * 64}  /etc/passwd", "absolute, escapes the root or repeats"),
-        (f"{'a' * 64}  src/../../x.py", "absolute, escapes the root or repeats"),
-        (f"{'a' * 64}  src/a.py\n{'b' * 64}  src/a.py", "absolute, escapes the root or repeats"),
-        ("\n\n", "Empty harness source manifest"),
-    ],
-)
-def test_a_malformed_manifest_is_refused(tmp_path: pathlib.Path, line: str, reason: str) -> None:
-    manifest = tmp_path / MANIFEST_NAME
-    manifest.write_text(line + "\n", encoding="utf-8")
-    with pytest.raises(StagedHarnessError, match=reason):
-        parse_manifest(manifest)
 
 
 def test_staging_refuses_a_directory_that_already_holds_files(staged: tuple[pathlib.Path, str]) -> None:

@@ -25,21 +25,19 @@ import importlib.util
 import pathlib
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+
+from navprobe_harness.sha256sums import (
+    Sha256SumsEntry,
+    parse_sha256sums,
+    render_sha256sums,
+)
 
 MANIFEST_NAME = "harness_source_SHA256SUMS.txt"
 HARNESS_PACKAGE = "navprobe_harness"
-_HEX_CHARS = frozenset("0123456789abcdef")
 
 
 class StagedHarnessError(RuntimeError):
     """The staged harness is not the one the contract names, or a staged file was changed, added or lost."""
-
-
-@dataclass(frozen=True)
-class ManifestEntry:
-    sha256: str
-    rel: str
 
 
 def _sha256_file(path: pathlib.Path) -> str:
@@ -63,10 +61,6 @@ def staged_packages(stage_package: str) -> tuple[str, str]:
     return (stage_package, HARNESS_PACKAGE)
 
 
-def render_manifest(entries: Sequence[ManifestEntry]) -> bytes:
-    return "".join(f"{e.sha256}  {e.rel}\n" for e in sorted(entries, key=lambda e: e.rel)).encode("utf-8")
-
-
 def stage_harness(*, stage_package: str, out_root: pathlib.Path) -> str:
     """Copy the stage package, navprobe_harness and the stage's pyproject.toml into out_root; return the manifest SHA-256."""
     if out_root.exists() and any(out_root.iterdir()):
@@ -79,37 +73,16 @@ def stage_harness(*, stage_package: str, out_root: pathlib.Path) -> str:
     for package in staged_packages(stage_package):
         package_dir = _package_dir(package)
         copies.extend((src, f"src/{package}/{src.relative_to(package_dir).as_posix()}") for src in _package_sources(package_dir))
-    entries: list[ManifestEntry] = []
+    entries: list[Sha256SumsEntry] = []
     for src, rel in copies:
         payload = src.read_bytes()
         dst = out_root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(payload)
-        entries.append(ManifestEntry(sha256=hashlib.sha256(payload).hexdigest(), rel=rel))
-    manifest = render_manifest(entries)
+        entries.append(Sha256SumsEntry(sha256=hashlib.sha256(payload).hexdigest(), rel=rel))
+    manifest = render_sha256sums(entries)
     (out_root / MANIFEST_NAME).write_bytes(manifest)
     return hashlib.sha256(manifest).hexdigest()
-
-
-def parse_manifest(manifest_path: pathlib.Path) -> list[ManifestEntry]:
-    """Every line of a harness manifest; a malformed, absolute, escaping or repeated path is refused."""
-    entries: list[ManifestEntry] = []
-    seen: set[str] = set()
-    for ln in manifest_path.read_text(encoding="utf-8").splitlines():
-        if not ln.strip():
-            continue
-        parts = ln.split(None, 1)
-        if len(parts) != 2 or len(parts[0]) != 64 or any(ch not in _HEX_CHARS for ch in parts[0]):
-            raise StagedHarnessError(f"Malformed sha256sum line in {manifest_path}: {ln!r}")
-        rel = parts[1].strip()
-        rel_path = pathlib.PurePosixPath(rel)
-        if rel_path.is_absolute() or ".." in rel_path.parts or rel in seen:
-            raise StagedHarnessError(f"Manifest path is absolute, escapes the root or repeats in {manifest_path}: {rel!r}")
-        seen.add(rel)
-        entries.append(ManifestEntry(sha256=parts[0], rel=rel))
-    if not entries:
-        raise StagedHarnessError(f"Empty harness source manifest: {manifest_path}")
-    return entries
 
 
 def verify_staged_harness(
@@ -124,7 +97,7 @@ def verify_staged_harness(
     if manifest_sha != expected_manifest_sha256:
         raise StagedHarnessError(f"Harness manifest SHA-256 mismatch: {manifest_sha} != {expected_manifest_sha256}")
     root = harness_root.resolve()
-    entries = parse_manifest(manifest_path)
+    entries = parse_sha256sums(manifest_path)
     for entry in entries:
         target = root / entry.rel
         if not target.is_file():
