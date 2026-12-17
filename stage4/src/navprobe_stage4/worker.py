@@ -19,15 +19,13 @@ import numpy as np
 from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
 from navprobe_harness.mujoco_model import MjModelLike, MjwDataLike, model_option_fields
 from navprobe_harness.overlay import OverlayPRSession
+from navprobe_harness.scene_closure import verify_scene_closure
 from navprobe_harness.staging import verify_module_under_root
 from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
 
 from navprobe_stage4.compare import Float32Array, Int32Array
-from navprobe_stage4.frozen_inputs import (
-    verify_and_load_frozen_input_bundle,
-    verify_scene_closure_manifest,
-)
+from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
@@ -48,6 +46,8 @@ from navprobe_stage4.rollout_io import (
 )
 from navprobe_stage4.schema import (
     CONTINUATION_ELEVEN_FIELDS,
+    PINNED_SCENE_CLOSURE_FILES,
+    PINNED_SCENE_CLOSURE_SHA256,
     TRACKED_SEVEN_FIELDS,
     ExpectedStackPins,
     GpuTelemetrySnapshot,
@@ -195,7 +195,12 @@ def run_single_cell_live(
 
         # 2. Verify 194-file scene closure and frozen input bundle
         scenes_root = assets_root / "scenes_root"
-        scene_closure_sha, _ = verify_scene_closure_manifest(scenes_root, assets_root / "scene_closure_manifest.json")
+        scene_closure_sha, _ = verify_scene_closure(
+            scenes_root,
+            assets_root / "scene_closure_manifest.json",
+            expected_sha256=PINNED_SCENE_CLOSURE_SHA256,
+            expected_file_count=PINNED_SCENE_CLOSURE_FILES,
+        )
         inputs_bundle = verify_and_load_frozen_input_bundle(
             assets_root / cell.input_bundle_rel, cell.input_bundle_sha256,
             scene=cell.scene, nworld=cell.nworld, steps=cell.steps,

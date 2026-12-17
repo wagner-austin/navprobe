@@ -1,57 +1,19 @@
-"""Verify the frozen scene closure and input bundle a Stage 4 cell reads before it runs."""
+"""Verify and load the frozen input bundle a Stage 4 cell reads before it runs.
+
+The scene files the cell loads are verified separately, against the pinned scene closure, by
+navprobe_harness.scene_closure.
+"""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import pathlib
 from dataclasses import dataclass
 
 import numpy as np
 
 from navprobe_stage4.compare import Float32Array, Int32Array
-from navprobe_stage4.schema import (
-    PINNED_SCENE_CLOSURE_FILES,
-    PINNED_SCENE_CLOSURE_SHA256,
-    SCENE_DIMS,
-    SceneId,
-)
-
-
-def verify_scene_closure_manifest(
-    scene_root_dir: pathlib.Path,
-    manifest_path: pathlib.Path,
-) -> tuple[str, int]:
-    """Verify every file listed in canonical scene_closure_manifest.json ('files_sha256' under scene_root_dir/scenes)."""
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"Scene closure manifest missing: {manifest_path}")
-    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    raw_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not isinstance(raw_obj, dict) or not isinstance(raw_obj.get("files_sha256"), dict):
-        raise ValueError(f"Malformed scene closure manifest (expected 'files_sha256'): {manifest_path}")
-    files_map: dict[str, str] = {}
-    for k, v in raw_obj["files_sha256"].items():
-        if not isinstance(k, str) or not isinstance(v, str):
-            raise ValueError("Non-string entry in scene closure manifest")
-        files_map[k] = v
-
-    for rel in sorted(files_map):
-        target = scene_root_dir / "scenes" / rel
-        if not target.is_file():
-            raise FileNotFoundError(f"Scene closure file missing: {target}")
-        actual = hashlib.sha256(target.read_bytes()).hexdigest()
-        if actual != files_map[rel]:
-            raise ValueError(f"Scene closure SHA-256 mismatch on {rel}: {actual} != {files_map[rel]}")
-
-    count = len(files_map)
-    declared = int(raw_obj.get("file_count", -1))
-    if declared != count:
-        raise ValueError(f"Scene closure declared file_count={declared} != verified={count}")
-    if manifest_sha != PINNED_SCENE_CLOSURE_SHA256 or count != PINNED_SCENE_CLOSURE_FILES:
-        raise ValueError(
-            f"Scene closure mismatch: got ({manifest_sha}, {count}), expected ({PINNED_SCENE_CLOSURE_SHA256}, {PINNED_SCENE_CLOSURE_FILES})"
-        )
-    return manifest_sha, count
+from navprobe_stage4.schema import SCENE_DIMS, SceneId
 
 
 @dataclass(frozen=True)

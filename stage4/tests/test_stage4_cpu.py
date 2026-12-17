@@ -369,17 +369,22 @@ def test_12_zero_gpu_or_warp_modules_imported_during_cpu_tests() -> None:
 
 def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
     """Verify real 194-file scene closure, frozen input bundle, and CPU MuJoCo 4.1.0 kinematics when assets exist."""
-    from navprobe_stage4.frozen_inputs import (
-        verify_and_load_frozen_input_bundle,
-        verify_scene_closure_manifest,
+    from navprobe_harness.scene_closure import verify_scene_closure
+    from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
+    from navprobe_stage4.schema import (
+        PINNED_SCENE_CLOSURE_FILES,
+        PINNED_SCENE_CLOSURE_SHA256,
     )
     from navprobe_stage4.witness import compute_cpu_kinematic_witnesses
 
     assets_root = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets")
     if not (assets_root / "scene_closure_manifest.json").is_file():
         pytest.skip("Staged assets not present on this host")
-    c_sha, c_cnt = verify_scene_closure_manifest(
-        assets_root / "scenes_root", assets_root / "scene_closure_manifest.json"
+    c_sha, c_cnt = verify_scene_closure(
+        assets_root / "scenes_root",
+        assets_root / "scene_closure_manifest.json",
+        expected_sha256=PINNED_SCENE_CLOSURE_SHA256,
+        expected_file_count=PINNED_SCENE_CLOSURE_FILES,
     )
     assert c_cnt == 194
     assert c_sha == "b2ccd181573732f23ed9677216593e82d9ff09383717d29995f5a9a9accbe4a4"
