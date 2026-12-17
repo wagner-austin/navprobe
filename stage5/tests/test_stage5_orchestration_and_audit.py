@@ -13,8 +13,8 @@ from typing import Literal
 import numpy as np
 import pytest
 
+from cpu_backend import CpuMujocoBackend
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
-from navprobe_stage5.cpu_backend import CpuMujocoBackend
 from navprobe_stage5.env_spec import generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
 from navprobe_stage5.evaluator import evaluate_stage5_archive
@@ -278,8 +278,9 @@ def test_orchestrator_online_stop_gate_halts_before_later_subprocess(tmp_path: p
             import os, pathlib, sys
             assert "INJECTED_BAD_PATH" not in os.environ.get("PYTHONPATH", ""), "Inherited PYTHONPATH leaked!"
             sys.path.insert(0, {str(src_repo)!r})
+            sys.path.insert(0, {str(src_repo.parent / "tests")!r})
+            from cpu_backend import CpuMujocoBackend
             from navprobe_stage5.cache_audit import persist_cache_snapshot
-            from navprobe_stage5.cpu_backend import CpuMujocoBackend
             from navprobe_stage5.loops import execute_train_loop
             from navprobe_stage5.schema import GpuTelemetrySnapshot, Stage5Contract, TrainRunRecord, VramGuardVerdict
 

@@ -1,4 +1,8 @@
-"""Pure CPU MuJoCo vectorized backend (ZERO Warp/GPU imports; for CPU behavioral tests and developmental calibration)."""
+"""Pure CPU MuJoCo vectorized backend for the CPU behavioral tests (no Warp or GPU imports).
+
+It implements the same stepping interface as navprobe_stage5.sim_backend, so the train and eval
+loops, prefixes and gates can be exercised without a GPU. No Stage 5 entrypoint uses it.
+"""
 
 from __future__ import annotations
 

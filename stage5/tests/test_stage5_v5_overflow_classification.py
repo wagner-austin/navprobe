@@ -8,8 +8,8 @@ import numpy as np
 from numpy.typing import NDArray
 import pytest
 
+from cpu_backend import CpuMujocoBackend
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
-from navprobe_stage5.cpu_backend import CpuMujocoBackend
 from navprobe_stage5.env_spec import generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
 from navprobe_stage5.io_utils import HealthAbortError, save_deterministic_npz, sha256_file

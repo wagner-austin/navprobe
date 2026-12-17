@@ -14,13 +14,13 @@ import time
 import numpy as np
 import pytest
 
+from cpu_backend import CpuMujocoBackend
 from navprobe_stage5.checkpoint_audit import (
     verify_checkpoint_strict_schema,
     verify_telemetry_and_vram_recomputed,
 )
 from navprobe_stage5.compare import load_npz_arrays
 from navprobe_stage5.contact_oracle import verify_contact_csr_and_cpu_kinematic_oracle
-from navprobe_stage5.cpu_backend import CpuMujocoBackend
 from navprobe_stage5.env_spec import compute_humanoid_reward_and_done, extract_humanoid_obs, generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
 from navprobe_stage5.eval_witness import REQUIRED_EVAL_TRACE_KEYS, verify_eval_trace_physical_witness
@@ -265,7 +265,7 @@ def test_eval_health_abort_train_exception_and_sigterm_complete_prefixes(tmp_pat
         textwrap.dedent(
             f"""
             import pathlib, time
-            from navprobe_stage5.cpu_backend import CpuMujocoBackend
+            from cpu_backend import CpuMujocoBackend
             from navprobe_stage5.loops import execute_train_loop
             from navprobe_stage5.schema import EnvConfig, PpoConfig, RewardConfig
 
@@ -285,7 +285,7 @@ def test_eval_health_abort_train_exception_and_sigterm_complete_prefixes(tmp_pat
     )
     env = dict(os.environ)
     env["CUDA_VISIBLE_DEVICES"] = ""
-    env["PYTHONPATH"] = str(src_root)
+    env["PYTHONPATH"] = f"{src_root}:{src_root.parent / 'tests'}"
     proc = subprocess.Popen([sys.executable, str(sig_script)], env=env)
     t_wait0 = time.monotonic()
     while not ready_file.is_file() and (time.monotonic() - t_wait0) < 10.0:
