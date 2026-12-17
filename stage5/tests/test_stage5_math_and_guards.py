@@ -171,7 +171,7 @@ def test_independent_ppo_loss_grad_and_adam_first_step_algebra() -> None:
         adv_oracle = (rewards_np - values_np).reshape(-1).astype(np.float64)
         ret_oracle = rewards_np.reshape(-1).astype(np.float64)
 
-        tot_l, pg_l, v_l, ent_l, ratios = _independent_numpy_ppo_loss(
+        _tot_l, pg_l, v_l, ent_l, ratios = _independent_numpy_ppo_loss(
             p0, obs_np.astype(np.float64), act_np.astype(np.float64),
             old_lp_np.astype(np.float64), adv_oracle, ret_oracle, cfg,
         )
@@ -391,10 +391,12 @@ def test_nvidia_smi_10col_dual_vram_live_pipe_drain_and_telemetry_exception(tmp_
         wp_pool_highwater_mib=8000.0, wp_pool_highwater_source="wp.get_mempool_used_mem_high",
     ).passed is False
 
-    with exclusive_gpu_lock(tmp_path / "locks", "GPU-LOCK-TEST"):
-        with pytest.raises(RuntimeError, match="already locked"):
-            with exclusive_gpu_lock(tmp_path / "locks", "GPU-LOCK-TEST"):
-                pass
+    with (
+        exclusive_gpu_lock(tmp_path / "locks", "GPU-LOCK-TEST"),
+        pytest.raises(RuntimeError, match="already locked"),
+        exclusive_gpu_lock(tmp_path / "locks", "GPU-LOCK-TEST"),
+    ):
+        pass
 
     # Verbose child writing >256 KiB to BOTH stdout and stderr must NOT deadlock on 64 KiB pipe buffer!
     res_verbose = run_monitored_subprocess(

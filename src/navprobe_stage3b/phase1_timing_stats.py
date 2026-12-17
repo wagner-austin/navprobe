@@ -147,9 +147,10 @@ def validate_timing_trial_eligibility(
             exp_final = approved_pins.approved_preflight_final_sha_by_variant.get(trial.timing_variant)
             if exp_final is None or trial.final_seven_field_sha256 != exp_final:
                 reasons.append(f"preflight_final_sha_mismatch:{trial.timing_variant}")
-    if audited_receipt is not None:
-        if audited_receipt.trial_spec_id != trial.trial_spec_id or not audited_receipt.passed:
-            reasons.append(f"on_disk_trial_audit_failed:{','.join(audited_receipt.audit_errors)}")
+    if audited_receipt is not None and (
+        audited_receipt.trial_spec_id != trial.trial_spec_id or not audited_receipt.passed
+    ):
+        reasons.append(f"on_disk_trial_audit_failed:{','.join(audited_receipt.audit_errors)}")
     return TrialEligibilityVerdict(eligible=len(reasons) == 0, trial_spec_id=trial.trial_spec_id, trial_uuid=trial.trial_uuid, reasons=tuple(reasons))
 
 

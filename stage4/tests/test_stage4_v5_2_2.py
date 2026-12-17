@@ -314,7 +314,7 @@ def test_31_real_sealed_run3_run4_run5_import_and_recomputation_cpu_only() -> No
         contract_raw=raw, all_cells=all_cells, run3_dir=run3_dir,
         inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True, subset_orders=None,
     )
-    r4_recs, r4_loaded, r4_rid, drift_verdicts = verify_immutable_run4_phase1c_archive(
+    r4_recs, _r4_loaded, r4_rid, drift_verdicts = verify_immutable_run4_phase1c_archive(
         contract_raw=raw, all_cells=all_cells, all_edges=all_edges, run4_dir=run4_dir,
         run3_records=r3_recs, run3_loaded=r3_loaded, inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True,
     )

@@ -274,11 +274,10 @@ def summarize_observe_history(
             missing_mapping += 1
             continue
         by_site[sid].append((ev, cv, ov, bv))
-        if ev < 0 or ev > cv or ov != 0 or cv != meta_by_id[sid].capacity:
+        malformed_slot = ev < 0 or ev > cv or ov != 0 or cv != meta_by_id[sid].capacity
+        bucket_out_of_range = bv != -99 and ((ev == 0 and bv != 0) or (ev > 0 and (bv < ev or bv > cv)))
+        if malformed_slot or bucket_out_of_range:
             invalid_total += 1
-        elif bv != -99:
-            if ev == 0 and bv != 0 or ev > 0 and (bv < ev or bv > cv):
-                invalid_total += 1
 
     site_summaries: list[ObserveSiteSummary] = []
     tot_e = 0

@@ -332,18 +332,17 @@ def load_policy_weights_from_npz(
     npz_path: str,
 ) -> None:
     """Load exact float32 parameter arrays from a canonical checkpoint NPZ into model."""
-    with np.load(npz_path, allow_pickle=False) as zf:
-        with torch.no_grad():
-            for name, param in model.named_parameters():
-                key = f"param.{name}"
-                if key not in zf.files:
-                    raise KeyError(f"Missing parameter {key} in checkpoint {npz_path}")
-                arr = np.ascontiguousarray(zf[key], dtype=np.float32)
-                if tuple(arr.shape) != tuple(param.shape):
-                    raise ValueError(
-                        f"Shape mismatch for {key}: got {arr.shape}, expected {tuple(param.shape)}"
-                    )
-                param.copy_(torch.from_numpy(arr))
+    with np.load(npz_path, allow_pickle=False) as zf, torch.no_grad():
+        for name, param in model.named_parameters():
+            key = f"param.{name}"
+            if key not in zf.files:
+                raise KeyError(f"Missing parameter {key} in checkpoint {npz_path}")
+            arr = np.ascontiguousarray(zf[key], dtype=np.float32)
+            if tuple(arr.shape) != tuple(param.shape):
+                raise ValueError(
+                    f"Shape mismatch for {key}: got {arr.shape}, expected {tuple(param.shape)}"
+                )
+            param.copy_(torch.from_numpy(arr))
 
 
 def restore_training_checkpoint_from_npz(

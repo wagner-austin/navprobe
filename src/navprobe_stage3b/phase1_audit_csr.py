@@ -499,9 +499,12 @@ def evaluate_recomputed_physical_witnesses(
         errs.append("saved_body_com_z_kin_mismatch_vs_recomputed_qpos")
     if saved_mgeom.shape != recomputed.min_moving_coll_geom_z_tw.shape or not bool(np.allclose(saved_mgeom, recomputed.min_moving_coll_geom_z_tw, rtol=1e-5, atol=1e-5)):
         errs.append("saved_min_moving_coll_geom_z_tw_mismatch_vs_recomputed_qpos")
-    if cell.scene == "sharpa_wave":
-        if saved_mug_z is None or recomputed.mug_bottom_z_kin is None or not bool(np.allclose(saved_mug_z, recomputed.mug_bottom_z_kin, rtol=1e-5, atol=1e-5)):
-            errs.append("saved_mug_bottom_z_kin_mismatch_vs_recomputed_qpos")
+    if cell.scene == "sharpa_wave" and (
+        saved_mug_z is None
+        or recomputed.mug_bottom_z_kin is None
+        or not bool(np.allclose(saved_mug_z, recomputed.mug_bottom_z_kin, rtol=1e-5, atol=1e-5))
+    ):
+        errs.append("saved_mug_bottom_z_kin_mismatch_vs_recomputed_qpos")
 
     # Enforce thresholds strictly on the INDEPENDENTLY RECOMPUTED arrays!
     min_com = float(np.min(recomputed.body_com_z_kin))

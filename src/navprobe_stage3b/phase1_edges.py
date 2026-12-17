@@ -89,9 +89,10 @@ def _validate_intervention_semantics(
     elif edge.intervention in ("batch_size", "shared_t350_continuation"):
         if ca.gpu_model != cb.gpu_model or ca.variant != cb.variant or ca.nworld == cb.nworld:
             raise ValueError(f"{edge.edge_id}: {edge.intervention} requires same model/variant and distinct nworld")
-    elif edge.intervention == "none_repeat_diagnostic":
-        if ca.det_mode != "NONE" or cb.det_mode != "NONE" or edge.expect_exact_match:
-            raise ValueError(f"{edge.edge_id}: none_repeat_diagnostic requires NONE cells and expect_exact_match=False")
+    elif edge.intervention == "none_repeat_diagnostic" and (
+        ca.det_mode != "NONE" or cb.det_mode != "NONE" or edge.expect_exact_match
+    ):
+        raise ValueError(f"{edge.edge_id}: none_repeat_diagnostic requires NONE cells and expect_exact_match=False")
 
 
 def validate_comparison_edge(
@@ -135,9 +136,10 @@ def validate_comparison_edge(
 
     if edge.stratum == "within_arch" and ca.gpu_model != cb.gpu_model:
         raise ValueError(f"{edge.edge_id}: within_arch edge cannot span {ca.gpu_model} vs {cb.gpu_model}")
-    if edge.stratum == "same_arch_cross_model":
-        if ca.gpu_model == cb.gpu_model or ca.expected_arch != cb.expected_arch:
-            raise ValueError(f"{edge.edge_id}: same_arch_cross_model requires distinct models on same arch")
+    if edge.stratum == "same_arch_cross_model" and (
+        ca.gpu_model == cb.gpu_model or ca.expected_arch != cb.expected_arch
+    ):
+        raise ValueError(f"{edge.edge_id}: same_arch_cross_model requires distinct models on same arch")
     if edge.stratum == "controlled_same_driver_cross_arch" and ca.expected_arch == cb.expected_arch:
         raise ValueError(f"{edge.edge_id}: controlled_same_driver_cross_arch requires distinct SM archs")
 

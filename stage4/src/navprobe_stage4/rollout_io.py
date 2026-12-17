@@ -7,11 +7,8 @@ import json
 import pathlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TypeVar
 
 import numpy as np
-
-TPost = TypeVar("TPost")
 
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.schema import (
@@ -179,7 +176,7 @@ def write_failure_receipt(
     return rec
 
 
-def persist_and_finalize_rollout(
+def persist_and_finalize_rollout[TPost](
     *,
     cell: Stage4CellSpec,
     out_dir: pathlib.Path,

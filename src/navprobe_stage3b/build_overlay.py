@@ -170,19 +170,21 @@ def archive_header_closure_tar_gz(paths: list[pathlib.Path], out_tar_gz: pathlib
     """Create a deterministic gzipped tar archive containing every included header file byte."""
     if out_tar_gz.exists():
         raise FileExistsError(f"Refusing to overwrite existing header closure archive: {out_tar_gz}")
-    with out_tar_gz.open("wb") as raw_fh:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz_fh:
-            with tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.PAX_FORMAT) as tf:
-                for p in sorted(paths):
-                    arcname = str(p).lstrip("/")
-                    ti = tf.gettarinfo(str(p), arcname=arcname)
-                    ti.uid = 0
-                    ti.gid = 0
-                    ti.uname = "root"
-                    ti.gname = "root"
-                    ti.mtime = 0
-                    with p.open("rb") as src_fh:
-                        tf.addfile(ti, src_fh)
+    with (
+        out_tar_gz.open("wb") as raw_fh,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz_fh,
+        tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.PAX_FORMAT) as tf,
+    ):
+        for p in sorted(paths):
+            arcname = str(p).lstrip("/")
+            ti = tf.gettarinfo(str(p), arcname=arcname)
+            ti.uid = 0
+            ti.gid = 0
+            ti.uname = "root"
+            ti.gname = "root"
+            ti.mtime = 0
+            with p.open("rb") as src_fh:
+                tf.addfile(ti, src_fh)
     return sha256_file(out_tar_gz)
 
 

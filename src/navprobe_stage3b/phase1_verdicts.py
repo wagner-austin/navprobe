@@ -62,11 +62,12 @@ def evaluate_common_execution_health(health: CommonExecutionHealth) -> Execution
     src_clean = health.wp_pool_highwater_source.strip()
     if not src_clean or src_clean == "unavailable":
         reasons.append(f"wp_pool_highwater_unavailable:{src_clean or 'empty'}")
-    if health.deterministic_preflight_required:
-        if not health.preflight_final_parity_checked or health.preflight_final_unequal_words != 0:
-            reasons.append(
-                f"preflight_parity_failed:checked={health.preflight_final_parity_checked},diff={health.preflight_final_unequal_words}"
-            )
+    if health.deterministic_preflight_required and (
+        not health.preflight_final_parity_checked or health.preflight_final_unequal_words != 0
+    ):
+        reasons.append(
+            f"preflight_parity_failed:checked={health.preflight_final_parity_checked},diff={health.preflight_final_unequal_words}"
+        )
     return ExecutionVerdict(passed=(len(reasons) == 0), reasons=tuple(reasons))
 
 

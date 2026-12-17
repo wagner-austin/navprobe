@@ -6,7 +6,6 @@ The frozen-schedule timing statistics (V3-2) live in phase1_timing_stats.
 from __future__ import annotations
 
 from collections import Counter
-from typing import TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,8 +20,8 @@ from navprobe_stage3b.phase1_types import (
     StrictPhase1Model,
 )
 
-Float32Array: TypeAlias = NDArray[np.float32]
-Int32Array: TypeAlias = NDArray[np.int32]
+type Float32Array = NDArray[np.float32]
+type Int32Array = NDArray[np.int32]
 
 
 class CellCompletenessVerdict(StrictPhase1Model):

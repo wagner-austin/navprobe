@@ -314,7 +314,7 @@ def test_v6_2_cross_artifact_binding_checkpoints_and_codex_counterexamples(tmp_p
     c_sha = hashlib.sha256(c_path.read_bytes()).hexdigest()
 
     g1_cell = next(c for c in contract.track3b1_cells if c.gpu_model == "V100" and c.scene == "unitree_g1_with_hands" and c.nworld == 1 and c.variant == "W_graph")
-    rec_ok, rec_ok_p, man_ent = write_complete_rollout_fixture(
+    rec_ok, _rec_ok_p, man_ent = write_complete_rollout_fixture(
         artifacts_root=tmp_path / "ok", cell=g1_cell, image_sha="a" * 64, overlay_sha="d" * 64
     )
     pins_ok = EndpointProvenancePins(
@@ -640,7 +640,7 @@ def test_phase1_audit_path_on_archived_a30_60520880_and_stage3a_demure(tmp_path:
     shutil.copyfile(a30_trace, stage_root / orig_rec.trace_npz_rel)
     shutil.copyfile(a30_t0, stage_root / orig_rec.t0_state_npz_rel)
 
-    fields_a30, _mj, _wp, _off, wflat, _gflat, bcom_a30, mgeom_a30, mug_a30, _ctrl = load_rollout_npz_raw(
+    fields_a30, _mj, _wp, _off, _wflat, _gflat, bcom_a30, mgeom_a30, mug_a30, _ctrl = load_rollout_npz_raw(
         a30_trace, scene="sharpa_wave", expected_steps=600, expected_nworld=1, expected_logical_env_ids=(0,)
     )
     assert mug_a30 is not None

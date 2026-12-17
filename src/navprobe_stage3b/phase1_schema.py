@@ -178,20 +178,20 @@ class Phase1RolloutCellSpec(StrictPhase1Model):
                 or self.initial_condition_family != "stage3a_t350_env0_broadcast"
             ):
                 raise ValueError(f"{self.cell_id}: invalid t350_400_shared cell definition")
-        elif self.window == "t350_400_self":
-            if (
-                self.scene != "sharpa_wave"
-                or self.start_step != 350
-                or self.steps != 50
-                or self.checkpoint_source != "self_n1_t350"
-                or self.initial_condition_family != "self_n1_t350_exact"
-                or self.nworld != 1
-            ):
-                raise ValueError(f"{self.cell_id}: invalid t350_400_self cell definition")
+        elif self.window == "t350_400_self" and (
+            self.scene != "sharpa_wave"
+            or self.start_step != 350
+            or self.steps != 50
+            or self.checkpoint_source != "self_n1_t350"
+            or self.initial_condition_family != "self_n1_t350_exact"
+            or self.nworld != 1
+        ):
+            raise ValueError(f"{self.cell_id}: invalid t350_400_self cell definition")
 
-        if self.witness_scope == "full_grasp_lift_and_taxels":
-            if self.scene != "sharpa_wave" or self.window != "s0_600":
-                raise ValueError(f"{self.cell_id}: full_grasp_lift_and_taxels restricted to sharpa_wave s0_600")
+        if self.witness_scope == "full_grasp_lift_and_taxels" and (
+            self.scene != "sharpa_wave" or self.window != "s0_600"
+        ):
+            raise ValueError(f"{self.cell_id}: full_grasp_lift_and_taxels restricted to sharpa_wave s0_600")
         return self
 
 
