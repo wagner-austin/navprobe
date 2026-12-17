@@ -12,7 +12,6 @@ import time
 
 import numpy as np
 import pytest
-
 from navprobe_stage4.cache_audit import persist_cache_snapshot
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.eval_matrix import main as eval_main
@@ -23,7 +22,10 @@ from navprobe_stage4.guards import (
     verify_isolated_cell_caches,
 )
 from navprobe_stage4.orchestrator import run_cell_with_guards
-from navprobe_stage4.preflight import extract_expected_stack_pins, verify_live_cell_record_and_artifacts
+from navprobe_stage4.preflight import (
+    extract_expected_stack_pins,
+    verify_live_cell_record_and_artifacts,
+)
 from navprobe_stage4.rollout_io import (
     RawRolloutBundle,
     build_partial_bundle,

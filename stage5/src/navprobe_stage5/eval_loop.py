@@ -9,10 +9,14 @@ import types
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
 import torch
+from numpy.typing import NDArray
 
-from navprobe_stage5.env_spec import compute_humanoid_reward_and_done, extract_humanoid_obs
+from navprobe_stage5.env_spec import (
+    compute_humanoid_reward_and_done,
+    extract_humanoid_obs,
+)
+from navprobe_stage5.eval_witness import verify_eval_trace_physical_witness
 from navprobe_stage5.io_utils import (
     HealthAbortError,
     NpzArray,
@@ -34,7 +38,6 @@ from navprobe_stage5.schema import (
     RewardConfig,
 )
 from navprobe_stage5.sim_backend import VectorSimBackend, resolve_wheel_scene_xml
-from navprobe_stage5.eval_witness import verify_eval_trace_physical_witness
 
 
 @dataclass(frozen=True)

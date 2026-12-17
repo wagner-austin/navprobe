@@ -56,7 +56,7 @@ def compute_venv_tree_sha256(venv_root: pathlib.Path) -> tuple[int, str]:
     leaves.sort(key=lambda pair: pair[0])
     h = hashlib.sha256()
     for rel, digest in leaves:
-        h.update(f"{rel}\t{digest}\n".encode("utf-8"))
+        h.update(f"{rel}\t{digest}\n".encode())
     return len(leaves), h.hexdigest()
 
 
@@ -98,7 +98,7 @@ def _persist_orch_failure_receipt(
     fail_dir = out_dir / "failures"
     fail_dir.mkdir(parents=True, exist_ok=True)
     rec = FailureReceipt(
-        utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
         segment=segment,
         item_id=item_id,
         failed_phase=failed_phase,
@@ -199,11 +199,11 @@ def run_segment(
         if not vram_pre.passed:
             raise RuntimeError(f"Segment preflight VRAM guard failed: {vram_pre.reasons}")
 
-        utc_stamp = datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        utc_stamp = datetime.datetime.now(tz=datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
         cache_run_id = f"{segment}_{utc_stamp}_{uuid.uuid4().hex[:8]}"
         preflight_obj = {
             "schema_version": "stage5_segment_preflight_v2",
-            "captured_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            "captured_utc_iso": datetime.datetime.now(tz=datetime.UTC).isoformat(),
             "host": limits.host,
             "gpu_uuid": limits.gpu_uuid,
             "segment": segment,

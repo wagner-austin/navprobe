@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import pathlib
 import signal
@@ -11,9 +10,11 @@ import sys
 import textwrap
 import time
 
+import navprobe_stage5.eval_loop as eval_loop_mod
+import navprobe_stage5.loops as loops_mod
 import numpy as np
 import pytest
-
+import torch
 from cpu_backend import CpuMujocoBackend
 from navprobe_stage5.checkpoint_audit import (
     verify_checkpoint_strict_schema,
@@ -21,16 +22,28 @@ from navprobe_stage5.checkpoint_audit import (
 )
 from navprobe_stage5.compare import load_npz_arrays
 from navprobe_stage5.contact_oracle import verify_contact_csr_and_cpu_kinematic_oracle
-from navprobe_stage5.env_spec import compute_humanoid_reward_and_done, extract_humanoid_obs, generate_reset_state
+from navprobe_stage5.env_spec import (
+    compute_humanoid_reward_and_done,
+    extract_humanoid_obs,
+    generate_reset_state,
+)
 from navprobe_stage5.eval_loop import execute_eval_loop
-from navprobe_stage5.eval_witness import REQUIRED_EVAL_TRACE_KEYS, verify_eval_trace_physical_witness
-from navprobe_stage5.io_utils import HealthAbortError, save_deterministic_npz, sha256_file
-import navprobe_stage5.eval_loop as eval_loop_mod
-import navprobe_stage5.loops as loops_mod
+from navprobe_stage5.eval_witness import (
+    REQUIRED_EVAL_TRACE_KEYS,
+    verify_eval_trace_physical_witness,
+)
+from navprobe_stage5.io_utils import (
+    HealthAbortError,
+    sha256_file,
+)
 from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.online_gates import check_online_required_train_edges
-from navprobe_stage5.ppo import ActorCriticMlp, PpoUpdateStats, RolloutBatch, run_ppo_update
-import torch
+from navprobe_stage5.ppo import (
+    ActorCriticMlp,
+    PpoUpdateStats,
+    RolloutBatch,
+    run_ppo_update,
+)
 from navprobe_stage5.schema import (
     EMPTY_CACHE_TREE_SHA256,
     EnvConfig,
@@ -45,8 +58,15 @@ from navprobe_stage5.schema import (
     TrainRunRecord,
     VramGuardVerdict,
 )
-from navprobe_stage5.sim_backend import ResumableSimState, StepResult, resolve_wheel_scene_xml
-from navprobe_stage5.witness import REQUIRED_TRAIN_ROLLOUT_KEYS, verify_train_rollouts_physical_witness
+from navprobe_stage5.sim_backend import (
+    ResumableSimState,
+    StepResult,
+    resolve_wheel_scene_xml,
+)
+from navprobe_stage5.witness import (
+    REQUIRED_TRAIN_ROLLOUT_KEYS,
+    verify_train_rollouts_physical_witness,
+)
 
 
 def _setup_small_env() -> tuple[pathlib.Path, EnvConfig, PpoConfig, RewardConfig]:

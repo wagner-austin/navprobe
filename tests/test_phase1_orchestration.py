@@ -10,6 +10,12 @@ from typing import Literal
 
 import numpy as np
 import pytest
+from test_phase1_runtime import (
+    build_consistent_state_and_fields,
+    make_healthy_telemetry,
+    qpos_based_mock_kinematics,
+    write_complete_rollout_fixture,
+)
 
 from navprobe_stage3b.phase0_schema import (
     COHORT_PACKAGE_PINS,
@@ -49,16 +55,14 @@ from navprobe_stage3b.phase1_schema import (
     SlurmRestartCountSource,
     TimingVariantId,
 )
-from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins, CellTimingAggregateVerdict, Float32Array
+from navprobe_stage3b.phase1_stats import (
+    ApprovedCellTimingPins,
+    CellTimingAggregateVerdict,
+    Float32Array,
+)
 from stage2_pkg.cupti_profiler import RawCuptiRecord, build_cupti_report_from_records
 from stage2_pkg.overlay_abi import SiteMeta, summarize_observe_history
-from stage2_pkg.schema import CuptiDropQueryResult, CuptiProfileReport
-from test_phase1_runtime import (
-    build_consistent_state_and_fields,
-    make_healthy_telemetry,
-    qpos_based_mock_kinematics,
-    write_complete_rollout_fixture,
-)
+from stage2_pkg.schema import CuptiDropQueryResult
 
 
 def make_job_provenance_fixture(

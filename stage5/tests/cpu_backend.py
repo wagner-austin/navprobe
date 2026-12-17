@@ -12,8 +12,6 @@ import platform
 import sys
 
 import numpy as np
-from numpy.typing import NDArray
-
 from navprobe_stage5.overflow import PINNED_WARN_OVERFLOW_MASK
 from navprobe_stage5.schema import PpoConfig, RuntimeProvenanceRecord
 from navprobe_stage5.sim_backend import (
@@ -21,6 +19,7 @@ from navprobe_stage5.sim_backend import (
     StepResult,
     effective_model_options_sha,
 )
+from numpy.typing import NDArray
 
 
 class CpuMujocoBackend:

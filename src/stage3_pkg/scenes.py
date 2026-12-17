@@ -9,13 +9,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import mujoco
-import mujoco_warp as mjw
 import numpy as np
 import warp as wp
 
 from stage2_pkg.protocols import (
     MjDataProto,
-    MjModelWarpProto,
     NDArrayF32,
     NDArrayI32,
     RunSortReduceFn,

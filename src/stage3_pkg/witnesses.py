@@ -21,9 +21,8 @@ from stage2_pkg.diagnostics import (
     GEOM_SPHERE,
     GEOM_TYPE_NAMES,
 )
-from stage2_pkg.protocols import NDArrayF32, NDArrayF64, NDArrayI32, NDArrayI64
+from stage2_pkg.protocols import NDArrayF64, NDArrayI32, NDArrayI64
 from stage3_pkg.comparator import compare_traces_bitwise
-from stage3_pkg.tactile import evaluate_tactile_witness
 from stage3_pkg.schema import (
     SHARPA_DISTINCT_ACTIVE_TAXELS_MIN,
     SHARPA_MUG_DELTA_LIFT_MIN_M,
@@ -36,6 +35,7 @@ from stage3_pkg.schema import (
     SharpaSceneWitness,
     TactileWitness,
 )
+from stage3_pkg.tactile import evaluate_tactile_witness
 
 __all__ = [
     "compare_traces_bitwise",

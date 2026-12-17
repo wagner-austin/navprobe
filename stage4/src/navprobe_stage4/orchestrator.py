@@ -230,7 +230,7 @@ def run_cell_with_guards(
             cell_id=cell.cell_id, execution_order=cell.execution_order, host=cell.host, stack_id=cell.stack_id,
             watchdog_timeout_s=cell.watchdog_timeout_s, effective_timeout_s=effective_timeout_s,
             timeout_reason=timeout_reason, elapsed_wall_s=time.monotonic() - t0,
-            terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            terminated_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
             exit_code=rc_val, stdout_log_rel=f"logs/{stdout_p.name}", stderr_log_rel=f"logs/{stderr_p.name}",
         )
         (out_dir / f"{cell.cell_id}_timeout_receipt.json").write_text(rec.model_dump_json(indent=2) + "\n", encoding="utf-8")
@@ -248,7 +248,7 @@ def run_cell_with_guards(
             stop_reason=reason, max_total_device_used_mib=limits.max_total_device_used_mib,
             observed_mem_used_mib=used_mib, observed_mem_free_mib=free_mib, telemetry_error=err,
             elapsed_wall_s=time.monotonic() - t0,
-            terminated_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            terminated_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
             exit_code=rc_val, stdout_log_rel=f"logs/{stdout_p.name}", stderr_log_rel=f"logs/{stderr_p.name}",
         )
         (out_dir / f"{cell.cell_id}_vram_stop_receipt.json").write_text(vrec.model_dump_json(indent=2) + "\n", encoding="utf-8")
@@ -332,7 +332,7 @@ def run_host_matrix(
             )
 
     # Live resident compute-app + VRAM preflight gate (fail-closed!)
-    cache_run_id = f"v5_{host}_{datetime.datetime.now(tz=datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
+    cache_run_id = f"v5_{host}_{datetime.datetime.now(tz=datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
     apps = query_resident_compute_apps(limits.gpu_uuid)
     pre_tel = capture_gpu_telemetry(limits.gpu_uuid)
     preflight_obj = {
@@ -340,7 +340,7 @@ def run_host_matrix(
         "gpu_uuid": limits.gpu_uuid,
         "cache_run_id": cache_run_id,
         "contract_sha256": contract_sha,
-        "captured_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        "captured_utc_iso": datetime.datetime.now(tz=datetime.UTC).isoformat(),
         "resident_compute_apps": [a.model_dump() for a in apps],
         "telemetry": pre_tel.model_dump(),
         "planned_cell_count": len(host_cells),

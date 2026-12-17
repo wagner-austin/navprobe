@@ -8,17 +8,27 @@ from typing import Literal
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, ImageRecord
 from navprobe_stage3b.phase1_audit import (
-    BaseHardwarePins, KinematicRecomputeFn, audit_frozen_comparison_edge_from_disk,
-    audit_rollout_artifact_from_disk, resolve_cell_endpoint_pins,
+    BaseHardwarePins,
+    KinematicRecomputeFn,
+    audit_frozen_comparison_edge_from_disk,
+    audit_rollout_artifact_from_disk,
+    resolve_cell_endpoint_pins,
 )
-from navprobe_stage3b.phase1_audit_archive import audit_stage3a_archive_reference_edge_from_disk
+from navprobe_stage3b.phase1_audit_archive import (
+    audit_stage3a_archive_reference_edge_from_disk,
+)
 from navprobe_stage3b.phase1_audit_trials import audit_cell_timing_from_disk
 from navprobe_stage3b.phase1_inputs import load_verified_input_manifest
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_preflight import (
-    derive_approved_timing_pins_from_receipts, load_and_verify_frozen_contract, sha256_file_bytes,
+    derive_approved_timing_pins_from_receipts,
+    load_and_verify_frozen_contract,
+    sha256_file_bytes,
 )
-from navprobe_stage3b.phase1_prior_cert import PriorCertBridgeOptions, ReviewedImageBridge
+from navprobe_stage3b.phase1_prior_cert import (
+    PriorCertBridgeOptions,
+    ReviewedImageBridge,
+)
 from navprobe_stage3b.phase1_prior_cert_cpu import certify_prior_stages_cpu
 from navprobe_stage3b.phase1_schema import (
     ExecutionLadderStage,
@@ -475,7 +485,9 @@ def main(argv: list[str] | None = None, *, kinematic_recomputer: KinematicRecomp
         return 0
 
     if args.mode == "run-track3b1-stage":
-        from navprobe_stage3b.phase1_exec_track1_stage import execute_track3b1_ladder_stage_live
+        from navprobe_stage3b.phase1_exec_track1_stage import (
+            execute_track3b1_ladder_stage_live,
+        )
 
         ok, c_recs, e_recs = execute_track3b1_ladder_stage_live(
             contract_path=pathlib.Path(_req(args.frozen_contract_json, "--frozen-contract-json")),
@@ -504,7 +516,9 @@ def main(argv: list[str] | None = None, *, kinematic_recomputer: KinematicRecomp
         return 0 if ok else 2
 
     if args.mode == "run-track3b1-single-cell":
-        from navprobe_stage3b.phase1_exec_track1 import execute_track3b1_single_cell_live
+        from navprobe_stage3b.phase1_exec_track1 import (
+            execute_track3b1_single_cell_live,
+        )
 
         rec, aud = execute_track3b1_single_cell_live(
             contract_path=pathlib.Path(_req(args.frozen_contract_json, "--frozen-contract-json")),
@@ -525,7 +539,9 @@ def main(argv: list[str] | None = None, *, kinematic_recomputer: KinematicRecomp
         return 0 if (rec.passed and aud.passed) else 2
 
     if args.mode == "run-track3b2-prewarm":
-        from navprobe_stage3b.phase1_exec_track2_job import run_track3b2_prewarm_subprocess_live
+        from navprobe_stage3b.phase1_exec_track2_job import (
+            run_track3b2_prewarm_subprocess_live,
+        )
 
         wrec = run_track3b2_prewarm_subprocess_live(
             contract_path=pathlib.Path(_req(args.frozen_contract_json, "--frozen-contract-json")),

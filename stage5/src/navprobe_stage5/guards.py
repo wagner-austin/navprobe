@@ -152,7 +152,7 @@ def capture_gpu_telemetry(
     tolerance_mib: float = VRAM_ACCOUNTING_TOLERANCE_MIB,
 ) -> GpuTelemetrySnapshot:
     """Query nvidia-smi for point-in-time 10-column GPU telemetry with bounded timeout."""
-    now_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    now_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
     cmd = [
         "nvidia-smi",
         f"--id={expected_gpu_uuid}",
@@ -308,7 +308,7 @@ def snapshot_cache_dir_leaves(cache_dir: pathlib.Path) -> tuple[int, str]:
     leaves.sort(key=lambda pair: pair[0])
     h = hashlib.sha256()
     for rel, digest in leaves:
-        h.update(f"{rel}\t{digest}\n".encode("utf-8"))
+        h.update(f"{rel}\t{digest}\n".encode())
     return len(leaves), h.hexdigest()
 
 
@@ -478,8 +478,7 @@ def run_monitored_subprocess(
                         _terminate_process_group(proc)
                         returncode = int(proc.returncode if proc.returncode is not None else -9)
                         break
-                    if snap.mem_used_mib > peak_used_mib:
-                        peak_used_mib = snap.mem_used_mib
+                    peak_used_mib = max(peak_used_mib, snap.mem_used_mib)
                     if snap.mem_used_mib > max_total_device_used_mib:
                         killed_reason = (
                             f"inflight_vram_exceeded:{snap.mem_used_mib:.1f}>{max_total_device_used_mib:.1f}"

@@ -170,7 +170,7 @@ def write_failure_receipt(
         "t0_state_npz_rel": t0_checked,
         "error_type": type(exc).__name__,
         "error_message": str(exc),
-        "failed_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        "failed_utc_iso": datetime.datetime.now(tz=datetime.UTC).isoformat(),
     }))
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{cell.cell_id}_failure_receipt.json").write_text(

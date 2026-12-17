@@ -206,7 +206,7 @@ def parse_nvidia_smi_telemetry_csv(
 
 def capture_gpu_telemetry_snapshot(expected_gpu_uuid: str) -> Phase1GpuTelemetrySnapshot:
     """Query nvidia-smi for point-in-time clocks, temperature, power, utilization, and VRAM."""
-    now_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    now_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
     cmd = [
         "nvidia-smi",
         f"--id={expected_gpu_uuid}",

@@ -9,14 +9,21 @@ import pathlib
 import numpy as np
 from numpy.typing import NDArray
 
-from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, Hpc3GpuModel, is_hex64
+from navprobe_stage3b.phase0_schema import (
+    GPU_MODEL_EXPECTED_ARCH,
+    Hpc3GpuModel,
+    is_hex64,
+)
 from navprobe_stage3b.phase1_audit import resolve_contained_path
 from navprobe_stage3b.phase1_audit_csr import (
     compare_raw_contact_multisets_csr,
     compute_final_seven_field_sha256,
     load_rollout_npz_raw,
 )
-from navprobe_stage3b.phase1_inputs import StateArrayMap, verify_saved_t0_continuation_npz
+from navprobe_stage3b.phase1_inputs import (
+    StateArrayMap,
+    verify_saved_t0_continuation_npz,
+)
 from navprobe_stage3b.phase1_runner import (
     VRAM_SUM_TOLERANCE_MIN_MIB,
     VRAM_SUM_TOLERANCE_REL,

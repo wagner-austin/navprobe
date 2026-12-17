@@ -14,7 +14,13 @@ from navprobe_stage4.preflight import (
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
-from navprobe_stage4.schema import HostId, Stage4CellRecord, Stage4CellSpec, Stage4EdgeSpec, Stage4EdgeVerdict
+from navprobe_stage4.schema import (
+    HostId,
+    Stage4CellRecord,
+    Stage4CellSpec,
+    Stage4EdgeSpec,
+    Stage4EdgeVerdict,
+)
 from navprobe_stage4.witness import LoadedFrozenInputs
 
 KNOWN_S4_FAILED_STOP_EDGE_ID: str = "within_rep__S4_MJW401__sharpa_n1_s0_600__ALL_W__r0_vs_r1"

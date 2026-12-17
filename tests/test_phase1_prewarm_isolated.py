@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import pytest
+from test_phase1_workers import _setup_job_env
 
 from navprobe_stage3b.phase1_exec_track2_job import (
     run_track3b2_prewarm_subprocess_live,
@@ -28,8 +29,10 @@ from navprobe_stage3b.phase1_prior_cert import (
     ReviewedImageBridge,
     image_pair_explicitly_bridged,
 )
-from navprobe_stage3b.phase1_runner import evaluate_phase1_vram_guard, select_vram_profile_for_node
-from test_phase1_workers import _setup_job_env
+from navprobe_stage3b.phase1_runner import (
+    evaluate_phase1_vram_guard,
+    select_vram_profile_for_node,
+)
 
 
 def _write_fake_unit_child_script(tmp_path: pathlib.Path, scenario_json: pathlib.Path) -> pathlib.Path:

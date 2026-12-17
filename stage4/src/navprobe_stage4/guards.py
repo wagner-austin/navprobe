@@ -108,7 +108,7 @@ def parse_nvidia_smi_csv(csv_line: str, expected_gpu_uuid: str, captured_utc_iso
 
 def capture_gpu_telemetry(expected_gpu_uuid: str, *, timeout_s: float = 5.0) -> GpuTelemetrySnapshot:
     """Query nvidia-smi for point-in-time GPU telemetry (including driver-reserved memory.reserved) with bounded timeout."""
-    now_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    now_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
     cmd = [
         "nvidia-smi", f"--id={expected_gpu_uuid}",
         "--query-gpu=uuid,clocks.current.sm,clocks.current.memory,temperature.gpu,power.draw,utilization.gpu,memory.used,memory.free,memory.reserved,memory.total",
@@ -219,7 +219,7 @@ def snapshot_cache_dir_leaves(cache_dir: pathlib.Path) -> tuple[int, str]:
     leaves.sort(key=lambda pair: pair[0])
     h = hashlib.sha256()
     for rel, digest in leaves:
-        h.update(f"{rel}\t{digest}\n".encode("utf-8"))
+        h.update(f"{rel}\t{digest}\n".encode())
     return len(leaves), h.hexdigest()
 
 

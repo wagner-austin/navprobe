@@ -23,12 +23,6 @@ from navprobe_stage3b.phase1_audit import (
     make_preverified_rollout_entry,
     resolve_cell_endpoint_pins,
 )
-from navprobe_stage3b.phase1_prior_cert import (
-    PriorCertBridgeOptions,
-    VerifiedPriorSnapshot,
-    verify_and_materialize_prior_cert_receipt,
-)
-from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
     FrozenInputManifestEntry,
@@ -37,7 +31,16 @@ from navprobe_stage3b.phase1_inputs import (
     make_input_bundle_key,
     validate_frozen_input_manifest_strict,
 )
-from navprobe_stage3b.phase1_preflight import load_and_verify_frozen_contract, sha256_file_bytes
+from navprobe_stage3b.phase1_preflight import (
+    load_and_verify_frozen_contract,
+    sha256_file_bytes,
+)
+from navprobe_stage3b.phase1_prior_cert import (
+    PriorCertBridgeOptions,
+    VerifiedPriorSnapshot,
+    verify_and_materialize_prior_cert_receipt,
+)
+from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
 from navprobe_stage3b.phase1_runner import enforce_execution_ladder
 from navprobe_stage3b.phase1_schema import (
     CONTINUATION_ELEVEN_FIELDS,

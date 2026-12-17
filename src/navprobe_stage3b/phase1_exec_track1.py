@@ -23,7 +23,10 @@ from navprobe_stage3b.phase1_audit import (
     resolve_cell_endpoint_pins,
 )
 from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins
-from navprobe_stage3b.phase1_exec_track1_live import Track1SimRunOutput, live_run_track1_sim
+from navprobe_stage3b.phase1_exec_track1_live import (
+    Track1SimRunOutput,
+    live_run_track1_sim,
+)
 from navprobe_stage3b.phase1_inputs import (
     compute_eleven_field_state_sha256,
     load_verified_input_manifest,
@@ -31,11 +34,17 @@ from navprobe_stage3b.phase1_inputs import (
     save_t0_continuation_npz,
     verify_and_load_cell_input_bundle,
 )
-from navprobe_stage3b.phase1_preflight import (
-    VerifiedNodePreflightReceipt, load_and_verify_frozen_contract, sha256_file_bytes,
-    verify_allocated_node_preflight_strict, verify_child_worker_against_job_provenance,
+from navprobe_stage3b.phase1_live_device import (
+    live_init_gpu_uuid,
+    live_query_pool_highwater,
 )
-from navprobe_stage3b.phase1_live_device import live_init_gpu_uuid, live_query_pool_highwater
+from navprobe_stage3b.phase1_preflight import (
+    VerifiedNodePreflightReceipt,
+    load_and_verify_frozen_contract,
+    sha256_file_bytes,
+    verify_allocated_node_preflight_strict,
+    verify_child_worker_against_job_provenance,
+)
 from navprobe_stage3b.phase1_prior_cert import PriorCertBridgeOptions
 from navprobe_stage3b.phase1_runner import (
     capture_gpu_telemetry_snapshot,
@@ -52,8 +61,10 @@ from navprobe_stage3b.phase1_schema import (
     Phase1RolloutCellSpec,
     Phase1RolloutRecord,
 )
-from navprobe_stage3b.phase1_verdicts import CommonExecutionHealth, evaluate_common_execution_health
-
+from navprobe_stage3b.phase1_verdicts import (
+    CommonExecutionHealth,
+    evaluate_common_execution_health,
+)
 
 Track1SimRunFn = Callable[
     [
@@ -216,7 +227,7 @@ def execute_track3b1_single_cell_live(
         nworld=cell.nworld, steps=cell.steps, logical_env_ids=cell.logical_env_ids,
     )
     proc_uuid = str(uuid.uuid4())
-    start_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    start_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
 
     # V6-1: Prelaunch VRAM, telemetry, and pool-source stop-guard BEFORE model allocation or simulation!
     pre_tel = hk.query_telemetry(gpu_uuid)

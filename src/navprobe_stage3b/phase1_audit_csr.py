@@ -8,11 +8,13 @@ from collections.abc import Callable
 
 import numpy as np
 from numpy.typing import NDArray
-
 from pydantic import Field
 
 from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
-from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_FILES, PINNED_STAGE3A_SCENE_CLOSURE_SHA256
+from navprobe_stage3b.phase0_schema import (
+    PINNED_STAGE3A_SCENE_CLOSURE_FILES,
+    PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
+)
 from navprobe_stage3b.phase1_schema import (
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
@@ -178,7 +180,15 @@ def compute_per_frame_min_moving_geom_z_tw(
     geom_xmat: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Compute true per-frame (T, W) min z across all moving collision geoms (V5-3: no global-min broadcast)."""
-    from stage2_pkg.diagnostics import GEOM_BOX, GEOM_CAPSULE, GEOM_CYLINDER, GEOM_ELLIPSOID, GEOM_MESH, GEOM_PLANE, GEOM_SPHERE
+    from stage2_pkg.diagnostics import (
+        GEOM_BOX,
+        GEOM_CAPSULE,
+        GEOM_CYLINDER,
+        GEOM_ELLIPSOID,
+        GEOM_MESH,
+        GEOM_PLANE,
+        GEOM_SPHERE,
+    )
 
     t_len, nworld, ngeom, _ = geom_xpos.shape
     min_z = np.full((t_len, nworld), np.inf, dtype=np.dtype("<f8"))
@@ -232,7 +242,10 @@ def build_scene_xml_kinematic_recomputer(
     def _recompute(scene: SceneId, qpos: Float32Array, _logical_ids: tuple[int, ...]) -> KinematicWitnessArrays:
         from stage3_pkg.provenance import replay_isolated_cpu_kinematics
         from stage3_pkg.scenes import load_scene_mjmodel
-        from stage3_pkg.witnesses import compute_body_bottom_z_series, resolve_named_contact_groups
+        from stage3_pkg.witnesses import (
+            compute_body_bottom_z_series,
+            resolve_named_contact_groups,
+        )
 
         mjm, _xml, _spec = load_scene_mjmodel(scene_root_dir, scene)
         g_xpos, g_xmat, b_com_z, _b_xpos_z = replay_isolated_cpu_kinematics(mjm, qpos)

@@ -5,14 +5,16 @@ from __future__ import annotations
 import pathlib
 
 import numpy as np
-from numpy.typing import NDArray
 import pytest
-
 from cpu_backend import CpuMujocoBackend
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
 from navprobe_stage5.env_spec import generate_reset_state
 from navprobe_stage5.eval_loop import execute_eval_loop
-from navprobe_stage5.io_utils import HealthAbortError, save_deterministic_npz, sha256_file
+from navprobe_stage5.io_utils import (
+    HealthAbortError,
+    save_deterministic_npz,
+    sha256_file,
+)
 from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.online_gates import (
     validate_completed_eval_online,
@@ -46,7 +48,12 @@ from navprobe_stage5.schema import (
     TrainRunRecord,
     VramGuardVerdict,
 )
-from navprobe_stage5.sim_backend import ResumableSimState, StepResult, resolve_wheel_scene_xml
+from navprobe_stage5.sim_backend import (
+    ResumableSimState,
+    StepResult,
+    resolve_wheel_scene_xml,
+)
+from numpy.typing import NDArray
 
 
 def _small_cfg() -> tuple[pathlib.Path, EnvConfig, PpoConfig, RewardConfig]:

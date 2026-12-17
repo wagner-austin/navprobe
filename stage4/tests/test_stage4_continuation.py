@@ -9,7 +9,6 @@ import sys
 
 import numpy as np
 import pytest
-
 from navprobe_stage4 import continuation as cont_mod
 from navprobe_stage4.cache_audit import persist_cache_snapshot, verify_host_cache_chain
 from navprobe_stage4.compare import Float32Array

@@ -45,7 +45,7 @@ def synth_overflow_kernel(reps: int, out_dest: wp.array[wp.float32]) -> None:
 @wp.kernel
 def reg_counter_only_kernel(reps: int, counter_arr: wp.array[wp.int32], out_slots: wp.array[wp.int32]) -> None:
     tid = wp.tid()
-    s = int(0)
+    s = wp.int32(0)  # a dynamic kernel variable; a bare 0 would be a constant
     for _i in range(reps):
         s += wp.atomic_add(counter_arr, 0, 1)
     out_slots[tid] = s

@@ -19,7 +19,10 @@ from pydantic import ValidationError
 from warp._src import context as wp_ctx
 
 from navprobe_stage3b.build_overlay import inspect_built_overlay_symbols, sha256_file
-from navprobe_stage3b.phase0_compare import evaluate_stage_resource_guard, verify_scene_closure_manifest
+from navprobe_stage3b.phase0_compare import (
+    evaluate_stage_resource_guard,
+    verify_scene_closure_manifest,
+)
 from navprobe_stage3b.phase0_gpu_runners import (
     run_cupti_probe_live,
     run_scene_probe_live,

@@ -49,7 +49,7 @@ def _write_worker_failure_receipt(
     partial_upds = exc.updates_completed if isinstance(exc, HealthAbortError) else 0
     partial_steps = exc.steps_completed if isinstance(exc, HealthAbortError) else 0
     rec = FailureReceipt(
-        utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
         segment=segment,
         item_id=item_id,
         failed_phase=failed_phase,
@@ -75,7 +75,7 @@ def _run_train_live(
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
 ) -> TrainRunRecord:
-    start_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    start_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
     limits = contract.host_limits
     phase = "preflight"
     try:
@@ -198,7 +198,7 @@ def _run_train_live(
             process_uuid=str(uuid.uuid4()),
             pid=os.getpid(),
             start_utc_iso=start_iso,
-            end_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            end_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
             contract_sha256=contract_sha,
             harness_source_manifest_sha256=harness_sha,
             preflight_receipt_rel=preflight_rel,
@@ -264,7 +264,7 @@ def _run_eval_live(
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
 ) -> EvalRunRecord:
-    start_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    start_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
     limits = contract.host_limits
     phase = "preflight"
     try:
@@ -405,7 +405,7 @@ def _run_eval_live(
             process_uuid=str(uuid.uuid4()),
             pid=os.getpid(),
             start_utc_iso=start_iso,
-            end_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            end_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
             contract_sha256=contract_sha,
             harness_source_manifest_sha256=harness_sha,
             preflight_receipt_rel=preflight_rel,

@@ -12,6 +12,7 @@ from navprobe_stage5.checkpoint_audit import (
     verify_telemetry_and_vram_recomputed,
 )
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
+from navprobe_stage5.eval_witness import verify_eval_trace_physical_witness
 from navprobe_stage5.schema import (
     ArraySetComparison,
     EvalRunRecord,
@@ -21,7 +22,6 @@ from navprobe_stage5.schema import (
     Stage5Contract,
     TrainRunRecord,
 )
-from navprobe_stage5.eval_witness import verify_eval_trace_physical_witness
 from navprobe_stage5.sim_backend import resolve_wheel_scene_xml
 from navprobe_stage5.witness import verify_train_rollouts_physical_witness
 
@@ -207,7 +207,7 @@ def check_online_required_train_edges(
         if fail is not None:
             art_name, cmp_res = fail
             verdict = OnlineStopVerdict(
-                utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
                 segment=segment, trigger_item_id=completed_plan.run_id,
                 edge_id=edge_id, peer_item_id=peer_id,
                 completed_items_before_stop=tuple(completed_items),
@@ -267,7 +267,7 @@ def check_online_required_eval_edges(
         )
         if not cmp_ev.exact_match:
             verdict = OnlineStopVerdict(
-                utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
                 segment=segment, trigger_item_id=completed_plan.eval_id,
                 edge_id=edge_id, peer_item_id=peer_id,
                 completed_items_before_stop=tuple(completed_items),

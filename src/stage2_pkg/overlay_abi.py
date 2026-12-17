@@ -277,9 +277,7 @@ def summarize_observe_history(
         if ev < 0 or ev > cv or ov != 0 or cv != meta_by_id[sid].capacity:
             invalid_total += 1
         elif bv != -99:
-            if ev == 0 and bv != 0:
-                invalid_total += 1
-            elif ev > 0 and (bv < ev or bv > cv):
+            if ev == 0 and bv != 0 or ev > 0 and (bv < ev or bv > cv):
                 invalid_total += 1
 
     site_summaries: list[ObserveSiteSummary] = []

@@ -7,8 +7,6 @@ import sys
 
 import numpy as np
 import pytest
-from pydantic import ValidationError
-
 from navprobe_stage4.compare import (
     Float32Array,
     Int32Array,
@@ -40,6 +38,7 @@ from navprobe_stage4.witness import (
     expected_eleven_field_shapes,
     verify_eleven_field_restore_exact,
 )
+from pydantic import ValidationError
 
 
 def _zero_trace(n_frames: int = 5, nworld: int = 2) -> dict[str, Float32Array]:
@@ -660,7 +659,10 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
     import json
 
     from navprobe_stage4.eval_matrix import main as eval_main
-    from navprobe_stage4.preflight import extract_expected_stack_pins, verify_live_cell_record_and_artifacts
+    from navprobe_stage4.preflight import (
+        extract_expected_stack_pins,
+        verify_live_cell_record_and_artifacts,
+    )
     from navprobe_stage4.schema import (
         EMPTY_CACHE_TREE_SHA256,
         PINNED_SCENE_CLOSURE_SHA256,
@@ -675,7 +677,10 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
         Stage4PreflightReceipt,
         VramGuardVerdict,
     )
-    from navprobe_stage4.witness import LoadedFrozenInputs, compute_final_seven_field_sha256
+    from navprobe_stage4.witness import (
+        LoadedFrozenInputs,
+        compute_final_seven_field_sha256,
+    )
 
     dims = SCENE_DIMS["unitree_g1_with_hands"]
     steps, nworld = 100, 9

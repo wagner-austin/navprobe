@@ -20,7 +20,6 @@ from navprobe_stage3b.phase1_schema import (
     SceneId,
     SmCountSourceId,
     TimingVariantId,
-    WindowId,
 )
 
 # Verified Phase 0B receipt SM counts vs nominal unprobed device specs (never conflated!)

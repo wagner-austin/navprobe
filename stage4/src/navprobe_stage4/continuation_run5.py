@@ -14,7 +14,12 @@ from navprobe_stage4.preflight import (
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
-from navprobe_stage4.schema import Stage4CellRecord, Stage4CellSpec, Stage4EdgeSpec, Stage4EdgeVerdict
+from navprobe_stage4.schema import (
+    Stage4CellRecord,
+    Stage4CellSpec,
+    Stage4EdgeSpec,
+    Stage4EdgeVerdict,
+)
 from navprobe_stage4.witness import LoadedFrozenInputs
 
 

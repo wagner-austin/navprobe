@@ -7,7 +7,12 @@ import pathlib
 from typing import Literal
 
 from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
-from navprobe_stage3b.phase0_schema import GPU_MODEL_EXPECTED_ARCH, Hpc3GpuModel, ImageRecord, OverlayBuildReceipt
+from navprobe_stage3b.phase0_schema import (
+    GPU_MODEL_EXPECTED_ARCH,
+    Hpc3GpuModel,
+    ImageRecord,
+    OverlayBuildReceipt,
+)
 from navprobe_stage3b.phase1_audit import (
     BaseHardwarePins,
     KinematicRecomputeFn,
@@ -19,7 +24,10 @@ from navprobe_stage3b.phase1_inputs import (
     load_verified_input_manifest,
     resolve_approved_input_entry,
 )
-from navprobe_stage3b.phase1_preflight import load_and_verify_frozen_contract, sha256_file_bytes
+from navprobe_stage3b.phase1_preflight import (
+    load_and_verify_frozen_contract,
+    sha256_file_bytes,
+)
 from navprobe_stage3b.phase1_prior_cert import (
     TRACK1_STAGE_ORDER,
     PriorCertifiedCellSnapshot,

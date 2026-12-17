@@ -17,7 +17,6 @@ from navprobe_stage5.schema import (
     VariantId,
 )
 
-
 _RAGGED_CSR_CONTACT_KEYS: frozenset[str] = frozenset({"contact_geom_flat", "contact_worldid_flat"})
 
 

@@ -8,7 +8,6 @@ import pathlib
 
 import numpy as np
 import pytest
-
 from navprobe_stage4.cache_audit import CacheSnapshotReceipt, persist_cache_snapshot
 from navprobe_stage4.compare import Float32Array
 from navprobe_stage4.eval_matrix import main as eval_main

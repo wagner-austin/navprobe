@@ -25,7 +25,10 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from navprobe_stage3b.phase1_exec_track2_job import Track2PrewarmHooks
 
-from navprobe_stage3b.phase1_inputs import load_verified_input_manifest, resolve_approved_input_entry
+from navprobe_stage3b.phase1_inputs import (
+    load_verified_input_manifest,
+    resolve_approved_input_entry,
+)
 from navprobe_stage3b.phase1_preflight import (
     load_and_verify_frozen_contract,
     sha256_file_bytes,
@@ -52,7 +55,6 @@ from navprobe_stage3b.phase1_schema import (
     Phase1CacheWarmupRecord,
     Phase1GpuTelemetrySnapshot,
     Phase1NodeRunProvenance,
-    SceneId,
     TimingVariantId,
     WindowId,
 )
@@ -61,7 +63,7 @@ SubprocessExecFn = Callable[[list[str]], int]
 
 
 def _utc_now_iso() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _parse_variant(raw: str) -> TimingVariantId:

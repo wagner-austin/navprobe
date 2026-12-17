@@ -11,7 +11,11 @@ import platform
 import numpy as np
 import warp as wp
 
-from stage2_pkg.gate_regressions import run_g2_regressions, run_g3_regressions, run_g7_regressions
+from stage2_pkg.gate_regressions import (
+    run_g2_regressions,
+    run_g3_regressions,
+    run_g7_regressions,
+)
 from stage2_pkg.overlay_abi import GraphObserverState
 from stage2_pkg.overlay_loader import OverlaySession
 from stage2_pkg.protocols import NDArrayF32, NDArrayI32, NDArrayU32, WarpArrayProto

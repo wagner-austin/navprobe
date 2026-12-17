@@ -26,8 +26,8 @@ from navprobe_stage3b.phase1_schema import (
     Phase1BudgetRow,
     Phase1FrozenContract,
     Phase1RolloutCellSpec,
-    Phase1VramGuardProfile,
     Phase1VariantId,
+    Phase1VramGuardProfile,
     SceneId,
 )
 

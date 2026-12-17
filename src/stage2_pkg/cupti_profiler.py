@@ -66,8 +66,7 @@ def merge_intervals_ms(intervals_ns: list[tuple[int, int]]) -> float:
     total_ns = 0
     for s, e in ivs[1:]:
         if s <= cur_e:
-            if e > cur_e:
-                cur_e = e
+            cur_e = max(cur_e, e)
         else:
             total_ns += cur_e - cur_s
             cur_s, cur_e = s, e

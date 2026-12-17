@@ -106,14 +106,12 @@ def compare_array_sets(
             if bool(np.any(both_fin)):
                 d_f64 = a_f64[both_fin] - b_f64[both_fin]
                 m_abs = float(np.max(np.abs(d_f64)))
-                if m_abs > max_abs_f64:
-                    max_abs_f64 = m_abs
+                max_abs_f64 = max(max_abs_f64, m_abs)
                 sum_sq_diff_f64 += float(np.sum(d_f64 * d_f64))
                 oa = _float32_to_ordered_int64(ua[both_fin])
                 ob = _float32_to_ordered_int64(ub[both_fin])
                 m_ulp = int(np.max(np.abs(oa - ob)))
-                if m_ulp > max_ulp:
-                    max_ulp = m_ulp
+                max_ulp = max(max_ulp, m_ulp)
             if n_neq > 0 and first_div is None:
                 flat_idx = int(np.flatnonzero(diff_mask.reshape(-1))[0])
                 coord = tuple(int(c) for c in np.unravel_index(flat_idx, a.shape))
@@ -141,8 +139,7 @@ def compare_array_sets(
             if bool(np.any(both_fin)):
                 d_f64 = a[both_fin] - b[both_fin]
                 m_abs = float(np.max(np.abs(d_f64)))
-                if m_abs > max_abs_f64:
-                    max_abs_f64 = m_abs
+                max_abs_f64 = max(max_abs_f64, m_abs)
                 sum_sq_diff_f64 += float(np.sum(d_f64 * d_f64))
             if n_neq > 0 and first_div is None:
                 flat_idx = int(np.flatnonzero(diff_mask.reshape(-1))[0])
@@ -164,8 +161,7 @@ def compare_array_sets(
             if n_neq > 0:
                 d_f64 = a.astype(np.float64) - b.astype(np.float64)
                 m_abs = float(np.max(np.abs(d_f64)))
-                if m_abs > max_abs_f64:
-                    max_abs_f64 = m_abs
+                max_abs_f64 = max(max_abs_f64, m_abs)
                 sum_sq_diff_f64 += float(np.sum(d_f64 * d_f64))
                 if first_div is None:
                     flat_idx = int(np.flatnonzero(diff_mask.reshape(-1))[0])

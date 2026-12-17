@@ -12,9 +12,7 @@ import textwrap
 
 import numpy as np
 import pytest
-from scipy.stats import trim_mean
 import torch
-
 from navprobe_stage5.cache_audit import (
     CacheChainItem,
     persist_cache_snapshot,
@@ -43,11 +41,9 @@ from navprobe_stage5.io_utils import sha256_file
 from navprobe_stage5.orchestrator import compute_venv_tree_sha256
 from navprobe_stage5.ppo import (
     ActorCriticMlp,
-    ResumableCheckpointEnvState,
     RolloutBatch,
     compute_gae,
     configure_deterministic_cpu_torch,
-    export_checkpoint_arrays,
     run_ppo_update,
 )
 from navprobe_stage5.schema import (
@@ -57,6 +53,7 @@ from navprobe_stage5.schema import (
     PpoConfig,
     RewardConfig,
 )
+from scipy.stats import trim_mean
 
 
 def _clean_tel(

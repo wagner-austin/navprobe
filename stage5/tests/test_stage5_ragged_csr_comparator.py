@@ -7,10 +7,12 @@ import pathlib
 
 import numpy as np
 import pytest
-
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
 from navprobe_stage5.schema import EvalRunRecord, TrainRunRecord
-from navprobe_stage5.stats_summary import _RAGGED_CSR_CONTACT_KEYS, compare_train_eval_pair
+from navprobe_stage5.stats_summary import (
+    _RAGGED_CSR_CONTACT_KEYS,
+    compare_train_eval_pair,
+)
 
 
 def _make_pair(len_a: int, len_b: int, *, same_qpos: bool = True) -> tuple[

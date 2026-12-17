@@ -208,7 +208,7 @@ class _SkipFullFillProxy:
     def assign(self, src: WarpArrayLike) -> None:
         self._inner.assign(src)
 
-    def fill_(self, _val: int | float) -> None:
+    def fill_(self, _val: float) -> None:
         return None
 
     def zero_(self) -> None:
@@ -308,8 +308,7 @@ class OverlayPRSession:
                         )
                     )
                     ov.check_ok("workspace_size")
-                    if ws_b > ws_size:
-                        ws_size = ws_b
+                    ws_size = max(ws_size, ws_b)
 
                 workspace: WarpArrayLike
                 if ws_pool is not None:

@@ -13,7 +13,11 @@ import numpy.typing as npt
 import pytest
 from pydantic import ValidationError
 
-from navprobe_stage3b.build_overlay import build_nvcc_commands, parse_cuobjdump_elf_sections, parse_make_deps
+from navprobe_stage3b.build_overlay import (
+    build_nvcc_commands,
+    parse_cuobjdump_elf_sections,
+    parse_make_deps,
+)
 from navprobe_stage3b.phase0_compare import (
     TRACKED_SEVEN_FIELDS,
     compare_native_trajectories,

@@ -10,11 +10,21 @@ import subprocess
 
 import numpy as np
 import pytest
+from test_phase1_orchestration import make_job_provenance_fixture
+from test_phase1_runtime import (
+    build_consistent_state_and_fields,
+    make_healthy_telemetry,
+    qpos_based_mock_kinematics,
+    write_complete_rollout_fixture,
+)
 
 from navprobe_stage3b.phase0_schema import PINNED_STAGE3A_SCENE_CLOSURE_SHA256
 from navprobe_stage3b.phase1_audit_trials import audit_timing_trial_from_disk
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
-from navprobe_stage3b.phase1_exec_track1 import Track1WorkerHooks, execute_track3b1_single_cell_live
+from navprobe_stage3b.phase1_exec_track1 import (
+    Track1WorkerHooks,
+    execute_track3b1_single_cell_live,
+)
 from navprobe_stage3b.phase1_exec_track1_live import Track1SimRunOutput
 from navprobe_stage3b.phase1_exec_track2 import (
     Track2TrialHooks,
@@ -22,7 +32,6 @@ from navprobe_stage3b.phase1_exec_track2 import (
     execute_track3b2_single_trial_live,
 )
 from navprobe_stage3b.phase1_exec_track2_job import (
-    Track2PrewarmHooks,
     run_track3b2_prewarm_subprocess_live,
 )
 from navprobe_stage3b.phase1_inputs import (
@@ -33,23 +42,10 @@ from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_preflight import certify_track3b2_job_anchors_once
 from navprobe_stage3b.phase1_schema import (
     TRACKED_SEVEN_FIELDS,
-    Phase1GpuTelemetrySnapshot,
-    Phase1RolloutCellSpec,
-    Phase1RolloutRecord,
     Phase1TimingTrialRecord,
-    Phase1Track3b2TrialSpec,
-    SceneId,
-    TimingVariantId,
 )
 from navprobe_stage3b.phase1_slurm_wrappers import Phase1PinnedRemotePaths
 from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins, Float32Array
-from test_phase1_orchestration import make_job_provenance_fixture
-from test_phase1_runtime import (
-    build_consistent_state_and_fields,
-    make_healthy_telemetry,
-    qpos_based_mock_kinematics,
-    write_complete_rollout_fixture,
-)
 
 
 def _setup_job_env(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, pathlib.Path | str]:

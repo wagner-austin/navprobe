@@ -10,7 +10,10 @@ from numpy.typing import NDArray
 
 from navprobe_stage5.contact_oracle import verify_contact_csr_and_cpu_kinematic_oracle
 from navprobe_stage5.env_spec import compute_humanoid_reward_and_done
-from navprobe_stage5.overflow import overflow_errors_from_summary, summarize_mj_overflow_arrays
+from navprobe_stage5.overflow import (
+    overflow_errors_from_summary,
+    summarize_mj_overflow_arrays,
+)
 from navprobe_stage5.schema import (
     EnvConfig,
     PhysicalWitnessVerdict,

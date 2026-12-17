@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+import warp as wp
 
 from stage2_pkg.overlay_abi import (
     DEFAULT_PREFIX_LADDER,
@@ -35,7 +36,6 @@ from stage2_pkg.protocols import (
 from stage2_pkg.schema import VariantId
 from stage2_pkg.skip_fill_proxy import SkipFullFillProxy
 from stage2_pkg.warp_runtime import stream_capture_state
-import warp as wp
 
 __all__ = [
     "DEFAULT_PREFIX_LADDER",
@@ -211,8 +211,7 @@ class OverlaySession:
                         )
                     )
                     ov_cdll.check_ok("workspace_size")
-                    if ws_b > workspace_size:
-                        workspace_size = ws_b
+                    workspace_size = max(workspace_size, ws_b)
 
                 workspace: WarpArrayProto
                 reused_slot = False

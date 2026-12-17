@@ -130,8 +130,7 @@ def verify_contact_csr_and_cpu_kinematic_oracle(
             # Geom 0 is static floor plane; check moving humanoid geom centers against floor tunneling bound
             moving_z = mjd.geom_xpos[1:, 2]
             wz_min = float(np.min(moving_z))
-            if wz_min < min_geom_z:
-                min_geom_z = wz_min
+            min_geom_z = min(min_geom_z, wz_min)
             if wz_min < z_tol:
                 errors.append(f"moving_geom_floor_penetration_s{s}_w{w}:{wz_min:.4f}<{z_tol}")
                 break
@@ -139,8 +138,7 @@ def verify_contact_csr_and_cpu_kinematic_oracle(
             rec_pairs = by_world[w]
             for g0, g1 in rec_pairs:
                 gd = float(mujoco.mj_geomDistance(mjm, mjd, g0, g1, 1.0, None))
-                if gd > max_rec_dist:
-                    max_rec_dist = gd
+                max_rec_dist = max(max_rec_dist, gd)
                 if gd > dist_tol:
                     errors.append(
                         f"contact_geometry_inconsistent_s{s}_w{w}_pair({g0},{g1}):dist={gd:.5f}>{dist_tol}"

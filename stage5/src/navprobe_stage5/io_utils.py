@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import datetime
 import hashlib
 import io
 import pathlib
 import zipfile
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 from numpy.lib.format import write_array
@@ -127,7 +127,7 @@ def write_failure_receipt(
 ) -> None:
     """Persist a strict typed FailureReceipt JSON file with update-phase and bootstrap availability metadata."""
     rec = FailureReceipt(
-        utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
         segment=segment,
         item_id=item_id,
         failed_phase=failed_phase,

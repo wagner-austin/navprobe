@@ -16,7 +16,10 @@ from navprobe_stage5.env_spec import (
     generate_batch_reset_states,
     generate_reset_state,
 )
-from navprobe_stage5.overflow import overflow_errors_from_summary, summarize_mj_overflow_arrays
+from navprobe_stage5.overflow import (
+    overflow_errors_from_summary,
+    summarize_mj_overflow_arrays,
+)
 from navprobe_stage5.schema import (
     EnvConfig,
     PhysicalWitnessVerdict,

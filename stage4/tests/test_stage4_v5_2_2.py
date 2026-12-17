@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import pathlib
 import sys
 import time
 
 import pytest
-
 from navprobe_stage4.continuation import (
     KNOWN_S4_FAILED_STOP_EDGE_ID,
     evaluate_v5_2_continuation_matrix,
@@ -30,7 +28,6 @@ from navprobe_stage4.schema import (
     Stage4EdgeSpec,
 )
 from navprobe_stage4.witness import verify_and_load_frozen_input_bundle
-
 from test_stage4_continuation import _build_fixture, _sha256_file, _write_sha256sums
 
 

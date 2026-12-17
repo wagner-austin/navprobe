@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import ctypes
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -30,7 +29,7 @@ class WarpArrayProto(Protocol):
 
     def zero_(self) -> None: ...
 
-    def fill_(self, value: int | float) -> None: ...
+    def fill_(self, value: float) -> None: ...
 
 
 class WarpStreamProto(Protocol):

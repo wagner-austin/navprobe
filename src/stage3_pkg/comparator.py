@@ -9,7 +9,12 @@ import numpy as np
 
 from stage3_pkg.provenance import sha256_file
 from stage3_pkg.scenes import CONTINUATION_ARRAY_FIELDS, TRACKED_SEVEN_FIELDS
-from stage3_pkg.schema import SCENE_EXPECTED_SCHEMAS, BitwiseComparisonRecord, FirstMismatch, SceneId
+from stage3_pkg.schema import (
+    SCENE_EXPECTED_SCHEMAS,
+    BitwiseComparisonRecord,
+    FirstMismatch,
+    SceneId,
+)
 
 
 def _validate_logical_ids(arr: np.ndarray[tuple[int, ...], np.dtype[np.generic]], label: str) -> list[int]:

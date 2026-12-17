@@ -7,9 +7,9 @@ import os
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
 import torch
-import torch.nn as nn
+from numpy.typing import NDArray
+from torch import nn
 
 from navprobe_stage5.schema import PpoConfig
 

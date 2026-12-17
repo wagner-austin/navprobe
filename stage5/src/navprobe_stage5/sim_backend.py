@@ -172,9 +172,7 @@ def resolve_wheel_scene_xml(env_cfg: EnvConfig) -> pathlib.Path:
     pkg_dir = pathlib.Path(mujoco_warp.__file__).resolve().parent
     prefix = "mujoco_warp/"
     rel = (
-        env_cfg.scene_xml_rel_in_wheel[len(prefix) :]
-        if env_cfg.scene_xml_rel_in_wheel.startswith(prefix)
-        else env_cfg.scene_xml_rel_in_wheel
+        env_cfg.scene_xml_rel_in_wheel.removeprefix(prefix)
     )
     xml_path = (pkg_dir / rel).resolve()
     if not xml_path.is_file():

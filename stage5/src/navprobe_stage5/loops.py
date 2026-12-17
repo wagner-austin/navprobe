@@ -9,8 +9,8 @@ import types
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
 import torch
+from numpy.typing import NDArray
 
 from navprobe_stage5.env_spec import (
     compute_humanoid_reward_and_done,

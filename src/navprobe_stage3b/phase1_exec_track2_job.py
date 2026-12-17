@@ -47,7 +47,10 @@ from navprobe_stage3b.phase1_schema import (
     TimingVariantId,
     WindowId,
 )
-from navprobe_stage3b.phase1_stats import ApprovedCellTimingPins, CellTimingAggregateVerdict
+from navprobe_stage3b.phase1_stats import (
+    ApprovedCellTimingPins,
+    CellTimingAggregateVerdict,
+)
 from stage2_pkg.protocols import MjDataProto, MjModelWarpProto
 
 SubprocessExecFn = Callable[[list[str]], int]
@@ -87,7 +90,11 @@ def prepare_trial_sim(
     import warp as wp
 
     from stage3_pkg.phase_b_schema import parse_timing_variant
-    from stage3_pkg.scenes import capture_continuation_state, load_scene_mjmodel, restore_continuation_state
+    from stage3_pkg.scenes import (
+        capture_continuation_state,
+        load_scene_mjmodel,
+        restore_continuation_state,
+    )
 
     verify_frozen_input_bundle(
         frozen_input_bundle_path, expected_input_bundle_sha256,
@@ -199,7 +206,9 @@ def run_track3b2_prewarm_subprocess_live(
     subprocess_exec: SubprocessExecFn | None = None,
 ) -> Phase1CacheWarmupRecord:
     """Orchestrate Track 3B-2 prewarm via sequential fresh child processes per frozen unit (v3-a5)."""
-    from navprobe_stage3b.phase1_prewarm_isolated import orchestrate_track3b2_prewarm_isolated
+    from navprobe_stage3b.phase1_prewarm_isolated import (
+        orchestrate_track3b2_prewarm_isolated,
+    )
 
     wrec, _manifest = orchestrate_track3b2_prewarm_isolated(
         contract_path=contract_path,

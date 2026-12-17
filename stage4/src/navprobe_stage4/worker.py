@@ -148,7 +148,7 @@ def run_single_cell_live(
     out_dir: pathlib.Path,
 ) -> Stage4CellRecord:
     """Execute one fresh-process Stage 4 cell with strict pre-init and post-init provenance verification."""
-    start_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    start_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
     t_wall0 = time.monotonic()
     proc_uuid = str(uuid.uuid4())
     limits = limits_for_host(cell.host)
@@ -512,7 +512,7 @@ def run_single_cell_live(
         cuda_post_rec = persist_cache_snapshot(
             cache_dir=cuda_p, out_dir=out_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_cuda_leaves.tsv"
         )
-        end_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+        end_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
         record = Stage4CellRecord(
             cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
             stack_id=cell.stack_id, host=cell.host, scene_key=cell.scene_key, scene=cell.scene,

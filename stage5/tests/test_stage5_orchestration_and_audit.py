@@ -12,7 +12,6 @@ from typing import Literal
 
 import numpy as np
 import pytest
-
 from cpu_backend import CpuMujocoBackend
 from navprobe_stage5.compare import compare_array_sets, load_npz_arrays
 from navprobe_stage5.env_spec import generate_reset_state
@@ -39,7 +38,11 @@ from navprobe_stage5.schema import (
     VariantId,
     VramGuardVerdict,
 )
-from navprobe_stage5.sim_backend import ResumableSimState, StepResult, resolve_wheel_scene_xml
+from navprobe_stage5.sim_backend import (
+    ResumableSimState,
+    StepResult,
+    resolve_wheel_scene_xml,
+)
 
 
 def _clean_tel(uuid: str = "GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4") -> GpuTelemetrySnapshot:

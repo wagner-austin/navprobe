@@ -10,6 +10,10 @@ from typing import Literal
 import numpy as np
 import numpy.typing as npt
 import pytest
+from test_phase1_runtime import (
+    qpos_based_mock_kinematics,
+    write_complete_rollout_fixture,
+)
 
 from navprobe_stage3b.phase0_schema import (
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
@@ -22,7 +26,6 @@ from navprobe_stage3b.phase1_audit import (
     EndpointProvenancePins,
     KinematicWitnessArrays,
     audit_frozen_comparison_edge_from_disk,
-    audit_rollout_artifact_from_disk,
     certify_completed_ladder_stages_from_disk,
     make_preverified_rollout_entry,
     resolve_cell_endpoint_pins,
@@ -36,7 +39,10 @@ from navprobe_stage3b.phase1_prior_cert import (
     image_pair_explicitly_bridged,
     verify_and_materialize_prior_cert_receipt,
 )
-from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell, certify_prior_stages_cpu
+from navprobe_stage3b.phase1_prior_cert_cpu import (
+    build_input_bundle_sha_by_cell,
+    certify_prior_stages_cpu,
+)
 from navprobe_stage3b.phase1_schema import Phase1FrozenContract, Phase1RolloutRecord
 from navprobe_stage3b.phase1_slurm_wrappers import (
     Phase1PinnedRemotePaths,
@@ -44,7 +50,6 @@ from navprobe_stage3b.phase1_slurm_wrappers import (
     render_track3b1_single_stage_spec,
     render_track3b2_job_spec,
 )
-from test_phase1_runtime import qpos_based_mock_kinematics, write_complete_rollout_fixture
 
 SRC_IMG = "1" * 64
 PROD_IMG = "2" * 64

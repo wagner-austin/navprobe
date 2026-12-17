@@ -13,7 +13,6 @@ import sys
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
 
 from navprobe_stage4.cache_audit import verify_persisted_cache_manifest
 from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
@@ -92,7 +91,7 @@ def compute_live_venv_tree_sha256() -> tuple[str, int, dict[str, str]]:
                 file_hashes[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
     h = hashlib.sha256()
     for rel in sorted(file_hashes):
-        h.update(f"{rel}\t{file_hashes[rel]}\n".encode("utf-8"))
+        h.update(f"{rel}\t{file_hashes[rel]}\n".encode())
     return h.hexdigest(), len(dists), dists
 
 
@@ -191,7 +190,7 @@ def verify_expected_stack_preflight(
         warp_so_sha256=got_warp_so,
         warp_clang_so_sha256=got_clang_so,
         overlay_so_sha256=got_ov,
-        verified_utc_iso=datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        verified_utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
     )
 
 

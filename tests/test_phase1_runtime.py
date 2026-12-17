@@ -20,7 +20,9 @@ from navprobe_stage3b.phase1_audit import (
     compare_raw_contact_multisets_csr,
     compute_final_seven_field_sha256,
 )
-from navprobe_stage3b.phase1_audit_archive import audit_stage3a_archive_reference_edge_from_disk
+from navprobe_stage3b.phase1_audit_archive import (
+    audit_stage3a_archive_reference_edge_from_disk,
+)
 from navprobe_stage3b.phase1_audit_csr import (
     SHARPA_EXPECTED_TACTILE_SENSOR_DIMS,
     compute_per_frame_min_moving_geom_z_tw,
@@ -28,7 +30,6 @@ from navprobe_stage3b.phase1_audit_csr import (
     load_rollout_npz_raw,
     validate_sharpa_tactile_sensor_metadata,
 )
-from stage3_pkg.tactile import evaluate_tactile_witness
 from navprobe_stage3b.phase1_cli import main as phase1_cli_main
 from navprobe_stage3b.phase1_inputs import (
     FrozenInputManifest,
@@ -63,6 +64,7 @@ from navprobe_stage3b.phase1_verdicts import (
     evaluate_timing_trial_verdict,
 )
 from stage3_pkg.schema import SCENE_EXPECTED_SCHEMAS
+from stage3_pkg.tactile import evaluate_tactile_witness
 
 
 def make_healthy_telemetry(gpu_uuid: str = "GPU-fixture", *, free_mib: float = 15000.0, total_mib: float = 16384.0) -> Phase1GpuTelemetrySnapshot:

@@ -21,6 +21,8 @@ from navprobe_stage3b.phase1_audit import (
 )
 from navprobe_stage3b.phase1_exec_track2_live import (
     Track2TrialSimOutput as Track2TrialSimOutput,
+)
+from navprobe_stage3b.phase1_exec_track2_live import (
     live_run_track2_trial_sim,
 )
 from navprobe_stage3b.phase1_inputs import (
@@ -29,7 +31,10 @@ from navprobe_stage3b.phase1_inputs import (
     resolve_approved_input_entry,
     save_t0_continuation_npz,
 )
-from navprobe_stage3b.phase1_live_device import live_init_gpu_uuid, live_query_pool_highwater
+from navprobe_stage3b.phase1_live_device import (
+    live_init_gpu_uuid,
+    live_query_pool_highwater,
+)
 from navprobe_stage3b.phase1_preflight import (
     load_and_verify_frozen_contract,
     sha256_file_bytes,
@@ -49,14 +54,16 @@ from navprobe_stage3b.phase1_schema import (
     Phase1TimingTrialRecord,
     Phase1Track3b2TrialSpec,
 )
-from navprobe_stage3b.phase1_stats import Float32Array, verify_scientific_full_trace_parity
+from navprobe_stage3b.phase1_stats import (
+    Float32Array,
+    verify_scientific_full_trace_parity,
+)
 from navprobe_stage3b.phase1_verdicts import (
     CommonExecutionHealth,
     evaluate_cupti_trial_verdict,
     evaluate_observe_trial_verdict,
     evaluate_timing_trial_verdict,
 )
-
 
 Track2TrialRunFn = Callable[
     [Phase1Track3b2TrialSpec, pathlib.Path, pathlib.Path, pathlib.Path, pathlib.Path, str, pathlib.Path],
@@ -220,7 +227,7 @@ def execute_track3b2_single_trial_live(
         anchors_path=certified_anchors_path, expected_anchors_sha256=expected_certified_anchors_sha256, job_prov=job_prov
     )
 
-    start_iso = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    start_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
     t_uuid = str(uuid.uuid4())
     slurm_job = job_prov.slurm.slurm_job_id
 

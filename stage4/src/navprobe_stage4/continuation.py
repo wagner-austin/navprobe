@@ -12,8 +12,14 @@ import uuid
 from navprobe_stage4.cache_audit import persist_cache_snapshot, verify_host_cache_chain
 from navprobe_stage4.continuation_run3 import (
     KNOWN_S4_FAILED_STOP_EDGE_ID as KNOWN_S4_FAILED_STOP_EDGE_ID,
+)
+from navprobe_stage4.continuation_run3 import (
     host_literal,
+)
+from navprobe_stage4.continuation_run3 import (
     verify_immutable_run3_archive as verify_immutable_run3_archive,
+)
+from navprobe_stage4.continuation_run3 import (
     verify_immutable_run4_phase1c_archive as verify_immutable_run4_phase1c_archive,
 )
 from navprobe_stage4.continuation_run5 import (
@@ -44,7 +50,10 @@ from navprobe_stage4.schema import (
     Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
-from navprobe_stage4.witness import LoadedFrozenInputs, verify_and_load_frozen_input_bundle
+from navprobe_stage4.witness import (
+    LoadedFrozenInputs,
+    verify_and_load_frozen_input_bundle,
+)
 
 
 def run_host_continuation_segment(
@@ -113,7 +122,7 @@ def run_host_continuation_segment(
 
     limits = limits_for_host(host)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cache_run_id = f"v5_2_{segment_id}_{datetime.datetime.now(tz=datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
+    cache_run_id = f"v5_2_{segment_id}_{datetime.datetime.now(tz=datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
     if prior_run3_id is not None and cache_run_id == prior_run3_id:
         raise RuntimeError("Generated continuation cache_run_id collided with Run 3")
 
@@ -122,7 +131,7 @@ def run_host_continuation_segment(
     preflight_obj = {
         "host": host, "segment_id": segment_id, "execution_phase": phase, "gpu_uuid": limits.gpu_uuid,
         "cache_run_id": cache_run_id, "contract_sha256": got_csha,
-        "captured_utc_iso": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+        "captured_utc_iso": datetime.datetime.now(tz=datetime.UTC).isoformat(),
         "resident_compute_apps": [a.model_dump() for a in apps], "telemetry": pre_tel.model_dump(),
         "planned_cell_count": len(seg_cells), "host_wall_cap_minutes": cap_min,
         "max_total_device_used_mib": limits.max_total_device_used_mib,
