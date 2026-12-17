@@ -378,7 +378,7 @@ def test_cli_builds_multi_source_prior_cert_options_and_prewarm_failure_halts_tr
     tmp_path: pathlib.Path,
 ) -> None:
     """CLI wires --expected-prior-cert-producer-image-sha256 & repeatable --bridge-additional-source-image-sha256."""
-    from navprobe_stage3b.phase0_schema import ImageRecord
+    from navprobe_stage3b.phase0_host_schema import ImageRecord
     from navprobe_stage3b.phase1_cli import _build_prior_cert_options
     from navprobe_stage3b.phase1_cli_args import build_arg_parser
 

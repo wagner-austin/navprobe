@@ -36,10 +36,10 @@ from navprobe_stage3b.phase0_constants import (
     expected_trace_word_count,
     parse_driver_major,
 )
+from navprobe_stage3b.phase0_host_schema import ImageRecord
 from navprobe_stage3b.phase0_schema import (
     CapabilityProbeRecord,
     CuptiProbeResult,
-    ImageRecord,
     SceneProbeParityResult,
 )
 

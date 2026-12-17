@@ -30,14 +30,14 @@ from navprobe_stage3b.phase0_constants import (
     gpu_name_matches_model,
     is_hex64,
 )
-from navprobe_stage3b.phase0_schema import (
-    OverlayBuildReceipt,
+from navprobe_stage3b.phase0_host_schema import (
     SlurmNodeContext,
     StageResourceCheck,
-    StrictModel,
     VramReading,
     WarpRuntimeProvenance,
 )
+from navprobe_stage3b.phase0_schema import OverlayBuildReceipt
+from stage3_pkg.schema import StrictModel
 
 TRACKED_SEVEN_FIELDS: tuple[str, ...] = (
     "qpos",

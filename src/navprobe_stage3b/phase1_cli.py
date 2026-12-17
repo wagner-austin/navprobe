@@ -6,7 +6,7 @@ import argparse
 import pathlib
 from typing import Literal
 
-from navprobe_stage3b.phase0_schema import ImageRecord
+from navprobe_stage3b.phase0_host_schema import ImageRecord
 from navprobe_stage3b.phase1_audit import (
     audit_rollout_artifact_from_disk,
     resolve_cell_endpoint_pins,

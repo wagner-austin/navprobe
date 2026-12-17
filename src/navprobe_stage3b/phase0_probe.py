@@ -38,16 +38,15 @@ from navprobe_stage3b.phase0_gpu_runners import (
     run_scene_probe_live,
     run_witness_injection_live,
 )
-from navprobe_stage3b.phase0_pipeline import ProbeLaunchHooks, execute_probe_pipeline
-from navprobe_stage3b.phase0_schema import (
-    CapabilityProbeRecord,
+from navprobe_stage3b.phase0_host_schema import (
     ImageRecord,
-    OverlayBuildReceipt,
     SlurmNodeContext,
     StageResourceCheck,
     VramReading,
     WarpRuntimeProvenance,
 )
+from navprobe_stage3b.phase0_pipeline import ProbeLaunchHooks, execute_probe_pipeline
+from navprobe_stage3b.phase0_schema import CapabilityProbeRecord, OverlayBuildReceipt
 from stage2_pkg.counterexamples import run_synthetic_suite
 from stage3_pkg.provenance import query_vram_telemetry_strict
 

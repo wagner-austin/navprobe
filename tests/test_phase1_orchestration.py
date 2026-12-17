@@ -22,12 +22,12 @@ from navprobe_stage3b.phase0_constants import (
     PINNED_STAGE3A_SCENE_CLOSURE_FILES,
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
 )
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_host_schema import (
     ImageRecord,
-    OverlayBuildReceipt,
     SlurmNodeContext,
     WarpRuntimeProvenance,
 )
+from navprobe_stage3b.phase0_schema import OverlayBuildReceipt
 from navprobe_stage3b.phase1_audit_csr import compute_final_seven_field_sha256
 from navprobe_stage3b.phase1_audit_trials import audit_timing_trial_from_disk
 from navprobe_stage3b.phase1_audit_trials_cupti import audit_cupti_trial_from_disk

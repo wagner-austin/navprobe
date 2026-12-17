@@ -26,6 +26,7 @@ from navprobe_stage3b.phase0_constants import (
     ProbeStageId,
     expected_trace_shapes,
 )
+from navprobe_stage3b.phase0_host_schema import StageResourceCheck
 from navprobe_stage3b.phase0_pipeline import (
     PhysicalWitnessReading,
     ProbeLaunchHooks,
@@ -37,7 +38,6 @@ from navprobe_stage3b.phase0_pipeline import (
 from navprobe_stage3b.phase0_schema import (
     CuptiProbeResult,
     SceneProbeParityResult,
-    StageResourceCheck,
     WitnessInjectionResult,
 )
 

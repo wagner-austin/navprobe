@@ -12,15 +12,17 @@ from navprobe_stage3b.phase0_constants import (
     ProbeStageId,
     expected_trace_word_count,
 )
+from navprobe_stage3b.phase0_host_schema import (
+    SlurmNodeContext,
+    StageResourceCheck,
+    VramReading,
+    WarpRuntimeProvenance,
+)
 from navprobe_stage3b.phase0_schema import (
     CapabilityProbeRecord,
     CuptiProbeResult,
     OverlayBuildReceipt,
     SceneProbeParityResult,
-    SlurmNodeContext,
-    StageResourceCheck,
-    VramReading,
-    WarpRuntimeProvenance,
     WitnessInjectionResult,
 )
 from stage2_pkg.schema import CuptiDropQueryResult, CuptiProfileReport, CuptiTopKernel

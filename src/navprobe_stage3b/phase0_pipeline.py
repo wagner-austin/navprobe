@@ -26,15 +26,17 @@ from navprobe_stage3b.phase0_constants import (
     ProbeStageId,
     parse_driver_major,
 )
+from navprobe_stage3b.phase0_host_schema import (
+    SlurmNodeContext,
+    StageResourceCheck,
+    VramReading,
+    WarpRuntimeProvenance,
+)
 from navprobe_stage3b.phase0_schema import (
     CapabilityProbeRecord,
     CuptiProbeResult,
     OverlayBuildReceipt,
     SceneProbeParityResult,
-    SlurmNodeContext,
-    StageResourceCheck,
-    VramReading,
-    WarpRuntimeProvenance,
     WitnessInjectionResult,
 )
 from stage3_pkg.schema import SIGNED_FLOOR_THRESHOLD_M

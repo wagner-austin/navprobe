@@ -22,13 +22,13 @@ from navprobe_stage3b.phase0_constants import (
     Hpc3GpuModel,
     is_hex64,
 )
-from navprobe_stage3b.phase0_schema import (
+from navprobe_stage3b.phase0_host_schema import (
     ImageRecord,
-    OverlayBuildReceipt,
     SlurmNodeContext,
     VramReading,
     WarpRuntimeProvenance,
 )
+from navprobe_stage3b.phase0_schema import OverlayBuildReceipt
 from navprobe_stage3b.phase1_audit import (
     audit_rollout_artifact_from_disk,
     resolve_cell_endpoint_pins,

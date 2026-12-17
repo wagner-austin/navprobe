@@ -19,7 +19,8 @@ from navprobe_stage3b.phase0_constants import (
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
     ArchSm,
 )
-from navprobe_stage3b.phase0_schema import ImageRecord, OverlayBuildReceipt
+from navprobe_stage3b.phase0_host_schema import ImageRecord
+from navprobe_stage3b.phase0_schema import OverlayBuildReceipt
 from navprobe_stage3b.phase1_audit import resolve_cell_endpoint_pins
 from navprobe_stage3b.phase1_audit_csr import (
     BaseHardwarePins,
