@@ -12,7 +12,12 @@ from typing import SupportsInt
 
 import pytest
 
-from stage2_pkg.cupti_profiler import CuptiDisableError, LiveCuptiSession
+from stage2_pkg.cupti_profiler import (
+    CuptiActivityRecord,
+    CuptiDisableError,
+    LiveCuptiSession,
+    RawCuptiRecord,
+)
 
 
 class Kinds:
@@ -34,11 +39,14 @@ class RecordingCuptiApi:
     enabled: list[int] = field(default_factory=list)
     disable_attempts: list[int] = field(default_factory=list)
     ActivityKind: Kinds = field(default_factory=Kinds)
+    # The buffer-complete callback the session registered, which CUPTI would call with records.
+    complete: list[Callable[[list[CuptiActivityRecord]], None]] = field(default_factory=list)
 
     def activity_register_callbacks(
-        self, request: Callable[[], tuple[int, int]], complete: Callable[[list[object]], None]
+        self, request: Callable[[], tuple[int, int]], complete: Callable[[list[CuptiActivityRecord]], None]
     ) -> None:
         assert request() == (8 * 1024 * 1024, 0)
+        self.complete.append(complete)
 
     def activity_enable(self, kind: SupportsInt) -> None:
         if int(kind) in self.fail_enable:
@@ -110,6 +118,44 @@ def test_a_block_failure_stays_the_raised_error_with_the_disable_failure_noted()
     notes = caught.value.__notes__
     assert len(notes) == 1
     assert notes[0].startswith("then disabling CUPTI failed too: 2 CUPTI activity kind(s) are still enabled: 1: ")
+
+
+@dataclass(frozen=True)
+class Activity:
+    """A cupti-python activity record; fields a kind does not carry are left at values nothing reads."""
+
+    kind: int
+    start: int
+    end: int
+    name: str = ""
+    value: int = -1
+    copy_kind: int = -1
+    context_id: int = 0
+    stream_id: int = 0
+
+
+def test_completed_buffers_keep_kernel_memset_and_memcpy_records_and_count_bad_timestamps() -> None:
+    api = RecordingCuptiApi()
+    with _session(api) as sess:
+        [complete] = api.complete
+        complete([
+            Activity(kind=Kinds.CONCURRENT_KERNEL, start=100, end=180, name="sort_reduce", context_id=7, stream_id=13),
+            Activity(kind=Kinds.KERNEL, start=200, end=200, name="scan"),
+            Activity(kind=Kinds.MEMSET, start=300, end=310, value=0, context_id=7, stream_id=14),
+            Activity(kind=Kinds.MEMCPY, start=400, end=450, copy_kind=8),
+            Activity(kind=99, start=500, end=600, name="an activity kind this session never enabled"),
+            Activity(kind=Kinds.KERNEL, start=0, end=10, name="unset start"),
+            Activity(kind=Kinds.MEMSET, start=700, end=650, value=1),
+        ])
+
+    assert sess.records == [
+        RawCuptiRecord(kind=10, event="10|sort_reduce", start_ns=100, end_ns=180, context_id=7, stream_id=13),
+        RawCuptiRecord(kind=3, event="10|scan", start_ns=200, end_ns=200, context_id=0, stream_id=0),
+        RawCuptiRecord(kind=5, event="2|0", start_ns=300, end_ns=310, context_id=7, stream_id=14),
+        RawCuptiRecord(kind=1, event="1|8", start_ns=400, end_ns=450, context_id=0, stream_id=0),
+    ]
+    assert sess.invalid_timestamp_count == 2
+    assert sess.observed_ctx_streams == {(7, 13), (7, 14)}
 
 
 def test_stopping_inside_the_block_leaves_nothing_for_the_exit_to_disable() -> None:

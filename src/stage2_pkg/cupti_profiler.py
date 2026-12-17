@@ -223,6 +223,32 @@ class CuptiActivityKinds(Protocol):
     def MEMCPY(self) -> SupportsInt: ...
 
 
+class CuptiActivityRecord(Protocol):
+    """A cupti-python activity record, by the fields the buffer callback reads.
+
+    Every record has kind, start and end. name is read only from kernel records, value only from
+    memset records and copy_kind only from memcpy records, the kinds that carry each.
+    """
+
+    @property
+    def kind(self) -> SupportsInt: ...
+
+    @property
+    def start(self) -> SupportsInt: ...
+
+    @property
+    def end(self) -> SupportsInt: ...
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def value(self) -> SupportsInt: ...
+
+    @property
+    def copy_kind(self) -> SupportsInt: ...
+
+
 class CuptiActivityApi(Protocol):
     """The cupti-python calls a live session makes: the real cupti.cupti module, or a test's recording stand-in."""
 
@@ -230,7 +256,7 @@ class CuptiActivityApi(Protocol):
     def ActivityKind(self) -> CuptiActivityKinds: ...
 
     def activity_register_callbacks(
-        self, request: Callable[[], tuple[int, int]], complete: Callable[[list[object]], None]
+        self, request: Callable[[], tuple[int, int]], complete: Callable[[list[CuptiActivityRecord]], None]
     ) -> None: ...
 
     def activity_enable(self, kind: SupportsInt) -> None: ...
@@ -331,23 +357,23 @@ class LiveCuptiSession:
         def _buf_req() -> tuple[int, int]:
             return 8 * 1024 * 1024, 0
 
-        def _buf_comp(acts: list[object]) -> None:
+        def _buf_comp(acts: list[CuptiActivityRecord]) -> None:
             k_ck = int(cupti.ActivityKind.CONCURRENT_KERNEL)
             k_k = int(cupti.ActivityKind.KERNEL)
             k_ms = int(cupti.ActivityKind.MEMSET)
             k_mc = int(cupti.ActivityKind.MEMCPY)
             for act in acts:
-                kind = int(getattr(act, "kind"))
+                kind = int(act.kind)
                 if kind in (k_ck, k_k):
-                    nm = f"10|{getattr(act, 'name')}"
+                    nm = f"10|{act.name}"
                 elif kind == k_ms:
-                    nm = f"2|{int(getattr(act, 'value'))}"
+                    nm = f"2|{int(act.value)}"
                 elif kind == k_mc:
-                    nm = f"1|{int(getattr(act, 'copy_kind'))}"
+                    nm = f"1|{int(act.copy_kind)}"
                 else:
                     continue
-                s_ns = int(getattr(act, "start"))
-                e_ns = int(getattr(act, "end"))
+                s_ns = int(act.start)
+                e_ns = int(act.end)
                 cid = int(getattr(act, "context_id", 0))
                 sid = int(getattr(act, "stream_id", 0))
                 if cid > 0 and sid > 0:
