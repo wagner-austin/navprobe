@@ -1,0 +1,94 @@
+{
+  "captured": "2026-12-17",
+  "candidate": "4d0d255e721077099c70c1a8bd6aa8cb0f3e493e",
+  "previous_pr_head": "4b0cf36ca63e1bd5dc1c179869c25c2c757fb8ec",
+  "upstream_base": "b35503f5c0c131d51de085861f065f587578b422",
+  "combined_prerequisite": "acbc51d610a4da05ec07f92c95ebb31fcf56997b",
+  "prerequisite_rebased_on_base": "9d7d90e08b487e8f634fab56c480b59695933029",
+  "hardware": {
+    "gpu": "RTX 3090 Ti",
+    "architecture": "sm_86",
+    "driver": "595.71.05",
+    "toolkit": "13.2",
+    "warp": "1.21.0.dev0",
+    "os": "NixOS Linux",
+    "native_build": "CUDA quick build, no LLVM"
+  },
+  "native_sha256": {
+    "standalone": "2f33ce5e6dadf6b0e3dd510eb708397f149eff712b07d86e31b00bbb19e22b16",
+    "combined": "9763b8071923db5e2d0fb2ee454e8d9767584a55f9223ffa73bd4555951e9ae0"
+  },
+  "source_sha256": {
+    "warp/_src/context.py": "ec37bffdd560a1c472cd060b2c613b646a95b6525eee64732bd4dd49295e31d5",
+    "warp/_src/utils.py": "330e2f84148a4b6bb5bbb7190f8cee60568731afd6dfd43438047515bac819c7",
+    "warp/tests/deterministic/test_deterministic_sort_prefix.py": "22180faf7082a1f11ead9e01ba0f3fcb748d9d6f2c2e9f040acce60d950155aa",
+    "warp/tests/test_utils.py": "dc6144bda53a385b1355d84660131f7cdf005c12ecbbea83dab7de41ad145931",
+    "docs/user_guide/execution_and_performance/deterministic_execution.rst": "325e594f22f538883157af8e574fdb98593160377ad12017ae63e94f136b08f3",
+    "changelog/2308.changed.md": "9a7e632650f77447e76aa76b0b3df17123e061515ef656cdc663101b9415f546"
+  },
+  "raw_log_sha256": {
+    "before-final.log": "4fdbfaeee03ceaad22ccea3802e9f03ac6b3909233370b07b3e5f4955e547a0e",
+    "standalone-external-after.log": "26e8f37a9bf18b1005b41ccbcdd6b59d2c8dbc1d8002997f9bcc77f1b5a7b2f4",
+    "standalone-after.log": "7f1543b662497096ca516cac1e743362f5a5166126aa8beb3a66f22968f3329a",
+    "standalone-qualified-remaining.log": "6afa13ad8338427dfa2f37bcedc17f8cdb3dbde69448e43d8777f8d5a4f62f6e",
+    "combined-qualified.log": "b6bf3c108ed76d4d4e4c7b212a98ceebfba18188d4c77a44403b3024897c2c62",
+    "combined-conditional.log": "4a9d58eb1824920435a58e0a025ad6dd8b39e7aaa3ea18bc55fe389e92aa74d6",
+    "fixture-existing.log": "de3a7de1080d2abc404a2cf7bf0f1ea3072886b43990197bba325013c02be0cd",
+    "modes-probe.log": "d00b04981e4f8e8b3656c822e347d611556abb29a6dd95b8290378a3baf99619",
+    "docs-html.log": "64e299135577608adc563be2a8dbb3e0bc6c1eabde43baf7ea9791ac0f5bbb73"
+  },
+  "regression": {
+    "before": "Both APIs with APIC off/on: four failing subcases, AssertionError: ValueError not raised. Default external replay passes.",
+    "after": "Both APIs reject before registration or APIC recording; same owner capture ID, continued owner recording and three replays verified. Default external replay passes with THREAD_LOCAL and RELAXED modes.",
+    "normal_suite": "Three new test methods registered in TestDeterministicSortPrefix, imported by both default and debug suites.",
+    "known_test_changes_after_red": "Callback arguments explicitly bound for lint; no behavioral change to two external regression tests. Owned-capture mode test added separately."
+  },
+  "suite_results": {
+    "standalone": {
+      "passed": 184,
+      "cpu_cache_failures": 1,
+      "joined_stream_crashes": 1,
+      "total": 186,
+      "crash_exit": 139,
+      "cuda_errors": [
+        900,
+        901
+      ],
+      "method": "Full run crashed on joined-stream case; remaining cases completed in a second process with the already measured crash explicitly excluded and reported as failure."
+    },
+    "combined": {
+      "passed": 206,
+      "cpu_cache_failures": 1,
+      "total": 207,
+      "breakdown": "Six deterministic modules:126/127. Two conditional modules:80/80. Extra21 tests come from #2534."
+    },
+    "existing_foreign_scan_tests": {
+      "passed": 3,
+      "total": 3
+    },
+    "isolated_probes": {
+      "passed": 4,
+      "total": 4,
+      "scope": "force_module_load=True through both APIs; CPU ignores CUDA-only flags through both APIs, empty capture replay only."
+    }
+  },
+  "commands": {
+    "combined_deterministic": "python -m unittest -v warp.tests.deterministic.test_deterministic_backward warp.tests.deterministic.test_deterministic_counter warp.tests.deterministic.test_deterministic_graph_capture warp.tests.deterministic.test_deterministic_options warp.tests.deterministic.test_deterministic_scatter warp.tests.deterministic.test_deterministic_sort_prefix",
+    "combined_conditional": "python -m unittest -v warp.tests.test_conditional warp.tests.test_conditional_captures",
+    "html": "sphinx-build -W -b html docs docs/_build/html",
+    "checks": "pre-commit run --files warp/_src/context.py warp/_src/utils.py warp/tests/deterministic/test_deterministic_sort_prefix.py warp/tests/test_utils.py docs/user_guide/execution_and_performance/deterministic_execution.rst changelog/2308.changed.md"
+  },
+  "checks": {
+    "configured_pre_commit": "pass",
+    "ruff_0_16_10_check_and_format": "pass",
+    "html_warnings_as_errors": "pass"
+  },
+  "limitations": [
+    "Standalone joined-stream capture still needs unmerged #2534.",
+    "CPU-cache test cannot pass with this no-LLVM build; not a full green suite.",
+    "No older-driver/unsupported-conditional-node hardware run.",
+    "APIC serialization of deterministic scatter remains unsupported and explicitly tested as rejection.",
+    "Existing timing and trajectory evidence belongs to its earlier source revision; this change does not rerun timings or alter owned-capture kernels/arithmetic.",
+    "PR remains draft; DCO, runner vetting, prerequisite merge and branch cleanup remain upstream gates."
+  ]
+}
