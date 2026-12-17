@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import sys
 from typing import Literal
 
 import numpy as np
@@ -56,8 +55,6 @@ from navprobe_stage3b.phase0_schema import (
 from stage2_pkg.schema import CuptiDropQueryResult, CuptiProfileReport, CuptiTopKernel
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-HPC3_SRC = pathlib.Path("/home/corvis/PROJECTS/API/tools/hpc3/src")
-PLATFORM_CORE_SRC = pathlib.Path("/home/corvis/PROJECTS/API/libs/platform_core/src")
 HEX_A = "a" * 64
 HEX_B = "b" * 64
 HEX_C = "c" * 64
@@ -312,36 +309,19 @@ def _make_complete_positive_record() -> CapabilityProbeRecord:
     )
 
 
-def test_image_spec_and_all_hpc3_run_docs_decode_cleanly() -> None:
-    """Validate ImageSpec, Workspace template, and all 6 concrete RunSpec docs under tools/hpc3."""
-    for p in (str(HPC3_SRC), str(PLATFORM_CORE_SRC)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
-    from hpc3.contracts.image_spec import decode_image_spec
-    from hpc3.contracts.run import resolve_run
-    from hpc3.contracts.workspace import decode_workspace
+def test_image_spec_installs_warp_and_mujoco_warp_only_from_its_pinned_wheels() -> None:
+    """Warp and MuJoCo-Warp must come from the listed wheel files, never resolved from the requirement list.
 
+    The HPC3 tool decodes this spec and the job documents beside it when a job is submitted; this
+    test holds the navprobe side of the contract without importing that tool.
+    """
     img_raw = json.loads((REPO_ROOT / "contracts" / "navprobe-cu128-image-spec.json").read_text(encoding="utf-8"))
-    img_spec = decode_image_spec(img_raw)
-    assert img_spec["project"] == "navprobe-stage3b"
-    assert "warp-lang" not in [r.split("==")[0] for r in img_spec["requirements"]]
-    assert "mujoco-warp" not in [r.split("==")[0] for r in img_spec["requirements"]]
+    requirement_names = {r.split("==")[0] for r in img_raw["requirements"]}
 
-    jobs_dir = REPO_ROOT / "contracts" / "hpc3_jobs"
-    ws_raw = json.loads((jobs_dir / "workspace_template_navprobe_stage3b.json").read_text(encoding="utf-8"))
-    ws = decode_workspace(ws_raw, config_dir=jobs_dir, ledger_dir=jobs_dir)
-
-    for run_name in (
-        "phase0a_overlay_build_run.json",
-        "phase0b_probe_V100_run.json",
-        "phase0b_probe_A30_run.json",
-        "phase0b_probe_A100_run.json",
-        "phase0b_probe_L40S_run.json",
-        "phase0b_probe_RTX6000_run.json",
-    ):
-        run_raw = json.loads((jobs_dir / run_name).read_text(encoding="utf-8"))
-        job = resolve_run(ws, run_raw)
-        assert job["project"] == "navprobe-stage3b"
+    assert img_raw["project"] == "navprobe-stage3b"
+    assert {"warp-lang", "mujoco-warp", "warp_lang", "mujoco_warp"}.isdisjoint(requirement_names)
+    assert "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl" in img_raw["wheels"]
+    assert "mujoco_warp-4.1.0-py3-none-any.whl" in img_raw["wheels"]
 
 
 def test_parse_make_deps_rejects_missing_dependency() -> None:
