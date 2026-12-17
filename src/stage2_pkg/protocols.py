@@ -41,10 +41,6 @@ class WarpGraphProto(Protocol):
     _deterministic_buffer_refs: list[object]
 
 
-class WarpValueDtypeProto(Protocol):
-    _length_: int
-
-
 class WarpScatterTargetProto(Protocol):
     target_label: str
     reduce_op: int
@@ -101,37 +97,6 @@ class MjOptProto(Protocol):
 
 class MjModelWarpProto(Protocol):
     opt: MjOptProto
-
-
-class CuptiActivityProto(Protocol):
-    kind: int
-    start: int
-    end: int
-
-
-class CuptiKernelActivityProto(CuptiActivityProto, Protocol):
-    name: str
-    context_id: int
-    stream_id: int
-
-
-class CuptiMemsetActivityProto(CuptiActivityProto, Protocol):
-    value: int
-    context_id: int
-    stream_id: int
-
-
-class CuptiMemcpyActivityProto(CuptiActivityProto, Protocol):
-    copy_kind: int
-    context_id: int
-    stream_id: int
-
-
-class CFuncProto(Protocol):
-    argtypes: list[object]
-    restype: object
-
-    def __call__(self, *args: object) -> object: ...
 
 
 ScatterBufferTuple = tuple[WarpArrayProto, WarpArrayProto, WarpArrayProto, int]

@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import Field, field_validator
 
 from navprobe_stage3b.phase0_schema import Hpc3GpuModel, is_hex64
-from navprobe_stage3b.phase1_audit_csr import BaseHardwarePins, EndpointProvenancePins
+from navprobe_stage3b.phase1_audit_csr import EndpointProvenancePins
 from navprobe_stage3b.phase1_schema import Phase1FrozenContract, Phase1RolloutRecord
 from navprobe_stage3b.phase1_types import ExecutionLadderStage, StrictPhase1Model
 
@@ -550,17 +550,4 @@ def verify_and_materialize_prior_cert_receipt(
         records_by_cell=records_by_cell,
         pins_by_cell=pins_by_cell,
         cell_snapshots_by_id=cell_snapshots_by_id,
-    )
-
-
-def build_base_pins_for_source_image(
-    *,
-    source_image_sha256: str,
-    overlay_so_sha256: str,
-    driver_version: str,
-) -> BaseHardwarePins:
-    return BaseHardwarePins(
-        approved_image_sha256=source_image_sha256,
-        approved_overlay_so_sha256=overlay_so_sha256,
-        approved_driver_version=driver_version,
     )
