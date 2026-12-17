@@ -49,6 +49,14 @@ inside an `if` or `while`, pass a callable body that records the work in
 the outer capture and enable the option on that capture. Devices without
 conditional graph support retain the full-buffer path.
 
+Prefix sorting also requires Warp to own the capture. The follow-up candidate
+`4d0d255e721077099c70c1a8bd6aa8cb0f3e493e` rejects
+`external=True, deterministic_sort_prefix=True` before changing CUDA or Warp
+capture state. External integrations retain deterministic updates with the
+default option. Real CUDA tests cover both `capture_begin()` and
+`ScopedCapture()`: rejection preserves the owner's capture ID, subsequent
+recording and replay; default external scatter still matches eager results.
+
 The test build applies #2534 separately: MuJoCo-Warp's solver uses a joined
 side stream inside `capture_while()`, which requires that repair. #2608 does
 not include #2534's code.
@@ -97,7 +105,18 @@ suite ran 204 tests: 203 passed; one CPU cache test failed because the quick
 build lacks LLVM and its requested child test is not registered. The
 baseline has the same failure. Ruff 0.16.10 checks passed.
 
+The [external-capture follow-up][capture-evidence] tested the candidate above
+on the same GPU and driver. With the exact #2534 prerequisite, 206 of 207
+tests passed; the same no-LLVM CPU cache failure remains. Standalone, 184
+tests passed, that CPU test failed, and the joined-stream case crashed;
+the crash was isolated so the other cases could finish. The tests also check
+actual prefix selection across capture modes and pause/resume. Existing
+foreign-capture scan tests, configured pre-commit checks and the HTML docs
+build passed. These are compatibility results; the timing table above
+remains evidence for the earlier tested revision, not a new benchmark.
+
 [evidence]: evidence/warp-optin-prefix-20261216.json
+[capture-evidence]: evidence/warp-external-capture-20261217.json
 [previous]: evidence/warp-prefix-original-measurements-20261216.json
 [pr]: https://github.com/NVIDIA/warp/pull/2608
 [issue]: https://github.com/NVIDIA/warp/issues/2308
