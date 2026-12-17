@@ -226,7 +226,7 @@ def build_arch_overlay(
         extra_include_dirs=[],
         extra_lib_dirs=[],
     )
-    dep_res = subprocess.run(dep_cmd, capture_output=True, text=True)
+    dep_res = subprocess.run(dep_cmd, capture_output=True, text=True, check=False)
     if dep_res.returncode != 0:
         raise RuntimeError(f"nvcc -M failed (rc={dep_res.returncode}):\n{dep_res.stderr}")
     dep_raw_path.write_text(dep_res.stdout, encoding="utf-8")
@@ -239,7 +239,7 @@ def build_arch_overlay(
     ).hexdigest()
     closure_tar_sha = archive_header_closure_tar_gz(closure_paths, closure_tar_path)
 
-    comp_res = subprocess.run(compile_cmd, capture_output=True, text=True)
+    comp_res = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
     if comp_res.returncode != 0:
         raise RuntimeError(f"nvcc compile failed (rc={comp_res.returncode}):\n{comp_res.stderr}")
 

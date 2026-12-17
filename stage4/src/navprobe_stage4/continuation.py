@@ -472,7 +472,7 @@ def evaluate_v5_2_continuation_matrix(
 
         ca, ra, la = cell_by_id[e.cell_a], records[e.cell_a], loaded_live[e.cell_a]
         if e.cell_b is not None:
-            rb, lb, b_label = records[e.cell_b], loaded_live[e.cell_b], e.cell_b
+            lb, b_label = loaded_live[e.cell_b], e.cell_b
             t0_b: str | None = records[e.cell_b].t0_post_restore_eleven_field_sha256
         else:
             assert e.cell_b_archived_trace_rel_from_archives and e.cell_b_archived_trace_sha256

@@ -486,20 +486,28 @@ def build_phase1_frozen_contract() -> Phase1FrozenContract:
         track3b2_trials=t3b2_trials,
         budget_amendment=build_phase1_budget_amendment(),
         runtime_provenance_notes=(
-            "Base overlay compiler CUDA 12.8.1, observed Warp toolkit 12.9, and CUDA driver API 13.0 are "
-            "recorded as distinct provenance facts.",
+            (
+                "Base overlay compiler CUDA 12.8.1, observed Warp toolkit 12.9, and CUDA driver API 13.0 are "
+                "recorded as distinct provenance facts."
+            ),
             "Track 3B-2 timing trials are keyed by trial_spec_id + trial_uuid + slurm_job_id + pid + start_utc_iso + gpu_uuid.",
-            "Every job isolates XDG_CACHE_HOME and CUDA_CACHE_PATH under $TMPDIR (verified empty at start), "
-            "stages contract/manifest/image-record/overlay/checkpoint/scenes-tar locally under $TMPDIR/pinned_stage, "
-            "and extracts SHA-256-verified stage3a_scenes_194.tar.gz to $TMPDIR/stage3a_scenes; frozen input NPZs "
-            "and prior Track 3B-1 reference traces resolve under durable shared artifacts_root (SHA-256 verified before read).",
+            (
+                "Every job isolates XDG_CACHE_HOME and CUDA_CACHE_PATH under $TMPDIR (verified empty at start), "
+                "stages contract/manifest/image-record/overlay/checkpoint/scenes-tar locally under $TMPDIR/pinned_stage, "
+                "and extracts SHA-256-verified stage3a_scenes_194.tar.gz to $TMPDIR/stage3a_scenes; frozen input NPZs "
+                "and prior Track 3B-1 reference traces resolve under durable shared artifacts_root (SHA-256 verified before read)."
+            ),
             f"Track 3B-2 uses B={PHASE1_TIMING_BLOCKS} randomized complete blocks x {PHASE1_TIMING_STEPS} steps.",
         ),
         cleanup_policy_notes=(
-            "Archive and SHA-256-verify all task-owned outputs, frozen inputs, checkpoints, build receipts, "
-            "failed attempts, native sacct records, scripts, and cache inventories on ziggurat before cleanup.",
+            (
+                "Archive and SHA-256-verify all task-owned outputs, frozen inputs, checkpoints, build receipts, "
+                "failed attempts, native sacct records, scripts, and cache inventories on ziggurat before cleanup."
+            ),
             "Delete only dedicated /pub/wagnera3/navprobe-stage3b/ task subtree after verification.",
-            "Do NOT blanket-delete shared ~/.cache/warp/1.20.0 or ~/.nv/ComputeCache; leave shared caches "
-            "intact and record that explicit exception unless demonstrably task-owned.",
+            (
+                "Do NOT blanket-delete shared ~/.cache/warp/1.20.0 or ~/.nv/ComputeCache; leave shared caches "
+                "intact and record that explicit exception unless demonstrably task-owned."
+            ),
         ),
     )
