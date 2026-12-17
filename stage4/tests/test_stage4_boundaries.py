@@ -19,11 +19,11 @@ from navprobe_harness.cache_store import (
     snapshot_cache_dir_leaves,
     verify_isolated_caches,
 )
+from navprobe_stage4.cell_launch import run_cell_with_guards
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.eval_matrix import main as eval_main
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.guards import limits_for_host, validate_schedule_and_edges
-from navprobe_stage4.orchestrator import run_cell_with_guards
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
     verify_live_cell_record_and_artifacts,

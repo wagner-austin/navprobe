@@ -10,6 +10,11 @@ from collections.abc import Callable
 
 import pytest
 from navprobe_harness.staging import MANIFEST_NAME, stage_harness
+from navprobe_stage4.cell_launch import (
+    DEFAULT_OPENGL_DRIVER_LIB_DIR,
+    build_worker_subprocess_env,
+    run_cell_with_guards,
+)
 from navprobe_stage4.continuation import run_host_continuation_segment
 from navprobe_stage4.continuation_eval import evaluate_v5_2_continuation_matrix
 from navprobe_stage4.continuation_run3 import (
@@ -20,11 +25,6 @@ from navprobe_stage4.continuation_run3 import (
 from navprobe_stage4.continuation_run5 import verify_immutable_run5_demure_archive
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import limits_for_host, parse_nvidia_smi_csv
-from navprobe_stage4.orchestrator import (
-    DEFAULT_OPENGL_DRIVER_LIB_DIR,
-    build_worker_subprocess_env,
-    run_cell_with_guards,
-)
 from navprobe_stage4.schema import (
     GpuTelemetrySnapshot,
     Stage4CellSpec,

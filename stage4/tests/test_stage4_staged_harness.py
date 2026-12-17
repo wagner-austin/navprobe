@@ -17,8 +17,8 @@ import subprocess
 import sys
 
 from navprobe_harness.staging import MANIFEST_NAME, stage_harness
+from navprobe_stage4.cell_launch import build_worker_subprocess_env
 from navprobe_stage4.guards import limits_for_host
-from navprobe_stage4.orchestrator import build_worker_subprocess_env
 from navprobe_stage4.receipts import Stage4FailureReceipt
 from navprobe_stage4.schema import Stage4CellSpec
 from stage4_contract_fixtures import common_wheels_19, stack_def

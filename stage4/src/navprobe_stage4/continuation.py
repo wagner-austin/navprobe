@@ -17,6 +17,7 @@ from navprobe_harness.cache_store import (
 from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute_apps
 from navprobe_harness.staging import verify_staged_harness
 
+from navprobe_stage4.cell_launch import run_cell_with_guards
 from navprobe_stage4.continuation_eval import evaluate_v5_2_continuation_matrix
 from navprobe_stage4.continuation_run3 import verify_immutable_run3_archive
 from navprobe_stage4.contract_parts import (
@@ -35,7 +36,6 @@ from navprobe_stage4.guards import (
     limits_for_host,
     validate_schedule_and_edges,
 )
-from navprobe_stage4.orchestrator import run_cell_with_guards
 from navprobe_stage4.preflight import (
     STAGE4_STAGED_PACKAGES,
     extract_expected_stack_pins,

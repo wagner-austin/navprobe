@@ -489,7 +489,7 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
     """Real subprocess tests for shared host wall-clock deadline clamping AND in-flight VRAM cap termination."""
     import time
 
-    from navprobe_stage4.orchestrator import run_cell_with_guards
+    from navprobe_stage4.cell_launch import run_cell_with_guards
     from navprobe_stage4.schema import GpuTelemetrySnapshot
 
     sha = "b" * 64
