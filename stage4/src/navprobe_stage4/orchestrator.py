@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import logging
 import os
 import pathlib
 import shutil
@@ -47,6 +48,8 @@ from navprobe_stage4.schema import (
     Stage4VramStopReceipt,
 )
 from navprobe_stage4.witness import verify_and_load_frozen_input_bundle
+
+logger = logging.getLogger(__name__)
 
 
 def evaluate_edge_from_loaded(
@@ -268,6 +271,7 @@ def run_cell_with_guards(
                 try:
                     tel = telemetry_fn(limits.gpu_uuid, tel_timeout) if telemetry_fn is not None else capture_gpu_telemetry(limits.gpu_uuid, timeout_s=tel_timeout)
                 except Exception as exc:
+                    logger.exception("run_cell_with_guards: recording the exception as a failed result")
                     return _emit_vram_stop(_terminate_process_group(proc), "telemetry_exception", None, None, f"{type(exc).__name__}:{exc}")
 
                 if time.monotonic() >= effective_deadline:

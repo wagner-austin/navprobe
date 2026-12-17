@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import logging
 import math
 import pathlib
 import subprocess
@@ -25,6 +26,8 @@ from stage3_pkg.schema import (
     VramGuardResult,
     VramTelemetrySample,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -129,6 +132,7 @@ def query_vram_telemetry_strict(expected_gpu_uuid: str) -> VramTelemetrySample:
             free_mib=free,
         )
     except Exception as exc:
+        logger.exception("query_vram_telemetry_strict: recording the exception as a failed result")
         return VramTelemetrySample(
             telemetry_ok=False,
             source=f"nvidia-smi:error:{type(exc).__name__}",

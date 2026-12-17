@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import logging
 import math
 import os
 import pathlib
@@ -25,6 +26,8 @@ from navprobe_stage5.schema import (
     ResidentComputeProcess,
     VramGuardVerdict,
 )
+
+logger = logging.getLogger(__name__)
 
 VRAM_ACCOUNTING_TOLERANCE_MIB: float = 16.0
 
@@ -468,6 +471,7 @@ def run_monitored_subprocess(
                     try:
                         snap = telemetry_fn(rem)
                     except Exception as exc:
+                        logger.exception("run_monitored_subprocess: recording the exception as a failed result")
                         killed_reason = f"inflight_telemetry_exception:{type(exc).__name__}:{exc}"
                         _terminate_process_group(proc)
                         returncode = int(proc.returncode if proc.returncode is not None else -9)

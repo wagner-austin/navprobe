@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import pathlib
 import time
 
@@ -29,6 +30,8 @@ from stage3_pkg.scenes import (
     sha256_state_dict,
     snapshot_tracked_fields,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def run_cupti_probe_live(
@@ -236,6 +239,7 @@ def run_cupti_probe_live(
             error="" if ok else "; ".join(errs_cu),
         )
     except Exception as exc:
+        logger.exception("run_cupti_probe_live: recording the exception as a failed result")
         return CuptiProbeResult(
             attempted=True,
             passed=False,

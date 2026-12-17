@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import hashlib
 import importlib.metadata
+import logging
 import os
 import pathlib
 import platform
@@ -47,6 +48,8 @@ from navprobe_stage3b.phase0_schema import (
 )
 from stage2_pkg.counterexamples import run_synthetic_suite
 from stage3_pkg.provenance import query_vram_telemetry_strict
+
+logger = logging.getLogger(__name__)
 
 
 def _query_vram_reading(expected_gpu_uuid: str) -> VramReading:
@@ -210,6 +213,7 @@ def run_phase0_probe(
         dev_name = str(getattr(dev, "name", ""))
         init_ok = True
     except Exception as exc:
+        logger.exception("run_phase0_probe: recording the exception as a failed result")
         adapter_errors.append(f"warp_init_failed:{type(exc).__name__}:{exc}")
 
     def _failed_vram(reason: str) -> VramReading:
@@ -229,6 +233,7 @@ def run_phase0_probe(
         try:
             vram_pre = _query_vram_reading(dev_uuid)
         except Exception as exc:
+            logger.exception("run_phase0_probe: recording the exception as a failed result")
             msg = f"vram_pre_adapter_failed:{type(exc).__name__}:{exc}"
             adapter_errors.append(msg)
             vram_pre = _failed_vram(msg)
@@ -250,6 +255,7 @@ def run_phase0_probe(
     try:
         closure_sha, closure_count = verify_scene_closure_manifest(root_dir, scene_manifest)
     except Exception as exc:
+        logger.exception("run_phase0_probe: recording the exception as a failed result")
         adapter_errors.append(f"scene_closure_adapter_failed:{type(exc).__name__}:{exc}")
 
     overlay_so_sha = ""
@@ -259,6 +265,7 @@ def run_phase0_probe(
             overlay_so_sha = sha256_file(so_path)
             abi_ver, compiled_arch, cudart_ver = inspect_built_overlay_symbols(so_path)
         except Exception as exc:
+            logger.exception("run_phase0_probe: recording the exception as a failed result")
             adapter_errors.append(f"overlay_inspect_adapter_failed:{type(exc).__name__}:{exc}")
     else:
         adapter_errors.append(f"overlay_so_missing:{so_path}")
@@ -307,6 +314,7 @@ def run_phase0_probe(
         try:
             warp_rt = _query_warp_runtime_provenance(cudart_ver)
         except Exception as exc:
+            logger.exception("run_phase0_probe: recording the exception as a failed result")
             adapter_errors.append(f"warp_runtime_adapter_failed:{type(exc).__name__}:{exc}")
 
     slurm_ctx = SlurmNodeContext(

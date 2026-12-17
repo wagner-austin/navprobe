@@ -6,10 +6,13 @@ import ctypes
 import gzip
 import hashlib
 import json
+import logging
 import pathlib
 from dataclasses import dataclass, field
 
 from stage2_pkg.schema import CuptiDropQueryResult, CuptiProfileReport, CuptiTopKernel
+
+logger = logging.getLogger(__name__)
 
 
 def classify_cupti_event(name: str) -> str:
@@ -340,6 +343,7 @@ class LiveCuptiSession:
                         )
                     )
             except Exception as exc:
+                logger.exception("_query_drops: recording the exception as a failed result")
                 out.append(
                     CuptiDropQueryResult(
                         phase="warmup" if p_lit == "warmup" else "measured",

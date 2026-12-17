@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import pathlib
 from typing import Literal
 
@@ -47,6 +48,8 @@ from stage3_pkg.schema import SIGNED_FLOOR_THRESHOLD_M, SceneId
 from stage3_pkg.wheel_helper_kernel import record_wheel_step_witness_wp_kernel
 from stage3_pkg.witnesses import compute_moving_coll_floor_witness
 
+logger = logging.getLogger(__name__)
+
 
 def run_witness_injection_live() -> WitnessInjectionResult:
     try:
@@ -84,6 +87,7 @@ def run_witness_injection_live() -> WitnessInjectionResult:
             error="" if ok else "witness injection assertions failed",
         )
     except Exception as exc:
+        logger.exception("run_witness_injection_live: recording the exception as a failed result")
         return WitnessInjectionResult(
             attempted=True,
             passed=False,

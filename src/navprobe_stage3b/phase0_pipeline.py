@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import pathlib
 from collections.abc import Callable, Mapping
@@ -35,6 +36,8 @@ from navprobe_stage3b.phase0_schema import (
     parse_driver_major,
 )
 from stage3_pkg.schema import SIGNED_FLOOR_THRESHOLD_M
+
+logger = logging.getLogger(__name__)
 
 CAPABILITY_SCOPE_NOTE = (
     "Bounded s0..10 n=1 capability probe only; verifies finite 11-state trajectories, t0 restore, "
@@ -196,6 +199,7 @@ def _safe_sample_guard(
     try:
         return hooks.sample_stage_guard(stage)
     except Exception as exc:
+        logger.exception("_safe_sample_guard: recording the exception as a failed result")
         msg = f"{stage}_resource_sampler_exception: {type(exc).__name__}: {exc}"
         errors.append(msg)
         failed_vram = VramReading(
@@ -332,6 +336,7 @@ def execute_probe_pipeline(
         try:
             synth_passed, synth_bits_sha = hooks.run_synthetic(overlay_so_path, out_dir / f"synth_{cohort}_{gpu_model}")
         except Exception as exc:
+            logger.exception("execute_probe_pipeline: recording the exception as a failed result")
             synth_passed = False
             errors.append(f"synthetic_exception: {type(exc).__name__}: {exc}")
         g_syn = _safe_sample_guard(hooks, "synthetic", gpu_model, errors)
@@ -348,6 +353,7 @@ def execute_probe_pipeline(
         try:
             wit_res = hooks.run_witness()
         except Exception as exc:
+            logger.exception("execute_probe_pipeline: recording the exception as a failed result")
             wit_res = WitnessInjectionResult(
                 attempted=True,
                 passed=False,
@@ -368,6 +374,7 @@ def execute_probe_pipeline(
                 s_res = hooks.run_scene(sc)
                 scene_results.append(s_res)
             except Exception as exc:
+                logger.exception("execute_probe_pipeline: recording the exception as a failed result")
                 failed_stage = sc
                 errors.append(f"{sc}_exception: {type(exc).__name__}: {exc}")
                 g_sc = _safe_sample_guard(hooks, sc, gpu_model, errors)
@@ -388,6 +395,7 @@ def execute_probe_pipeline(
         try:
             cupti_res = hooks.run_cupti()
         except Exception as exc:
+            logger.exception("execute_probe_pipeline: recording the exception as a failed result")
             cupti_res = CuptiProbeResult(
                 attempted=True,
                 passed=False,
