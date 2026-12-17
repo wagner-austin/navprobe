@@ -8,7 +8,6 @@ import sys
 import numpy as np
 import pytest
 from navprobe_stage4.compare import (
-    Float32Array,
     Int32Array,
     compare_contact_multisets_csr,
     compare_traces_raw_u32,
@@ -35,7 +34,6 @@ from navprobe_stage4.witness import (
     KinematicWitnessArrays,
     compute_eleven_field_state_sha256,
     evaluate_physical_witness,
-    expected_eleven_field_shapes,
     verify_eleven_field_restore_exact,
 )
 from pydantic import ValidationError
@@ -333,10 +331,12 @@ def test_11_dual_vram_guard_gpu_lock_and_cache_isolation(tmp_path: pathlib.Path)
     assert any("total_device_used" in r for r in v_bad.reasons)
 
     # Exclusive GPU lock rejects concurrent cell
-    with exclusive_gpu_lock(tmp_path / "locks", dem_lim.gpu_uuid):
-        with pytest.raises(RuntimeError, match="already locked"):
-            with exclusive_gpu_lock(tmp_path / "locks", dem_lim.gpu_uuid):
-                pass
+    with (
+        exclusive_gpu_lock(tmp_path / "locks", dem_lim.gpu_uuid),
+        pytest.raises(RuntimeError, match="already locked"),
+        exclusive_gpu_lock(tmp_path / "locks", dem_lim.gpu_uuid),
+    ):
+        pass
 
     # Isolated cache check requires run+host+cohort layout under scratch_root/caches and empty start on cohort_first_empty
     xdg = tmp_path / "caches" / "run1" / "demure" / "OBS_DEMURE_S0" / "xdg"

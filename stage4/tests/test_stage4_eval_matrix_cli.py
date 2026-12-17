@@ -3,42 +3,17 @@
 from __future__ import annotations
 
 import pathlib
-import sys
 
 import numpy as np
 import pytest
-from navprobe_stage4.compare import (
-    Float32Array,
-    Int32Array,
-    compare_contact_multisets_csr,
-    compare_traces_raw_u32,
-    compute_float32_ulp_distance,
-)
-from navprobe_stage4.guards import (
-    evaluate_dual_vram_guard,
-    exclusive_gpu_lock,
-    limits_for_host,
-    parse_nvidia_smi_csv,
-    validate_schedule_and_edges,
-    verify_isolated_cell_caches,
-)
 from navprobe_stage4.schema import (
-    CONTINUATION_ELEVEN_FIELDS,
     SCENE_DIMS,
-    SCENE_FIELD_DIMS,
-    SHARPA_EXPECTED_TACTILE_SENSOR_DIMS,
-    TRACKED_SEVEN_FIELDS,
     Stage4CellSpec,
     Stage4EdgeSpec,
 )
 from navprobe_stage4.witness import (
-    KinematicWitnessArrays,
     compute_eleven_field_state_sha256,
-    evaluate_physical_witness,
-    expected_eleven_field_shapes,
-    verify_eleven_field_restore_exact,
 )
-from pydantic import ValidationError
 from stage4_trace_fixtures import zero_eleven_state, zero_trace
 
 
@@ -268,7 +243,7 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
     eval_argv = [
         "--contract", str(contract_p), "--expected-contract-sha256", c_sha,
         "--expected-harness-manifest-sha256", m_sha,
-        "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--out", str(out_verdicts),
+        "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets), "--archives-root", str(tmp_path), "--out", str(out_verdicts),
     ]
     assert eval_main(eval_argv) == 0
 
