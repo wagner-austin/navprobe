@@ -18,7 +18,8 @@ import sys
 
 from navprobe_harness.staging import MANIFEST_NAME, stage_harness
 from navprobe_stage4.orchestrator import build_worker_subprocess_env
-from navprobe_stage4.schema import Stage4CellSpec, Stage4FailureReceipt
+from navprobe_stage4.receipts import Stage4FailureReceipt
+from navprobe_stage4.schema import Stage4CellSpec
 
 # diphtheria's measurement GPU, as limits_for_host pins it.
 GPU_UUID = "GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4"

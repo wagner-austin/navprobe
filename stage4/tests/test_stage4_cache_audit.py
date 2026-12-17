@@ -16,6 +16,7 @@ from navprobe_harness.cache_store import (
 from navprobe_stage4.compare import Float32Array
 from navprobe_stage4.eval_matrix import main as eval_main
 from navprobe_stage4.guards import limits_for_host
+from navprobe_stage4.receipts import Stage4PreflightReceipt
 from navprobe_stage4.rollout_io import save_t0_state_npz
 from navprobe_stage4.schema import (
     PINNED_SCENE_CLOSURE_SHA256,
@@ -27,7 +28,6 @@ from navprobe_stage4.schema import (
     RuntimeProvenanceRecord,
     Stage4CellRecord,
     Stage4CellSpec,
-    Stage4PreflightReceipt,
     VramGuardVerdict,
 )
 from navprobe_stage4.witness import (

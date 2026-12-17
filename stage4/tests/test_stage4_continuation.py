@@ -14,19 +14,22 @@ from navprobe_harness.staging import MANIFEST_NAME, stage_harness
 from navprobe_stage4 import continuation as cont_mod
 from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.compare import Float32Array
-from navprobe_stage4.continuation import (
-    evaluate_v5_2_continuation_matrix,
-    run_host_continuation_segment,
-)
+from navprobe_stage4.continuation import run_host_continuation_segment
+from navprobe_stage4.continuation_eval import evaluate_v5_2_continuation_matrix
 from navprobe_stage4.continuation_run3 import (
     KNOWN_S4_FAILED_STOP_EDGE_ID,
     verify_immutable_run3_archive,
     verify_stopped_prefix_host_cache_chain,
 )
+from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
+from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import limits_for_host
-from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
-from navprobe_stage4.preflight import load_trace_npz_strict
-from navprobe_stage4.rollout_io import save_t0_state_npz
+from navprobe_stage4.receipts import (
+    Stage4PreflightReceipt,
+    Stage4TimeoutReceipt,
+    Stage4VramStopReceipt,
+)
+from navprobe_stage4.rollout_io import load_trace_npz_strict, save_t0_state_npz
 from navprobe_stage4.schema import (
     PINNED_SCENE_CLOSURE_SHA256,
     SCENE_DIMS,
@@ -39,16 +42,12 @@ from navprobe_stage4.schema import (
     Stage4CellRecord,
     Stage4CellSpec,
     Stage4EdgeSpec,
-    Stage4PreflightReceipt,
-    Stage4TimeoutReceipt,
-    Stage4VramStopReceipt,
     VramGuardVerdict,
 )
 from navprobe_stage4.witness import (
     compute_eleven_field_state_sha256,
     compute_final_seven_field_sha256,
     expected_eleven_field_shapes,
-    verify_and_load_frozen_input_bundle,
 )
 
 

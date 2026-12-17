@@ -24,10 +24,12 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
 
     from navprobe_harness.cache_store import EMPTY_CACHE_TREE_SHA256, CacheRoleId
     from navprobe_stage4.eval_matrix import main as eval_main
+    from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
     from navprobe_stage4.preflight import (
         extract_expected_stack_pins,
         verify_live_cell_record_and_artifacts,
     )
+    from navprobe_stage4.receipts import Stage4PreflightReceipt
     from navprobe_stage4.schema import (
         PINNED_SCENE_CLOSURE_SHA256,
         ExecutionPhaseId,
@@ -37,13 +39,9 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
         RuntimeProvenanceRecord,
         StackId,
         Stage4CellRecord,
-        Stage4PreflightReceipt,
         VramGuardVerdict,
     )
-    from navprobe_stage4.witness import (
-        LoadedFrozenInputs,
-        compute_final_seven_field_sha256,
-    )
+    from navprobe_stage4.witness import compute_final_seven_field_sha256
 
     dims = SCENE_DIMS["unitree_g1_with_hands"]
     steps, nworld = 100, 9

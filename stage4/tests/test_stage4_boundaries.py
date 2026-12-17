@@ -21,12 +21,14 @@ from navprobe_harness.cache_store import (
 )
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.eval_matrix import main as eval_main
+from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.guards import limits_for_host, validate_schedule_and_edges
 from navprobe_stage4.orchestrator import run_cell_with_guards
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
     verify_live_cell_record_and_artifacts,
 )
+from navprobe_stage4.receipts import Stage4FailureReceipt, Stage4PreflightReceipt
 from navprobe_stage4.rollout_io import (
     RawRolloutBundle,
     build_partial_bundle,
@@ -44,14 +46,11 @@ from navprobe_stage4.schema import (
     Stage4CellRecord,
     Stage4CellSpec,
     Stage4EdgeSpec,
-    Stage4FailureReceipt,
-    Stage4PreflightReceipt,
     VariantId,
     VramGuardVerdict,
 )
 from navprobe_stage4.witness import (
     KinematicWitnessArrays,
-    LoadedFrozenInputs,
     compute_eleven_field_state_sha256,
     compute_final_seven_field_sha256,
     expected_eleven_field_shapes,

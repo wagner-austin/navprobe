@@ -24,6 +24,10 @@ from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
 
 from navprobe_stage4.compare import Float32Array, Int32Array
+from navprobe_stage4.frozen_inputs import (
+    verify_and_load_frozen_input_bundle,
+    verify_scene_closure_manifest,
+)
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
@@ -58,9 +62,7 @@ from navprobe_stage4.witness import (
     compute_cpu_kinematic_witnesses,
     compute_final_seven_field_sha256,
     evaluate_physical_witness,
-    verify_and_load_frozen_input_bundle,
     verify_eleven_field_restore_exact,
-    verify_scene_closure_manifest,
 )
 
 

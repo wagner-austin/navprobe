@@ -7,13 +7,14 @@ import pathlib
 from collections.abc import Mapping, Sequence
 
 from navprobe_stage4.cache_audit import verify_cache_chain_rows, verify_host_cache_chain
-from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
+from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
+from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.preflight import (
-    StrictLoadedTrace,
     extract_expected_stack_pins,
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
+from navprobe_stage4.rollout_io import StrictLoadedTrace
 from navprobe_stage4.schema import (
     HostId,
     Stage4CellRecord,
@@ -21,7 +22,6 @@ from navprobe_stage4.schema import (
     Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
-from navprobe_stage4.witness import LoadedFrozenInputs
 
 KNOWN_S4_FAILED_STOP_EDGE_ID: str = "within_rep__S4_MJW401__sharpa_n1_s0_600__ALL_W__r0_vs_r1"
 

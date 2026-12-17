@@ -7,20 +7,20 @@ import pathlib
 
 from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.continuation_run3 import parse_sha256sums_file
-from navprobe_stage4.orchestrator import evaluate_edge_from_loaded
+from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
+from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.preflight import (
-    StrictLoadedTrace,
     extract_expected_stack_pins,
     sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
+from navprobe_stage4.rollout_io import StrictLoadedTrace
 from navprobe_stage4.schema import (
     Stage4CellRecord,
     Stage4CellSpec,
     Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
-from navprobe_stage4.witness import LoadedFrozenInputs
 
 
 def verify_immutable_run5_demure_archive(

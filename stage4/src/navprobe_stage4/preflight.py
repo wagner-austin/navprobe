@@ -10,7 +10,6 @@ import pathlib
 import platform
 import re
 import sys
-from dataclasses import dataclass
 
 import numpy as np
 from navprobe_harness.cache_store import (
@@ -23,21 +22,19 @@ from navprobe_harness.staging import (
     verify_staged_packages_loaded,
 )
 
-from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
+from navprobe_stage4.compare import Float32Array
+from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
+from navprobe_stage4.receipts import Stage4PreflightReceipt
+from navprobe_stage4.rollout_io import StrictLoadedTrace, load_trace_npz_strict
 from navprobe_stage4.schema import (
     CONTINUATION_ELEVEN_FIELDS,
     PINNED_SCENE_CLOSURE_SHA256,
-    SCENE_DIMS,
-    SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
     ExpectedStackPins,
-    SceneId,
     Stage4CellRecord,
     Stage4CellSpec,
-    Stage4PreflightReceipt,
 )
 from navprobe_stage4.witness import (
-    LoadedFrozenInputs,
     compute_eleven_field_state_sha256,
     compute_final_seven_field_sha256,
     expected_eleven_field_shapes,
@@ -241,118 +238,6 @@ def extract_expected_stack_pins(contract_raw: dict[str, object], stack_id: str) 
         "expected_distributions": expected_dists,
     }
     return ExpectedStackPins.model_validate_json(json.dumps(payload))
-
-
-@dataclass(frozen=True)
-class StrictLoadedTrace:
-    fields: dict[str, Float32Array]
-    logical_env_ids: tuple[int, ...]
-    applied_ctrl_seq: Float32Array
-    mj_overflow_per_step: Int32Array
-    warp_error_per_step: Int32Array
-    contact_offsets: Int32Array
-    contact_worldid_flat: Int32Array
-    contact_geom_flat: Int32Array
-    steps: int
-
-
-def load_trace_npz_strict(
-    trace_path: pathlib.Path,
-    *,
-    scene: SceneId,
-    expected_steps: int,
-    expected_nworld: int,
-    require_stage4_nefc_nacon: bool = True,
-) -> StrictLoadedTrace:
-    """Strictly load raw trace NPZ with ZERO silent dtype casting and full shape/CSR/dtype validation."""
-    if not trace_path.is_file():
-        raise FileNotFoundError(f"Trace NPZ missing: {trace_path}")
-    dims = SCENE_DIMS[scene]
-    fdims = SCENE_FIELD_DIMS[scene]
-    required = set(TRACKED_SEVEN_FIELDS) | {
-        "logical_env_ids", "applied_ctrl_seq", "mj_overflow_per_step", "warp_error_per_step",
-        "contact_offsets", "contact_worldid_flat", "contact_geom_flat",
-        "body_com_z_kin", "min_moving_coll_geom_z_tw",
-    }
-    if require_stage4_nefc_nacon:
-        required |= {"nefc_per_step", "nacon_per_step"}
-    if scene == "sharpa_wave":
-        required.add("mug_bottom_z_kin")
-
-    with np.load(str(trace_path), allow_pickle=False) as z:
-        missing = sorted(required - set(z.files))
-        if missing:
-            raise ValueError(f"{trace_path.name}: missing required arrays: {missing}")
-
-        lids_arr = np.ascontiguousarray(z["logical_env_ids"])
-        if lids_arr.dtype != np.dtype("<i4") or lids_arr.shape != (expected_nworld,):
-            raise ValueError(f"{trace_path.name}.logical_env_ids bad dtype/shape: {lids_arr.dtype} {lids_arr.shape}")
-        lids = tuple(int(x) for x in lids_arr.tolist())
-        if len(set(lids)) != expected_nworld or any(x < 0 for x in lids):
-            raise ValueError(f"{trace_path.name}.logical_env_ids invalid: {lids}")
-
-        applied_ctrl = np.ascontiguousarray(z["applied_ctrl_seq"])
-        if applied_ctrl.dtype != np.dtype("<f4") or applied_ctrl.shape != (expected_steps, expected_nworld, dims["nu"]):
-            raise ValueError(f"{trace_path.name}.applied_ctrl_seq bad dtype/shape: {applied_ctrl.dtype} {applied_ctrl.shape}")
-
-        fields: dict[str, Float32Array] = {}
-        for f in TRACKED_SEVEN_FIELDS:
-            arr = np.ascontiguousarray(z[f])
-            if arr.dtype != np.dtype("<f4") or arr.shape != (expected_steps + 1, expected_nworld, fdims[f]):
-                raise ValueError(f"{trace_path.name}.{f} bad dtype/shape: {arr.dtype} {arr.shape}")
-            fields[f] = arr
-
-        mj_m = np.ascontiguousarray(z["mj_overflow_per_step"])
-        wp_m = np.ascontiguousarray(z["warp_error_per_step"])
-        for mk, ma in (("mj_overflow_per_step", mj_m), ("warp_error_per_step", wp_m)):
-            if ma.dtype != np.dtype("<i4") or ma.shape != (expected_steps,):
-                raise ValueError(f"{trace_path.name}.{mk} bad dtype/shape: {ma.dtype} {ma.shape}")
-
-        offs = np.ascontiguousarray(z["contact_offsets"])
-        wflat = np.ascontiguousarray(z["contact_worldid_flat"])
-        gflat = np.ascontiguousarray(z["contact_geom_flat"])
-        validate_contact_csr(
-            label=trace_path.name, scene=scene, offsets=offs, worldid_flat=wflat, geom_flat=gflat,
-            steps=expected_steps, nworld=expected_nworld,
-        )
-        if require_stage4_nefc_nacon:
-            nefc = np.ascontiguousarray(z["nefc_per_step"])
-            nacon = np.ascontiguousarray(z["nacon_per_step"])
-            if nefc.dtype != np.dtype("<i4") or nefc.shape != (expected_steps, expected_nworld):
-                raise ValueError(f"{trace_path.name}.nefc_per_step bad dtype/shape: {nefc.dtype} {nefc.shape}")
-            if nacon.dtype != np.dtype("<i4") or nacon.shape != (expected_steps,):
-                raise ValueError(f"{trace_path.name}.nacon_per_step bad dtype/shape: {nacon.dtype} {nacon.shape}")
-            if bool(np.any(nefc < 0)) or bool(np.any(nefc > dims["njmax"])):
-                raise ValueError(f"{trace_path.name}.nefc_per_step out of [0, {dims['njmax']}]")
-            max_nacon = dims["nconmax"] * expected_nworld
-            if bool(np.any(nacon < 0)) or bool(np.any(nacon > max_nacon)):
-                raise ValueError(f"{trace_path.name}.nacon_per_step out of [0, {max_nacon}]")
-            csr_diffs = np.diff(offs)
-            if not bool(np.array_equal(nacon, csr_diffs)):
-                raise ValueError(f"{trace_path.name}.nacon_per_step disagrees with np.diff(contact_offsets)")
-
-        bcom = np.ascontiguousarray(z["body_com_z_kin"])
-        mgeom = np.ascontiguousarray(z["min_moving_coll_geom_z_tw"])
-        if bcom.dtype != np.dtype("<f8") or bcom.shape != (expected_steps + 1, expected_nworld, dims["nbody"] - 1):
-            raise ValueError(f"{trace_path.name}.body_com_z_kin bad dtype/shape: {bcom.dtype} {bcom.shape}")
-        if mgeom.dtype != np.dtype("<f8") or mgeom.shape != (expected_steps + 1, expected_nworld):
-            raise ValueError(f"{trace_path.name}.min_moving_coll_geom_z_tw bad dtype/shape: {mgeom.dtype} {mgeom.shape}")
-        if scene == "sharpa_wave":
-            mug_z = np.ascontiguousarray(z["mug_bottom_z_kin"])
-            if mug_z.dtype != np.dtype("<f8") or mug_z.shape != (expected_steps + 1, expected_nworld):
-                raise ValueError(f"{trace_path.name}.mug_bottom_z_kin bad dtype/shape: {mug_z.dtype} {mug_z.shape}")
-
-    return StrictLoadedTrace(
-        fields=fields,
-        logical_env_ids=lids,
-        applied_ctrl_seq=applied_ctrl,
-        mj_overflow_per_step=mj_m,
-        warp_error_per_step=wp_m,
-        contact_offsets=offs,
-        contact_worldid_flat=wflat,
-        contact_geom_flat=gflat,
-        steps=expected_steps,
-    )
 
 
 def verify_live_cell_record_and_artifacts(

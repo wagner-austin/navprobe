@@ -369,11 +369,11 @@ def test_12_zero_gpu_or_warp_modules_imported_during_cpu_tests() -> None:
 
 def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
     """Verify real 194-file scene closure, frozen input bundle, and CPU MuJoCo 4.1.0 kinematics when assets exist."""
-    from navprobe_stage4.witness import (
-        compute_cpu_kinematic_witnesses,
+    from navprobe_stage4.frozen_inputs import (
         verify_and_load_frozen_input_bundle,
         verify_scene_closure_manifest,
     )
+    from navprobe_stage4.witness import compute_cpu_kinematic_witnesses
 
     assets_root = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets")
     if not (assets_root / "scene_closure_manifest.json").is_file():
@@ -546,7 +546,7 @@ def test_16_shared_host_deadline_and_inflight_vram_termination(tmp_path: pathlib
 def test_17_strict_raw_dtype_no_float64_collapse_and_no_silent_id_intersection(tmp_path: pathlib.Path) -> None:
     """Codex counterexample: float64 1.0 vs 1+2^-30 MUST raise ValueError (no cast); mismatched logical IDs MUST raise."""
     from navprobe_stage4.compare import FloatInputArray
-    from navprobe_stage4.preflight import load_trace_npz_strict
+    from navprobe_stage4.rollout_io import load_trace_npz_strict
 
     a = zero_trace(n_frames=3, nworld=2)
     b = zero_trace(n_frames=3, nworld=2)
