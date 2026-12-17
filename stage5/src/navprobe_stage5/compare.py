@@ -214,7 +214,7 @@ def compute_iqm(values: Sequence[float]) -> float:
         raise ValueError("Cannot compute IQM of empty sequence")
     arr = np.sort(np.asarray(values, dtype=np.float64))
     n = int(arr.shape[0])
-    k = int(math.floor(0.25 * n))
+    k = math.floor(0.25 * n)
     trimmed = arr[k : n - k] if k > 0 else arr
     return float(np.mean(trimmed))
 
@@ -273,7 +273,7 @@ def bootstrap_stat_95ci(
         boot = np.median(samples, axis=1)
     elif stat_name == "iqm":
         sorted_s = np.sort(samples, axis=1)
-        k = int(math.floor(0.25 * n))
+        k = math.floor(0.25 * n)
         trimmed = sorted_s[:, k : n - k] if k > 0 else sorted_s
         boot = np.mean(trimmed, axis=1)
     else:

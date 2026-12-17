@@ -265,9 +265,10 @@ class Stage4CellSpec(StrictStage4Model):
         elif self.scene_key == "g1_n9_s0_100":
             if self.scene != "unitree_g1_with_hands" or self.nworld != 9 or self.steps != 100:
                 raise ValueError(f"{self.cell_id}: g1_n9_s0_100 mismatch")
-        if self.repeat == "r2_drift":
-            if self.stack_id != "S0_BASE" or self.execution_phase != "phase1c_diphtheria_post_intervention_drift_screen":
-                raise ValueError(f"{self.cell_id}: r2_drift allowed only in phase1c on S0_BASE")
+        if self.repeat == "r2_drift" and (
+            self.stack_id != "S0_BASE" or self.execution_phase != "phase1c_diphtheria_post_intervention_drift_screen"
+        ):
+            raise ValueError(f"{self.cell_id}: r2_drift allowed only in phase1c on S0_BASE")
         return self
 
 
@@ -299,9 +300,10 @@ class Stage4EdgeSpec(StrictStage4Model):
                 raise ValueError(f"{self.edge_id}: live edge must specify cell_b")
         if self.stratum == "single_factor_cross_version" and self.cell_b and self.cell_b.startswith("S1_CU13__"):
             raise ValueError(f"{self.edge_id}: S1_CU13 is combined_stack_cross_version, NEVER single_factor_cross_version")
-        if self.stratum == "combined_stack_cross_version":
-            if not self.cell_b or not self.cell_b.startswith("S1_CU13__"):
-                raise ValueError(f"{self.edge_id}: combined_stack_cross_version must target S1_CU13")
+        if self.stratum == "combined_stack_cross_version" and (
+            not self.cell_b or not self.cell_b.startswith("S1_CU13__")
+        ):
+            raise ValueError(f"{self.edge_id}: combined_stack_cross_version must target S1_CU13")
         return self
 
 

@@ -26,7 +26,7 @@ def parse_optional_int(raw: str) -> tuple[int | None, bool]:
         val = float(s)
         if not math.isfinite(val):
             return None, True
-        return int(round(val)), False
+        return round(val), False
     except (ValueError, OverflowError):
         return None, True
 

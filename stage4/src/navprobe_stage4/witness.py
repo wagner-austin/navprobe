@@ -439,7 +439,7 @@ def evaluate_physical_witness(
             min_body_com_z_m=-999999.0,
             min_moving_coll_geom_z_m=-999999.0,
             min_world_cum_contacts=max(0, min_world_cum_contacts),
-            errors=tuple([*errs, "nonfinite_recomputed_kinematics"]),
+            errors=(*errs, "nonfinite_recomputed_kinematics"),
         )
 
     if saved_bcom.shape != recomputed.body_com_z_kin.shape or not bool(np.allclose(saved_bcom, recomputed.body_com_z_kin, rtol=1e-5, atol=1e-5)):

@@ -244,13 +244,12 @@ def verify_train_rollouts_physical_witness(
             reset_cont_ok = False
             errors.append("transition_state_continuity_broken")
         non_done = ~done_s
-        if bool(np.any(non_done)):
-            if not (
-                np.array_equal(qp_post_s[non_done].view(np.uint32), qp_next_s[non_done].view(np.uint32))
-                and np.array_equal(qv_post_s[non_done].view(np.uint32), qv_next_s[non_done].view(np.uint32))
-            ):
-                reset_cont_ok = False
-                errors.append("non_reset_post_state_differs_from_next")
+        if bool(np.any(non_done)) and not (
+            np.array_equal(qp_post_s[non_done].view(np.uint32), qp_next_s[non_done].view(np.uint32))
+            and np.array_equal(qv_post_s[non_done].view(np.uint32), qv_next_s[non_done].view(np.uint32))
+        ):
+            reset_cont_ok = False
+            errors.append("non_reset_post_state_differs_from_next")
 
         # 4. Bind initial state, reset counters, and every post-reset state to exact PCG64([seed, w, ep_idx])
         cur_ep_idx = ep_idx_s[0].copy()
