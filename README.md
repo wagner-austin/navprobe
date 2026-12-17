@@ -30,15 +30,27 @@ performance.
 
 ## Install and check
 
-On Linux x86_64, run these commands from the root, `stage4/`, or `stage5/`:
+On Linux x86_64, with [uv](https://docs.astral.sh/uv/) installed, run from
+the root:
 
 ```sh
-uv sync --locked
-uv run --locked pytest
-uv run --locked mypy src tests
+make check
 ```
 
-Use [uv](https://docs.astral.sh/uv/) to keep each stage's environment separate.
+It runs `ruff check` over the whole repository, then for the root,
+`stage4/` and `stage5/` in turn: `mypy`, the reachability check and
+`pytest`, each in that project's own locked environment. It writes nothing
+to the tree; `make format` applies ruff's fixes.
+
+The reachability check (`tools/check_reachability.py`) reads each
+project's `reachability.toml`, which lists the modules launched directly
+and what launches them. It fails when a source module is imported by none
+of them, or when a module's `if __name__ == "__main__":` block and the
+list disagree. Code that no entrypoint reaches is deleted rather than
+kept; the Stage 2A and 3A drivers removed this way remain in the commits
+listed under [Reproduce a recorded run](#reproduce-a-recorded-run).
+
+Each stage keeps its own environment.
 The root and Stage 5 pin Warp 1.20.0 (`+cu12`), MuJoCo/MuJoCo-Warp 4.1.0 and
 NumPy 2.5.5. Stage 5 also pins CPU PyTorch 2.9.1 and Python 3.12.15.
 Stage 4 installs its orchestrator; the versions it compares run in separate
@@ -46,9 +58,9 @@ environments on the measurement host.
 
 Known check limitations:
 
-- Root `mypy` has 23 recorded errors predating the repository consolidation.
-- `tests/test_phase0_contract.py` requires a private `hpc3` checkout at a
-  fixed path; it fails if that checkout is absent.
+- `ruff check` still reports findings in the shared Stage 4 and Stage 5
+  harness modules; they are fixed together with the lift of that code into
+  one shared package.
 - Tests that require retained run archives or staged environments skip when
   those inputs are absent. A local test pass does not rerun the GPU studies.
 
