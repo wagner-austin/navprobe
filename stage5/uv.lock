@@ -241,12 +241,34 @@ wheels = [
 ]
 
 [[package]]
+name = "navprobe-harness"
+version = "0.1.0"
+source = { editable = "../harness" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy" },
+    { name = "pydantic", specifier = ">=2.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "mypy" },
+    { name = "pytest" },
+]
+
+[[package]]
 name = "navprobe-stage5"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "mujoco" },
     { name = "mujoco-warp" },
+    { name = "navprobe-harness" },
     { name = "numpy" },
     { name = "pydantic" },
     { name = "scipy" },
@@ -265,6 +287,7 @@ dev = [
 requires-dist = [
     { name = "mujoco", specifier = "==4.1.0" },
     { name = "mujoco-warp", specifier = "==4.1.0" },
+    { name = "navprobe-harness", editable = "../harness" },
     { name = "numpy", specifier = "==2.5.5" },
     { name = "pydantic", specifier = ">=2.10" },
     { name = "scipy", specifier = ">=1.14" },

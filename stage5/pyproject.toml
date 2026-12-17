@@ -11,6 +11,7 @@ requires-python = "==3.12.*"
 dependencies = [
     "mujoco==4.1.0",
     "mujoco-warp==4.1.0",
+    "navprobe-harness",
     "numpy==2.5.5",
     "pydantic>=2.10",
     "scipy>=1.14",
@@ -36,6 +37,7 @@ explicit = true
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
 warp-lang = { url = "https://github.com/NVIDIA/warp/releases/download/v1.20.0/warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl" }
+navprobe-harness = { path = "../harness", editable = true }
 
 [tool.setuptools.packages.find]
 where = ["src"]

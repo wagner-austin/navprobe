@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 # The orchestrator only. Each factor's Warp and MuJoCo-Warp run in their own
 # isolated venv, so they are not dependencies of this project.
 dependencies = [
+    "navprobe-harness",
     "numpy",
     "pydantic>=2.0",
 ]
@@ -23,6 +24,9 @@ dev = [
 
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+navprobe-harness = { path = "../harness", editable = true }
 
 [tool.setuptools.packages.find]
 where = ["src"]

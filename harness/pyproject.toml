@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "navprobe-harness"
+version = "0.1.0"
+description = "Measurement harness code shared by the NavProbe Stage 4 and Stage 5 projects"
+requires-python = ">=3.12"
+# Unpinned on purpose: each stage pins its own versions, and Stage 4 runs every
+# version factor in its own environment, so this package imposes none of them.
+# Warp is imported only inside functions that run in a stage's GPU environment.
+dependencies = [
+    "numpy",
+    "pydantic>=2.0",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest",
+]
