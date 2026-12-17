@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import pathlib
+import sys
 
 import numpy as np
 import numpy.typing as npt
@@ -44,6 +46,17 @@ from navprobe_stage3b.phase0_schema import (
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+PHASE0_HPC3_RUN_DOCS: tuple[str, ...] = (
+    "phase0a_overlay_build_run.json",
+    "phase0b_probe_V100_run.json",
+    "phase0b_probe_A30_run.json",
+    "phase0b_probe_A100_run.json",
+    "phase0b_probe_L40S_run.json",
+    "phase0b_probe_RTX6000_run.json",
+)
+_WHEEL_ONLY_PKGS = frozenset({"warp-lang", "mujoco-warp", "warp_lang", "mujoco_warp"})
+
+
 def test_image_spec_installs_warp_and_mujoco_warp_only_from_its_pinned_wheels() -> None:
     """Warp and MuJoCo-Warp must come from the listed wheel files, never resolved from the requirement list.
 
@@ -54,9 +67,39 @@ def test_image_spec_installs_warp_and_mujoco_warp_only_from_its_pinned_wheels() 
     requirement_names = {r.split("==")[0] for r in img_raw["requirements"]}
 
     assert img_raw["project"] == "navprobe-stage3b"
-    assert {"warp-lang", "mujoco-warp", "warp_lang", "mujoco_warp"}.isdisjoint(requirement_names)
+    assert _WHEEL_ONLY_PKGS.isdisjoint(requirement_names)
     assert "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl" in img_raw["wheels"]
     assert "mujoco_warp-4.1.0-py3-none-any.whl" in img_raw["wheels"]
+
+
+def test_image_spec_and_all_hpc3_run_docs_decode_cleanly() -> None:
+    """Decode ImageSpec, Workspace template, and all 6 RunSpec docs when optional hpc3 is importable."""
+    sys_path_before = list(sys.path)
+    if importlib.util.find_spec("hpc3") is None:
+        pytest.skip(
+            "optional hpc3 package is not importable in this environment; "
+            "install or expose hpc3 on PYTHONPATH to run canonical HPC3 spec/run decode checks"
+        )
+    from hpc3.contracts.image_spec import decode_image_spec
+    from hpc3.contracts.run import resolve_run
+    from hpc3.contracts.workspace import decode_workspace
+
+    img_raw = json.loads((REPO_ROOT / "contracts" / "navprobe-cu128-image-spec.json").read_text(encoding="utf-8"))
+    img_spec = decode_image_spec(img_raw)
+    assert img_spec["project"] == "navprobe-stage3b"
+    requirement_names = {r.split("==")[0] for r in img_spec["requirements"]}
+    assert _WHEEL_ONLY_PKGS.isdisjoint(requirement_names)
+
+    jobs_dir = REPO_ROOT / "contracts" / "hpc3_jobs"
+    ws_raw = json.loads((jobs_dir / "workspace_template_navprobe_stage3b.json").read_text(encoding="utf-8"))
+    ws = decode_workspace(ws_raw, config_dir=jobs_dir, ledger_dir=jobs_dir)
+
+    for run_name in PHASE0_HPC3_RUN_DOCS:
+        run_raw = json.loads((jobs_dir / run_name).read_text(encoding="utf-8"))
+        job = resolve_run(ws, run_raw)
+        assert job["project"] == "navprobe-stage3b"
+
+    assert list(sys.path) == sys_path_before
 
 
 def test_parse_make_deps_rejects_missing_dependency() -> None:
