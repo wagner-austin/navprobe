@@ -67,7 +67,7 @@ def _write_fake_scene_closure(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pat
     fsha = hashlib.sha256(f.read_bytes()).hexdigest()
     manifest_p = root_dir / "scene_closure_manifest.json"
     manifest_p.write_text(
-        json.dumps({"schema_version": "test", "file_count": 1, "files_sha256": {"dummy.xml": fsha}}),
+        json.dumps({"schema_version": 1, "generated_utc": "2026-12-11", "pins": {}, "file_count": 1, "files_sha256": {"dummy.xml": fsha}}),
         encoding="utf-8",
     )
     from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest

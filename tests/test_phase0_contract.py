@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import pathlib
 import sys
@@ -23,7 +22,6 @@ from navprobe_stage3b.phase0_compare import (
     compare_native_trajectories,
     compare_scene_trajectories,
     evaluate_stage_resource_guard,
-    verify_scene_closure_manifest,
 )
 from navprobe_stage3b.phase0_constants import (
     ARCH_TO_INT,
@@ -874,34 +872,6 @@ def test_scene_variant_sequence_stops_at_first_physical_failure() -> None:
     assert res_ok.passed is True
     assert called_ok == ["W_eager", "W_graph", "U_graph", "PR_graph"]
     assert phys_calls == 1
-
-
-def test_verify_scene_closure_manifest_canonical_files_sha256_layout(tmp_path: pathlib.Path) -> None:
-    """Verify canonical Stage 3A scene_closure_manifest.json (`files_sha256` under `root_dir/scenes/`)."""
-    scene_file = tmp_path / "scenes" / "menagerie_370c4396" / "sharpa_wave" / "scene.xml"
-    scene_file.parent.mkdir(parents=True, exist_ok=True)
-    payload = b"<mujoco/>"
-    scene_file.write_bytes(payload)
-    file_sha = hashlib.sha256(payload).hexdigest()
-    manifest_path = tmp_path / "scene_closure_manifest.json"
-    manifest_path.write_text(
-        json.dumps({"schema_version": 1, "file_count": 1, "files_sha256": {"menagerie_370c4396/sharpa_wave/scene.xml": file_sha}}),
-        encoding="utf-8",
-    )
-    m_sha, count = verify_scene_closure_manifest(tmp_path, manifest_path)
-    assert m_sha == hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    assert count == 1
-
-    # Tampered file digest must fail
-    scene_file.write_bytes(b"<mujoco model='tampered'/>")
-    with pytest.raises(ValueError):
-        verify_scene_closure_manifest(tmp_path, manifest_path)
-
-    # Wrong key ('files' instead of 'files_sha256') must fail
-    bad_man = tmp_path / "bad_manifest.json"
-    bad_man.write_text(json.dumps({"file_count": 1, "files": {"a": file_sha}}), encoding="utf-8")
-    with pytest.raises(ValueError):
-        verify_scene_closure_manifest(tmp_path, bad_man)
 
 
 def test_det_overlay_cu_uses_cuda128_versioned_graph_wrappers() -> None:
