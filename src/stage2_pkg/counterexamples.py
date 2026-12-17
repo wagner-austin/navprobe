@@ -184,24 +184,3 @@ def run_synthetic_suite(so_path: pathlib.Path, out_dir: pathlib.Path) -> dict[st
     }
     (out_dir / "synthetic_counterexamples.json").write_text(json.dumps(rep, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return rep
-
-
-def main() -> None:
-    import argparse
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--so-path", default="/home/corvis/scratch/navprobe-phase2/build/libwarp_det_overlay.so")
-    parser.add_argument("--out-dir", required=True)
-    args = parser.parse_args()
-
-    rep = run_synthetic_suite(pathlib.Path(args.so_path), pathlib.Path(args.out_dir))
-    print(
-        f"[SYNTH] all_passed={rep['all_passed']} neg_zero={rep['neg_zero_preserved']} "
-        f"ov={rep['overflow_c_plus_1_error_words']} g2={rep['g2_regressions']} g3={rep['g3_regressions']}"
-    )
-    if not bool(rep["all_passed"]):
-        raise SystemExit(2)
-
-
-if __name__ == "__main__":
-    main()

@@ -11,6 +11,12 @@ module imports it, or when it is a parent package of a reached module: importing
 ``a.b.c`` runs ``a/__init__.py`` and ``a/b/__init__.py``, and their imports run with
 them. Imports under ``if TYPE_CHECKING:`` never run and do not count.
 
+The declared entrypoints must also be exactly the modules that can be launched: every
+module with a top-level ``if __name__ == "__main__":`` block (or named ``__main__``) is
+declared, and every declared module has one, since ``python -m`` on a module without it
+runs nothing. Source files are found from each package's import spec without importing
+any package, so the check never runs package code.
+
 This is a static check. It cannot see a launch by string, which is why every launch is
 declared, and it does not show that a reached module runs correctly: each stage's
 tests and command-line smoke runs do that.
@@ -18,6 +24,8 @@ tests and command-line smoke runs do that.
 
 from __future__ import annotations
 
+import ast
+import importlib.util
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -109,6 +117,44 @@ def reached_modules(graph: grimp.ImportGraph, roots: tuple[str, ...]) -> set[str
     return reached
 
 
+def package_directories(packages: tuple[str, ...]) -> dict[str, Path]:
+    """Each top-level package's directory, found from its import spec without importing it."""
+    directories: dict[str, Path] = {}
+    for package in packages:
+        spec = importlib.util.find_spec(package)
+        if spec is None or spec.submodule_search_locations is None:
+            raise DeclarationError(f"package {package!r} is not an importable package in this environment")
+        directories[package] = Path(next(iter(spec.submodule_search_locations)))
+    return directories
+
+
+def module_source(directories: dict[str, Path], module: str) -> Path:
+    """The file that defines a module of one of the declared packages."""
+    top, *rest = module.split(".")
+    base = directories[top].joinpath(*rest)
+    return base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
+
+
+def has_main_block(module: str, source: str) -> bool:
+    """Whether running the module with ``python -m`` does anything of its own."""
+    if module.rsplit(".", 1)[-1] == "__main__":
+        return True
+    for node in ast.parse(source).body:
+        test = node.test if isinstance(node, ast.If) else None
+        if (
+            isinstance(test, ast.Compare)
+            and isinstance(test.left, ast.Name)
+            and test.left.id == "__name__"
+            and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.Eq)
+            and len(test.comparators) == 1
+            and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value == "__main__"
+        ):
+            return True
+    return False
+
+
 def check(declaration: Declaration) -> tuple[list[str], str]:
     """Return the failure lines (empty when every module is reached) and the summary line."""
     graph = grimp.build_graph(*declaration.packages, exclude_type_checking_imports=True, cache_dir=None)
@@ -117,8 +163,16 @@ def check(declaration: Declaration) -> tuple[list[str], str]:
     missing = sorted(m for m in roots if m not in graph.modules)
     if missing:
         return [f"declared entrypoint is not a module of {packages}: {m}" for m in missing], ""
+    directories = package_directories(declaration.packages)
+    launchable = {
+        m for m in graph.modules if has_main_block(m, module_source(directories, m).read_text(encoding="utf-8"))
+    }
+    failures = [f"declared entrypoint has no __main__ block, so launching it runs nothing: {m}" for m in sorted(set(roots) - launchable)]
+    failures += [
+        f"undeclared entrypoint: {m} has a __main__ block; declare what launches it or remove the block"
+        for m in sorted(launchable - set(roots))
+    ]
     reached = reached_modules(graph, roots)
-    failures = []
     for module in sorted(graph.modules - reached):
         importers = sorted(graph.find_modules_that_directly_import(module))
         via = f" (imported only by unreached {', '.join(importers)})" if importers else ""
@@ -137,10 +191,10 @@ def main(argv: list[str]) -> int:
     path = Path(argv[0])
     try:
         declaration = parse_declaration(path.read_text(encoding="utf-8"), str(path))
+        failures, summary = check(declaration)
     except DeclarationError as exc:
         print(f"REACHABILITY DECLARATION INVALID: {exc}", file=sys.stderr)
         return 2
-    failures, summary = check(declaration)
     if failures:
         print(f"REACHABILITY FAILED: {len(failures)} problem(s) in {path}", file=sys.stderr)
         for line in failures:

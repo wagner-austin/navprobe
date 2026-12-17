@@ -11,10 +11,12 @@ GUARD = pathlib.Path(__file__).resolve().parents[1] / "tools" / "check_reachabil
 
 # app.cli -> app.core -(relative)-> app.util. app.plugins.entry is reached as a root, which
 # runs app/plugins/__init__.py, whose import is the only route to app.plugins.registered.
-# app.core imports app.typed_only under TYPE_CHECKING only, which never runs.
+# app.core imports app.typed_only under TYPE_CHECKING only, which never runs. Both roots
+# have the __main__ block that makes `python -m` run them.
+MAIN_BLOCK = 'if __name__ == "__main__":\n    raise SystemExit(0)\n'
 LIVE_TREE: dict[str, str] = {
     "app/__init__.py": "",
-    "app/cli.py": "import app.core\n",
+    "app/cli.py": "import app.core\n" + MAIN_BLOCK,
     "app/core.py": (
         "from typing import TYPE_CHECKING\n"
         "from . import util\n"
@@ -24,7 +26,7 @@ LIVE_TREE: dict[str, str] = {
     "app/util.py": "",
     "app/plugins/__init__.py": "from app.plugins import registered\n",
     "app/plugins/registered.py": "",
-    "app/plugins/entry.py": "",
+    "app/plugins/entry.py": MAIN_BLOCK,
 }
 
 ROOTS = (
@@ -56,7 +58,7 @@ def _run(tmp_path: pathlib.Path, files: dict[str, str], declaration: str) -> sub
 def test_every_module_reached_through_imports_relative_imports_and_parent_packages(tmp_path: pathlib.Path) -> None:
     files = dict(LIVE_TREE)
     files["app/typed_only.py"] = "import app.util\n"
-    files["app/cli.py"] = "import app.core\nimport app.typed_only\n"
+    files["app/cli.py"] = "import app.core\nimport app.typed_only\n" + MAIN_BLOCK
     proc = _run(tmp_path, files, _declaration(ROOTS))
     assert proc.returncode == 0, proc.stderr
     # app, app.cli, app.core, app.util, app.typed_only, app.plugins, .registered, .entry
@@ -99,6 +101,37 @@ def test_declared_entrypoint_that_does_not_exist_fails(tmp_path: pathlib.Path) -
     proc = _run(tmp_path, LIVE_TREE, _declaration((*ROOTS, ("app.clii", "a typo"))))
     assert proc.returncode == 1
     assert proc.stderr.splitlines()[1:] == ["  declared entrypoint is not a module of app: app.clii"]
+
+
+def test_a_main_block_outside_the_declaration_is_an_undeclared_entrypoint(tmp_path: pathlib.Path) -> None:
+    # app.tool is reached through app.core, but its own command line is launched by nothing declared.
+    files = dict(LIVE_TREE)
+    files["app/tool.py"] = "import app.util\n" + MAIN_BLOCK
+    files["app/core.py"] = "from . import util, tool\n"
+    proc = _run(tmp_path, files, _declaration(ROOTS))
+    assert proc.returncode == 1
+    assert proc.stderr.splitlines()[1:] == [
+        "  undeclared entrypoint: app.tool has a __main__ block; declare what launches it or remove the block",
+    ]
+
+
+def test_a_declared_entrypoint_without_a_main_block_runs_nothing(tmp_path: pathlib.Path) -> None:
+    files = dict(LIVE_TREE)
+    files["app/plugins/entry.py"] = "def main() -> None:\n    pass\n"
+    proc = _run(tmp_path, files, _declaration(ROOTS))
+    assert proc.returncode == 1
+    assert proc.stderr.splitlines()[1:] == [
+        "  declared entrypoint has no __main__ block, so launching it runs nothing: app.plugins.entry",
+    ]
+
+
+def test_a_package_main_module_is_launchable_without_a_main_block(tmp_path: pathlib.Path) -> None:
+    files = dict(LIVE_TREE)
+    files["app/__main__.py"] = "import app.cli\n"
+    proc = _run(tmp_path, files, _declaration((*ROOTS, ("app.__main__", "python -m app"))))
+    assert proc.returncode == 0, proc.stderr
+    # The seven LIVE_TREE modules and app.__main__.
+    assert proc.stdout.strip() == "REACHABILITY OK: all 8 modules of app are reached from 3 declared entrypoints"
 
 
 def test_malformed_declaration_is_refused_before_any_graph_is_built(tmp_path: pathlib.Path) -> None:
