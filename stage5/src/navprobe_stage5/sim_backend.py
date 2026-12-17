@@ -16,6 +16,7 @@ from typing import Protocol
 import numpy as np
 from navprobe_harness.mujoco_model import MjModelLike, model_option_fields
 from navprobe_harness.overlay import OverlayPRSession
+from navprobe_harness.runtime_probe import format_version, loaded_cuda_library_maps
 from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
 from numpy.typing import NDArray
@@ -103,33 +104,6 @@ class VectorSimBackend(Protocol):
     def runtime_provenance(self, ppo_cfg: PpoConfig) -> RuntimeProvenanceRecord: ...
 
     def close(self) -> None: ...
-
-
-def _read_loaded_cuda_nvrtc_maps() -> tuple[str, ...]:
-    maps_path = pathlib.Path("/proc/self/maps")
-    if not maps_path.is_file():
-        return ()
-    found: set[str] = set()
-    for line in maps_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        parts = line.split()
-        if len(parts) < 6:
-            continue
-        p = parts[-1]
-        low = p.lower()
-        if any(
-            tok in low
-            for tok in ("libcuda", "libnvrtc", "libcudart", "warp.so", "libwarp_det_overlay")
-        ):
-            found.add(p)
-    return tuple(sorted(found))
-
-
-def _fmt_ver_tuple(ver: object) -> str:
-    if isinstance(ver, tuple) and len(ver) >= 2:
-        return ".".join(str(x) for x in ver)
-    if isinstance(ver, str):
-        return ver
-    return ""
 
 
 def effective_model_options_sha(
@@ -283,7 +257,7 @@ class GpuMujocoWarpBackend:
         if wp_ctx.runtime is None:
             raise RuntimeError("Warp runtime is None after wp.init()")
         self._tk_ver = int(wp_ctx.runtime.core.wp_cuda_toolkit_version())
-        self._nvrtc_ver = _fmt_ver_tuple(wp_ctx.get_nvrtc_version()) if hasattr(wp_ctx, "get_nvrtc_version") else ""
+        self._nvrtc_ver = format_version(wp_ctx.get_nvrtc_version()) if hasattr(wp_ctx, "get_nvrtc_version") else ""
 
         xml_path = resolve_wheel_scene_xml(env_cfg)
         mjm = mujoco.MjModel.from_xml_path(str(xml_path))
@@ -338,7 +312,7 @@ class GpuMujocoWarpBackend:
             live_driver=self._live_driver,
             live_tk=self._tk_ver,
             live_nvrtc=self._nvrtc_ver,
-            loaded_maps=_read_loaded_cuda_nvrtc_maps(),
+            loaded_maps=loaded_cuda_library_maps(),
             venv_root=venv_root,
         )
 
@@ -536,7 +510,7 @@ class GpuMujocoWarpBackend:
             torch_num_interop_threads=int(torch.get_num_interop_threads()),
             torch_deterministic_algorithms=bool(torch.are_deterministic_algorithms_enabled()),
             numpy_version=importlib.metadata.version("numpy"),
-            loaded_cuda_nvrtc_maps=_read_loaded_cuda_nvrtc_maps(),
+            loaded_cuda_nvrtc_maps=loaded_cuda_library_maps(),
             overlay_so_sha256=self._overlay_sha,
             overlay_abi_version=self._overlay_abi,
             mj_warn_overflow_mask=self._warn_overflow_mask,

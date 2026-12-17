@@ -17,8 +17,9 @@ import uuid
 
 import numpy as np
 from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
-from navprobe_harness.mujoco_model import MjModelLike, MjwDataLike, model_option_fields
+from navprobe_harness.mujoco_model import MjModelLike, model_option_fields
 from navprobe_harness.overlay import OverlayPRSession
+from navprobe_harness.runtime_probe import format_version, loaded_cuda_library_maps
 from navprobe_harness.scene_closure import verify_scene_closure
 from navprobe_harness.staging import verify_module_under_root
 from navprobe_harness.warp_hooks import WarpArrayLike
@@ -31,6 +32,11 @@ from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
     limits_for_host,
+)
+from navprobe_stage4.mjdata_fields import (
+    capture_eleven_fields,
+    restore_eleven_fields,
+    snapshot_seven_fields,
 )
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
@@ -46,7 +52,6 @@ from navprobe_stage4.rollout_io import (
     write_failure_receipt,
 )
 from navprobe_stage4.schema import (
-    CONTINUATION_ELEVEN_FIELDS,
     PINNED_SCENE_CLOSURE_FILES,
     PINNED_SCENE_CLOSURE_SHA256,
     TRACKED_SEVEN_FIELDS,
@@ -65,59 +70,6 @@ from navprobe_stage4.witness import (
     evaluate_physical_witness,
     verify_eleven_field_restore_exact,
 )
-
-
-def _read_loaded_cuda_nvrtc_maps() -> tuple[str, ...]:
-    maps_path = pathlib.Path("/proc/self/maps")
-    if not maps_path.is_file():
-        return ()
-    found: set[str] = set()
-    for line in maps_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        parts = line.split()
-        if len(parts) < 6:
-            continue
-        p = parts[-1]
-        low = p.lower()
-        if any(tok in low for tok in ("libcuda", "libnvrtc", "libcudart", "warp.so", "libwarp_det_overlay")):
-            found.add(p)
-    return tuple(sorted(found))
-
-
-def _fmt_ver_tuple(ver: object) -> str:
-    if isinstance(ver, tuple) and len(ver) >= 2:
-        return ".".join(str(x) for x in ver)
-    if isinstance(ver, str):
-        return ver
-    return ""
-
-
-def _capture_eleven_fields(d: object) -> dict[str, Float32Array]:
-    out: dict[str, Float32Array] = {}
-    for fname in CONTINUATION_ELEVEN_FIELDS:
-        arr = np.ascontiguousarray(getattr(d, fname).numpy())
-        if arr.dtype != np.dtype("<f4"):
-            raise ValueError(f"MjData.{fname}: expected <f4, got {arr.dtype}")
-        out[fname] = arr.copy()
-    return out
-
-
-def _restore_eleven_fields(d: MjwDataLike, state: dict[str, Float32Array]) -> None:
-    import warp as wp
-
-    for fname in CONTINUATION_ELEVEN_FIELDS:
-        dst = getattr(d, fname)
-        dst.assign(wp.array(state[fname], dtype=getattr(dst, "dtype", wp.float32)))
-    d.overflow.zero_()
-
-
-def _snapshot_seven_fields(d: object) -> dict[str, Float32Array]:
-    out: dict[str, Float32Array] = {}
-    for fname in TRACKED_SEVEN_FIELDS:
-        arr = np.ascontiguousarray(getattr(d, fname).numpy())
-        if arr.dtype != np.dtype("<f4"):
-            raise ValueError(f"MjData.{fname}: expected <f4, got {arr.dtype}")
-        out[fname] = arr.copy()
-    return out
 
 
 def _extract_effective_model_options(
@@ -242,8 +194,8 @@ def run_single_cell_live(
         )
         live_drv = drv_res.stdout.strip().splitlines()[0].strip()
         tk_int = int(wp_ctx.runtime.core.wp_cuda_toolkit_version())
-        nvrtc_ver = _fmt_ver_tuple(wp_ctx.get_nvrtc_version()) if hasattr(wp_ctx, "get_nvrtc_version") else ""
-        loaded_maps = _read_loaded_cuda_nvrtc_maps()
+        nvrtc_ver = format_version(wp_ctx.get_nvrtc_version()) if hasattr(wp_ctx, "get_nvrtc_version") else ""
+        loaded_maps = loaded_cuda_library_maps()
         verify_live_runtime_assertions(
             pins=pins, live_gpu_uuid=live_uuid, live_gpu_arch=gpu_arch, live_driver_version=live_drv,
             live_toolkit_version=tk_int, live_nvrtc_version=nvrtc_ver, loaded_maps=loaded_maps,
@@ -269,7 +221,7 @@ def run_single_cell_live(
         d.ctrl.assign(wp.array(inputs_bundle.ctrl_seq[0], dtype=wp.float32))
         mjw.forward(m, d)
         wp.synchronize()
-        pre_state = _capture_eleven_fields(d)
+        pre_state = capture_eleven_fields(d)
 
         # 6. Install PR overlay or pure-wheel observer
         t_cap0 = time.monotonic()
@@ -302,10 +254,10 @@ def run_single_cell_live(
             pure_obs.install()
 
         try:
-            _restore_eleven_fields(d, pre_state)
+            restore_eleven_fields(d, pre_state)
             mjw.step(m, d)
             wp.synchronize()
-            _restore_eleven_fields(d, pre_state)
+            restore_eleven_fields(d, pre_state)
 
             with wp.ScopedCapture() as cap:
                 mjw.step(m, d)
@@ -321,11 +273,11 @@ def run_single_cell_live(
                     )
             graph = cap.graph
             wp.synchronize()
-            _restore_eleven_fields(d, pre_state)
+            restore_eleven_fields(d, pre_state)
             wp.synchronize()
             t_cap_s = time.monotonic() - t_cap0
 
-            post_state = _capture_eleven_fields(d)
+            post_state = capture_eleven_fields(d)
             t0_path = out_dir / f"{cell.cell_id}_t0_state.npz"
             save_t0_state_npz(t0_path, pre_state, post_state)
             t0_rel_saved = t0_path.name
@@ -359,7 +311,7 @@ def run_single_cell_live(
             def _run_rollout() -> tuple[RawRolloutBundle, int]:
                 nonlocal completed_steps, t_roll_s, step_cur
                 t_roll0 = time.monotonic()
-                for f, arr in _snapshot_seven_fields(d).items():
+                for f, arr in snapshot_seven_fields(d).items():
                     trace_lists[f].append(arr)
                 for s_idx in range(cell.steps):
                     d.ctrl.assign(wp.array(inputs_bundle.ctrl_seq[s_idx], dtype=wp.float32))
@@ -373,7 +325,7 @@ def run_single_cell_live(
                     wp.capture_launch(graph)
                     wp.synchronize()
 
-                    for f, arr in _snapshot_seven_fields(d).items():
+                    for f, arr in snapshot_seven_fields(d).items():
                         trace_lists[f].append(arr)
                     nacon = int(d.nacon.numpy()[0])
                     nacon_per_step[s_idx] = nacon
@@ -449,7 +401,7 @@ def run_single_cell_live(
                     mujoco_version=importlib.metadata.version("mujoco"),
                     mujoco_warp_version=importlib.metadata.version("mujoco-warp"),
                     numpy_version=importlib.metadata.version("numpy"),
-                    loaded_cuda_nvrtc_maps=_read_loaded_cuda_nvrtc_maps(),
+                    loaded_cuda_nvrtc_maps=loaded_cuda_library_maps(),
                     overlay_so_sha256=overlay_sha_actual, overlay_abi_version=overlay_abi,
                     effective_model_options_sha256=eff_opts_sha, effective_model_options=eff_opts,
                 )
