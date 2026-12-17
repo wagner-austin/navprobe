@@ -7,7 +7,9 @@ NO_WRITES := PYTHONDONTWRITEBYTECODE=1
 
 .PHONY: check lint check-root check-harness check-stage4 check-stage5 format
 
+# The banner is the last line of a passing run; the fleet queue accepts a pass only after reading it.
 check: lint check-root check-harness check-stage4 check-stage5
+	@echo "=== ALL CHECKS PASSED ==="
 
 lint:
 	$(UV) run --locked ruff check --no-cache .
