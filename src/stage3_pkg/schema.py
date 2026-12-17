@@ -161,39 +161,3 @@ class G1SceneWitness(StrictModel):
     per_env_cum_foot_floor_contacts: tuple[int, ...]
     passed_zero_overflow: bool
     passed: bool
-
-
-class FirstMismatch(StrictModel):
-    step: int
-    env_id: int
-    field: str
-    flat_idx: int
-    a_hex: str
-    b_hex: str
-    a_val: float
-    b_val: float
-
-
-class BitwiseComparisonRecord(StrictModel):
-    label: str
-    comparison_kind: Literal["determinism_check", "control_mode_diff_diagnostic"]
-    trace_a_rel: str
-    trace_b_rel: str
-    trace_a_sha256: str
-    trace_b_sha256: str
-    compared_env_ids: tuple[int, ...]
-    compared_steps: int
-    schema_and_inputs_valid: bool
-    raw_traces_finite_and_error_free: bool
-    input_initial_state_bytes_equal: bool
-    input_ctrl_bytes_equal: bool
-    field_bit_diffs: dict[str, int]
-    total_scalar_comparisons: int
-    total_bit_diffs: int
-    byte_match: bool
-    first_mismatch: FirstMismatch | None
-    per_env_contact_count_diffs: int
-    per_env_contact_pair_multiset_diffs: int
-    contacts_match: bool
-    rejection_reasons: tuple[str, ...]
-    valid_match: bool

@@ -69,14 +69,6 @@ COHORT_EXPECTED_CUDART_MAJOR_MINOR: dict[CohortId, tuple[int, int]] = {
     "cu128": (12, 8),
 }
 
-PINNED_UPSTREAM_WHEEL_SHA256: dict[str, str] = {
-    "warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl": (
-        "85bca209cfc45db06ecbcc0cdb84cd5bf15da3db4a837de5fb78fdbc5be464fa"
-    ),
-    "mujoco_warp-4.1.0-py3-none-any.whl": (
-        "246c9268f3fb35a2ab470ea7c7ed42a38260bb92a00ac23abdd07b3db5bec2b4"
-    ),
-}
 
 PINNED_OVERLAY_UPSTREAM_HEADERS_SHA256: dict[str, str] = {
     "upstream_deterministic_cu": "e092c78963d32491dbb11c54e2730867c6e7bc33223a24076822960174719aa4",
