@@ -27,14 +27,16 @@ from navprobe_stage3b.phase1_preflight import (
 )
 from navprobe_stage3b.phase1_prior_cert import (
     TRACK1_STAGE_ORDER,
+    resolve_strictly_contained_dir,
+    resolve_strictly_contained_file,
+    validate_contiguous_stage_prefix,
+)
+from navprobe_stage3b.phase1_prior_cert_schema import (
     PriorCertifiedCellSnapshot,
     PriorCertifiedEdgeSummary,
     PriorLadderCertificationReceipt,
     ReviewedImageBridge,
     image_pair_explicitly_bridged,
-    resolve_strictly_contained_dir,
-    resolve_strictly_contained_file,
-    validate_contiguous_stage_prefix,
 )
 from navprobe_stage3b.phase1_schema import Phase1FrozenContract, Phase1RolloutRecord
 

@@ -23,12 +23,12 @@ from navprobe_stage3b.phase1_preflight import (
     load_and_verify_frozen_contract,
     sha256_file_bytes,
 )
-from navprobe_stage3b.phase1_prior_cert import (
+from navprobe_stage3b.phase1_prior_cert import verify_and_materialize_prior_cert_receipt
+from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
+from navprobe_stage3b.phase1_prior_cert_schema import (
     PriorCertBridgeOptions,
     VerifiedPriorSnapshot,
-    verify_and_materialize_prior_cert_receipt,
 )
-from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
 from navprobe_stage3b.phase1_runner import (
     capture_gpu_telemetry_snapshot,
     verify_frozen_input_bundle,

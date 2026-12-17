@@ -43,10 +43,8 @@ from navprobe_stage3b.phase1_inputs import (
     resolve_approved_input_entry,
 )
 from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
-from navprobe_stage3b.phase1_prior_cert import (
-    PriorCertBridgeOptions,
-    verify_and_materialize_prior_cert_receipt,
-)
+from navprobe_stage3b.phase1_prior_cert import verify_and_materialize_prior_cert_receipt
+from navprobe_stage3b.phase1_prior_cert_schema import PriorCertBridgeOptions
 from navprobe_stage3b.phase1_runner import (
     ALLOWED_FREE_PARTITIONS,
     enforce_execution_ladder,

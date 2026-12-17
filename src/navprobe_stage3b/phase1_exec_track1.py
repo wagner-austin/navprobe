@@ -50,10 +50,8 @@ from navprobe_stage3b.phase1_preflight import (
     verify_allocated_node_preflight_strict,
     verify_child_worker_against_job_provenance,
 )
-from navprobe_stage3b.phase1_prior_cert import (
-    PriorCertBridgeOptions,
-    VerifiedRolloutArtifactReceipt,
-)
+from navprobe_stage3b.phase1_prior_cert import VerifiedRolloutArtifactReceipt
+from navprobe_stage3b.phase1_prior_cert_schema import PriorCertBridgeOptions
 from navprobe_stage3b.phase1_runner import (
     capture_gpu_telemetry_snapshot,
     evaluate_phase1_vram_guard,

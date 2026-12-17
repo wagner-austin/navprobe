@@ -32,11 +32,13 @@ from navprobe_stage3b.phase1_inputs import (
 from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
 from navprobe_stage3b.phase1_prior_cert import (
     PreverifiedRolloutEntry,
-    ReviewedImageBridge,
     VerifiedRolloutArtifactReceipt,
     canonical_record_sha256,
-    image_pair_explicitly_bridged,
     make_preverified_rollout_entry,
+)
+from navprobe_stage3b.phase1_prior_cert_schema import (
+    ReviewedImageBridge,
+    image_pair_explicitly_bridged,
 )
 from navprobe_stage3b.phase1_schema import (
     Phase1ComparisonEdge,

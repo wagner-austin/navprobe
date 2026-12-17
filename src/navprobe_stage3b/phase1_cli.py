@@ -33,11 +33,11 @@ from navprobe_stage3b.phase1_preflight import (
     load_and_verify_frozen_contract,
     sha256_file_bytes,
 )
-from navprobe_stage3b.phase1_prior_cert import (
+from navprobe_stage3b.phase1_prior_cert_cpu import certify_prior_stages_cpu
+from navprobe_stage3b.phase1_prior_cert_schema import (
     PriorCertBridgeOptions,
     ReviewedImageBridge,
 )
-from navprobe_stage3b.phase1_prior_cert_cpu import certify_prior_stages_cpu
 from navprobe_stage3b.phase1_schema import Phase1RolloutRecord
 from navprobe_stage3b.phase1_schema_trials import Phase1TimingTrialRecord
 from navprobe_stage3b.phase1_slurm_wrappers import (

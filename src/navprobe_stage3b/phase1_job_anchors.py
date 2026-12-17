@@ -15,9 +15,7 @@ from navprobe_stage3b.phase1_inputs import (
 )
 from navprobe_stage3b.phase1_physical_witness import KinematicRecomputeFn
 from navprobe_stage3b.phase1_preflight import sha256_file_bytes
-from navprobe_stage3b.phase1_prior_cert import (
-    VerifiedPriorSnapshot,
-)
+from navprobe_stage3b.phase1_prior_cert_schema import VerifiedPriorSnapshot
 from navprobe_stage3b.phase1_schema import (
     Phase1FrozenContract,
     Phase1NodeRunProvenance,

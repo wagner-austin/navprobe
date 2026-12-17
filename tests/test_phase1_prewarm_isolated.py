@@ -25,7 +25,7 @@ from navprobe_stage3b.phase1_prewarm_schema import (
     Phase1CacheWarmupUnitReceipt,
     build_frozen_prewarm_unit_sequence,
 )
-from navprobe_stage3b.phase1_prior_cert import (
+from navprobe_stage3b.phase1_prior_cert_schema import (
     ReviewedImageBridge,
     image_pair_explicitly_bridged,
 )

@@ -34,13 +34,15 @@ from navprobe_stage3b.phase1_preflight import (
 )
 from navprobe_stage3b.phase1_prior_cert import (
     PreverifiedRolloutEntry,
-    PriorCertBridgeOptions,
-    VerifiedPriorSnapshot,
     VerifiedRolloutArtifactReceipt,
     make_preverified_rollout_entry,
     verify_and_materialize_prior_cert_receipt,
 )
 from navprobe_stage3b.phase1_prior_cert_cpu import build_input_bundle_sha_by_cell
+from navprobe_stage3b.phase1_prior_cert_schema import (
+    PriorCertBridgeOptions,
+    VerifiedPriorSnapshot,
+)
 from navprobe_stage3b.phase1_runner import enforce_execution_ladder
 from navprobe_stage3b.phase1_schema import (
     Phase1FrozenContract,

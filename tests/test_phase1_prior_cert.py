@@ -31,16 +31,18 @@ from navprobe_stage3b.phase1_inputs import FrozenInputManifest, FrozenInputManif
 from navprobe_stage3b.phase1_physical_witness import KinematicWitnessArrays
 from navprobe_stage3b.phase1_plan import build_phase1_frozen_contract
 from navprobe_stage3b.phase1_prior_cert import (
-    PriorCertBridgeOptions,
-    PriorLadderCertificationReceipt,
-    ReviewedImageBridge,
-    image_pair_explicitly_bridged,
     make_preverified_rollout_entry,
     verify_and_materialize_prior_cert_receipt,
 )
 from navprobe_stage3b.phase1_prior_cert_cpu import (
     build_input_bundle_sha_by_cell,
     certify_prior_stages_cpu,
+)
+from navprobe_stage3b.phase1_prior_cert_schema import (
+    PriorCertBridgeOptions,
+    PriorLadderCertificationReceipt,
+    ReviewedImageBridge,
+    image_pair_explicitly_bridged,
 )
 from navprobe_stage3b.phase1_schema import Phase1FrozenContract, Phase1RolloutRecord
 from navprobe_stage3b.phase1_slurm_wrappers import (
