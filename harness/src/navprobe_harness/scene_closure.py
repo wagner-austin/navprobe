@@ -43,6 +43,31 @@ class SceneClosureManifest(BaseModel):
         return self
 
 
+def _verify_listed_files(scene_root_dir: pathlib.Path, manifest: SceneClosureManifest) -> None:
+    for rel in sorted(manifest.files_sha256):
+        target = scene_root_dir / "scenes" / rel
+        if not target.is_file():
+            raise FileNotFoundError(f"Scene closure file missing: {target}")
+        actual = hashlib.sha256(target.read_bytes()).hexdigest()
+        if actual != manifest.files_sha256[rel]:
+            raise ValueError(
+                f"Scene closure SHA-256 mismatch on {rel}: {actual} != {manifest.files_sha256[rel]}"
+            )
+
+
+def verify_scene_closure_manifest(
+    scene_root_dir: pathlib.Path, manifest_path: pathlib.Path
+) -> tuple[str, int]:
+    """Verify every file the manifest lists under scene_root_dir/scenes; return its SHA-256 and file count."""
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Scene closure manifest missing: {manifest_path}")
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = SceneClosureManifest.model_validate_json(manifest_bytes)
+    _verify_listed_files(scene_root_dir, manifest)
+    return manifest_sha, manifest.file_count
+
+
 def verify_scene_closure(
     scene_root_dir: pathlib.Path, manifest_path: pathlib.Path, *, expected_sha256: str, expected_file_count: int
 ) -> tuple[str, int]:
@@ -57,11 +82,5 @@ def verify_scene_closure(
             f"Scene closure mismatch: got ({manifest_sha}, {manifest.file_count}), "
             f"expected ({expected_sha256}, {expected_file_count})"
         )
-    for rel in sorted(manifest.files_sha256):
-        target = scene_root_dir / "scenes" / rel
-        if not target.is_file():
-            raise FileNotFoundError(f"Scene closure file missing: {target}")
-        actual = hashlib.sha256(target.read_bytes()).hexdigest()
-        if actual != manifest.files_sha256[rel]:
-            raise ValueError(f"Scene closure SHA-256 mismatch on {rel}: {actual} != {manifest.files_sha256[rel]}")
+    _verify_listed_files(scene_root_dir, manifest)
     return manifest_sha, manifest.file_count
