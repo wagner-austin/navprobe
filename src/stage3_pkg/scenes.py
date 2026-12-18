@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 import warp as wp
+from navprobe_harness.wheel_kernel import accumulate_error_wp_kernel
 
 from stage2_pkg.protocols import (
     MjDataProto,
@@ -26,7 +27,6 @@ from stage2_pkg.protocols import (
 )
 from stage2_pkg.warp_runtime import attribute_replaced, stream_capture_state
 from stage3_pkg.schema import DispatchTargetAudit, SceneId
-from stage3_pkg.wheel_helper_kernel import accumulate_error_wp_kernel
 
 CORE_SIX_FIELDS: tuple[str, ...] = (
     "qpos",

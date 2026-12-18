@@ -1,18 +1,8 @@
-"""Non-deterministic dim=1 pure-Warp helper kernels for unmodified wheel W per-step error-mask witnesses."""
+"""Non-deterministic dim=1 pure-Warp helper kernel for Stage 3 unmodified wheel W step-witness history."""
 
 from __future__ import annotations
 
 import warp as wp
-
-
-@wp.kernel
-def accumulate_error_wp_kernel(
-    ov_buf: wp.array[wp.int32],
-    step_error_buf: wp.array[wp.int32],
-) -> None:
-    v = ov_buf[0]
-    if v != 0:
-        step_error_buf[0] = step_error_buf[0] | v
 
 
 @wp.kernel
