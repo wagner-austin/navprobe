@@ -40,10 +40,13 @@ from stage4_contract_fixtures import write_host_preflight
 def test_01_codegen_contract_rejects_malformed_arms_and_schedule_through_cli(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Malformed/missing arm, wrong target arch, overlay, cache reuse, or bad arm order fail closed through eval_matrix CLI."""
+    """Malformed/missing arm, empty library pins, self-repeats, missing cross-path edges, or bad env vars fail closed through CLI."""
     assets = tmp_path / "assets"
     bundle_sha, _, _, _, _ = write_frozen_sharpa_bundle(assets)
-    base_raw, _ = build_4cell_codegen_contract(bundle_sha=bundle_sha, expected_lib_sha={})
+    base_raw, _ = build_4cell_codegen_contract(
+        bundle_sha=bundle_sha,
+        expected_lib_sha={"warp.so": "a" * 64, "libcuda.so.1": "b" * 64},
+    )
 
     def _run_bad_contract(mutated: dict[str, object], name: str, exc_type: type[Exception], match: str) -> None:
         cp = tmp_path / f"{name}.json"
@@ -96,7 +99,30 @@ def test_01_codegen_contract_rejects_malformed_arms_and_schedule_through_cli(
     m7["planned_edges"][2]["triggers_stop_on_diff"] = True
     _run_bad_contract(m7, "cross_path_stop", ValidationError, "cross_path_cuda_output_observational")
 
-    # 8) Forbidden inherited CUDA JIT env vars refused by worker subprocess env builder
+    # 8) M1: omitted or empty expected_loaded_library_sha256 fails closed
+    m8a = json.loads(json.dumps(base_raw))
+    del m8a["cuda_output_path_experiment"]["expected_loaded_library_sha256"]
+    _run_bad_contract(m8a, "missing_lib_pins", ValidationError, "expected_loaded_library_sha256")
+    m8b = json.loads(json.dumps(base_raw))
+    m8b["cuda_output_path_experiment"]["expected_loaded_library_sha256"] = {}
+    _run_bad_contract(m8b, "empty_lib_pins", ValidationError, "expected_loaded_library_sha256")
+
+    # 9) M3 + R3: missing cross_path edge, self-repeat edge, archived cell_b=None, and unsupported stratum fail closed
+    m9a = json.loads(json.dumps(base_raw))
+    m9a["planned_edges"] = m9a["planned_edges"][:2]
+    _run_bad_contract(m9a, "missing_cross_path", ValidationError, "at least one cross_path_cuda_output_observational")
+    m9b = json.loads(json.dumps(base_raw))
+    m9b["planned_edges"][0]["cell_b"] = m9b["planned_edges"][0]["cell_a"]
+    _run_bad_contract(m9b, "self_repeat", ValidationError, "self-comparison edge")
+    m9c = json.loads(json.dumps(base_raw))
+    m9c["planned_edges"].append({
+        "edge_id": "bad_stratum", "stratum": "single_factor_cross_version",
+        "cell_a": "A0_PTX_r0", "cell_b": "B0_CUBIN_r0",
+        "expect_exact_match": None, "triggers_stop_on_diff": False,
+    })
+    _run_bad_contract(m9c, "bad_stratum", ValidationError, "unsupported stratum")
+
+    # 10) Forbidden inherited CUDA JIT env vars & WARP_DEBUG when disabled refused by worker subprocess env builder
     for env_var in FORBIDDEN_CUDA_JIT_ENV_VARS:
         with pytest.raises(ValueError, match=env_var):
             build_worker_subprocess_env(
@@ -108,6 +134,16 @@ def test_01_codegen_contract_rejects_malformed_arms_and_schedule_through_cli(
                 refuse_cuda_jit_env=True,
                 warp_debug=True,
             )
+    with pytest.raises(ValueError, match="WARP_DEBUG"):
+        build_worker_subprocess_env(
+            base_env={"WARP_DEBUG": "0"},
+            xdg_dir=tmp_path / "x",
+            cuda_dir=tmp_path / "c",
+            gpu_uuid="GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4",
+            harness_src_dir=tmp_path / "src",
+            refuse_cuda_jit_env=True,
+            warp_debug=False,
+        )
 
 
 def test_02_pre_init_config_order_and_wrong_effective_device_fail_closed() -> None:
@@ -138,8 +174,19 @@ def test_02_pre_init_config_order_and_wrong_effective_device_fail_closed() -> No
     def _fake_wp_init() -> None:
         observed_at_init.append((cfg.cuda_output, cfg.ptx_target_arch))
 
-    with pytest.raises(ValueError, match="WARP_DEBUG=1"):
+    with pytest.raises(ValueError, match="WARP_DEBUG='1'"):
         apply_codegen_config_before_init(cfg, arm_ptx, env={})
+    with pytest.raises(ValueError, match="WARP_DEBUG='1'"):
+        apply_codegen_config_before_init(cfg, arm_ptx, env={"WARP_DEBUG": "0"})
+
+    # M4b: Warp C++ checks getenv("WARP_DEBUG") != nullptr, so even WARP_DEBUG="0" must fail when warp_debug=False
+    arm_no_dbg = CudaOutputPathArm(arm_id="arm_a_ptx", cuda_output="ptx", ptx_target_arch=86, warp_debug=False)
+    with pytest.raises(ValueError, match="WARP_DEBUG must be unset"):
+        apply_codegen_config_before_init(cfg, arm_no_dbg, env={"WARP_DEBUG": "0"})
+    with pytest.raises(ValueError, match="WARP_DEBUG must be unset"):
+        apply_codegen_config_before_init(cfg, arm_no_dbg, env={"WARP_DEBUG": ""})
+    _abs_nd, _libs_nd, dbg_nd = apply_codegen_config_before_init(cfg, arm_no_dbg, env={})
+    assert dbg_nd is False
 
     with pytest.raises(ValueError, match="CUDA_FORCE_PTX_JIT"):
         apply_codegen_config_before_init(cfg, arm_ptx, env={"WARP_DEBUG": "1", "CUDA_FORCE_PTX_JIT": "1"})
@@ -258,12 +305,62 @@ def test_03_eval_matrix_cli_observational_vs_repeat_and_artifact_integrity(
     _populate_all(a1_neg_zero=True)
     assert eval_main(eval_argv) == 2
 
-    # Case C3: Same-arm repeat t0 11-field checkpoint diff -> rc 2, stop_triggered=True
+    # Case C3: Same-arm repeat t0 11-field checkpoint diff -> rc 2, stop_triggered=True, note='t0_mismatch' (M2!)
     _populate_all(a1_t0_ctrl_bump=0.25)
     assert eval_main(eval_argv) == 2
     payload_t0 = json.loads(out_verdicts.read_text(encoding="utf-8"))
     v_a = next(v for v in payload_t0["verdicts"] if v["edge_id"] == "within_arm_a_ptx")
     assert v_a["t0_eleven_field_matched"] is False and v_a["stop_triggered"] is True
+    assert v_a["note"] == "t0_mismatch"
+
+    # Case C4 (R1): Same-arm nefc_per_step diff -> rc 2, stop_triggered=True, concrete aux_diff reported!
+    _populate_all()
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[1], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, nefc_bump=1,
+    )
+    assert eval_main(eval_argv) == 2
+    payload_nefc = json.loads(out_verdicts.read_text(encoding="utf-8"))
+    v_nefc = next(v for v in payload_nefc["verdicts"] if v["edge_id"] == "within_arm_a_ptx")
+    assert v_nefc["stop_triggered"] is True and "aux_diff:nefc_per_step" in v_nefc["note"]
+    assert any(d["array_name"] == "nefc_per_step" for d in payload_nefc["codegen_auxiliary_array_diffs"])
+
+    # Case C5 (R1): Same-arm CPU geometry diff -> rc 2, stop_triggered=True, concrete aux_diff reported!
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[1], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, geom_bump=0.25,
+    )
+    assert eval_main(eval_argv) == 2
+    payload_geom = json.loads(out_verdicts.read_text(encoding="utf-8"))
+    v_geom = next(v for v in payload_geom["verdicts"] if v["edge_id"] == "within_arm_a_ptx")
+    assert v_geom["stop_triggered"] is True and "aux_diff:body_com_z_kin" in v_geom["note"]
+
+    # Case C6 (R1): Non-finite CPU geometry (NaN) -> fails closed!
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[1], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, geom_nan=True,
+    )
+    with pytest.raises(ValueError, match="Non-finite values detected in body_com_z_kin"):
+        eval_main(eval_argv)
+
+    # Case C7 (R1): Raw CSR order swap (identical unordered contact multiset, differing contact_geom_flat order) -> rc 2!
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[0], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, include_two_contacts=True, raw_csr_swap=False,
+    )
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[1], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, include_two_contacts=True, raw_csr_swap=True,
+    )
+    assert eval_main(eval_argv) == 2
+    payload_csr = json.loads(out_verdicts.read_text(encoding="utf-8"))
+    v_csr = next(v for v in payload_csr["verdicts"] if v["edge_id"] == "within_arm_a_ptx")
+    assert v_csr["stop_triggered"] is True and "aux_diff:contact_geom_flat" in v_csr["note"]
 
     def _restore_cell(idx: int) -> None:
         c = cells[idx]
@@ -377,6 +474,72 @@ def test_03_eval_matrix_cli_observational_vs_repeat_and_artifact_integrity(
     with pytest.raises(FileNotFoundError, match="missing preserved WARP_DEBUG"):
         eval_main(eval_argv)
 
+    # Case D10 (R2): Missing compile recipe -> fails closed
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[0], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, omit_recipe=True,
+    )
+    with pytest.raises(ValueError, match="missing required CUDA compile recipe"):
+        eval_main(eval_argv)
+
+    # Case D11 (R2): Missing generated .cu source metadata or missing .cu blob in XDG cache -> fails closed
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[0], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, omit_source_meta=True,
+    )
+    with pytest.raises(ValueError, match="generated source"):
+        eval_main(eval_argv)
+    _rec, row0 = write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[0], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, skip_source_in_xdg_cache=True,
+    )
+    chain = json.loads((run_dir / "host_cache_chain_diphtheria.json").read_text(encoding="utf-8"))
+    chain[0] = row0
+    (run_dir / "host_cache_chain_diphtheria.json").write_text(json.dumps(chain), encoding="utf-8")
+    with pytest.raises(ValueError, match="generated source .* absent from persisted XDG cache manifest"):
+        eval_main(eval_argv)
+
+    # Case D12 (R2): Unverified fallback_reason -> fails closed
+    _restore_cell(0)
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[0], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, fallback_reason_override="unverified_binary",
+    )
+    with pytest.raises(ValueError, match="unverified compile fallback_reason"):
+        eval_main(eval_argv)
+
+    # Case D13 (R2): Changed fast_math option in A1 (same-arm) or B0 (cross-arm) -> fails closed!
+    _restore_cell(0)
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[1], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, fast_math_override=True,
+    )
+    with pytest.raises(ValueError, match="Compile recipe changed"):
+        eval_main(eval_argv)
+    _restore_cell(1)
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[2], arm_id="arm_b_cubin",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, fast_math_override=True,
+    )
+    with pytest.raises(ValueError, match="Compile recipe changed"):
+        eval_main(eval_argv)
+
+    # Case D14 (R3): Repeat cells sharing identical process_uuid -> fails closed!
+    _restore_cell(2)
+    write_codegen_cell_packet(
+        tmp_path=tmp_path, run_dir=run_dir, cell=cells[1], arm_id="arm_a_ptx",
+        contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
+        ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, process_uuid_override="proc-A0_PTX_r0",
+    )
+    with pytest.raises(ValueError, match="share process_uuid"):
+        eval_main(eval_argv)
+
 
 def test_04_orchestrator_cli_arm_a_stop_prevents_arm_b_and_sets_warp_debug(
     tmp_path: pathlib.Path,
@@ -441,7 +604,14 @@ def test_04_orchestrator_cli_arm_a_stop_prevents_arm_b_and_sets_warp_debug(
         ])
     monkeypatch.delenv("CUDA_FORCE_PTX_JIT")
 
-    def _run_scenario(*, out_dir: pathlib.Path, a1_ulp_bump: int, b_ulp_bump: int) -> tuple[int, list[tuple[str, bool, bool]]]:
+    def _run_scenario(
+        *,
+        out_dir: pathlib.Path,
+        a1_ulp_bump: int = 0,
+        a1_nefc_bump: int = 0,
+        b_ulp_bump: int = 0,
+        fail_cell_rc: int | None = None,
+    ) -> tuple[int, list[tuple[str, bool, bool]]]:
         launched: list[tuple[str, bool, bool]] = []
 
         def _fake_launch(
@@ -470,6 +640,10 @@ def test_04_orchestrator_cli_arm_a_stop_prevents_arm_b_and_sets_warp_debug(
             c_base = scratch_root / "caches" / cache_run_id / cell.host / cell.cache_cohort_id
             (c_base / "xdg").mkdir(parents=True, exist_ok=True)
             (c_base / "cuda").mkdir(parents=True, exist_ok=True)
+            if fail_cell_rc is not None:
+                (c_base / "xdg" / "partial.ptx").write_bytes(make_ptx_bytes(86))
+                (c_base / "cuda" / "partial.bin").write_bytes(b"cuda-partial")
+                return fail_cell_rc, None, None
             is_a1 = cell.cell_id == "A1_PTX_r1"
             is_b = cell.cell_id.startswith("B")
             write_codegen_cell_packet(
@@ -477,6 +651,7 @@ def test_04_orchestrator_cli_arm_a_stop_prevents_arm_b_and_sets_warp_debug(
                 contract_sha=c_sha, manifest_sha=m_sha, bundle_sha=bundle_sha,
                 ctrl_seq=ctrl_seq, lids=lids, lib_hashes=lib_hashes, cache_run_id=cache_run_id,
                 qpos_ulp_bump=(a1_ulp_bump if is_a1 else (b_ulp_bump if is_b else 0)),
+                nefc_bump=(a1_nefc_bump if is_a1 else 0),
             )
             return 0, None, None
 
@@ -490,12 +665,27 @@ def test_04_orchestrator_cli_arm_a_stop_prevents_arm_b_and_sets_warp_debug(
         ])
         return rc, launched
 
-    rc_stop, launched_stop = _run_scenario(out_dir=tmp_path / "out_arm_a_stop", a1_ulp_bump=1, b_ulp_bump=0)
+    rc_stop, launched_stop = _run_scenario(out_dir=tmp_path / "out_arm_a_stop", a1_ulp_bump=1)
     assert rc_stop == 4
     assert launched_stop == [("A0_PTX_r0", True, True), ("A1_PTX_r1", True, True)]
 
+    # R1 live gate: Arm A nefc_per_step diff stops BEFORE launching Arm B!
+    rc_nefc, launched_nefc = _run_scenario(out_dir=tmp_path / "out_arm_a_nefc_stop", a1_nefc_bump=1)
+    assert rc_nefc == 4
+    assert launched_nefc == [("A0_PTX_r0", True, True), ("A1_PTX_r1", True, True)]
+
+    # M4a: Worker failure archives XDG + CUDA failure cache snapshots and blobs before returning rc 2!
+    out_fail = tmp_path / "out_worker_fail"
+    rc_fail, launched_fail = _run_scenario(out_dir=out_fail, fail_cell_rc=2)
+    assert rc_fail == 2
+    assert launched_fail == [("A0_PTX_r0", True, True)]
+    fail_xdg_tsv = out_fail / "cache_manifests" / "A0_PTX_r0_failure_xdg_leaves.tsv"
+    fail_cuda_tsv = out_fail / "cache_manifests" / "A0_PTX_r0_failure_cuda_leaves.tsv"
+    assert fail_xdg_tsv.is_file() and "partial.ptx" in fail_xdg_tsv.read_text(encoding="utf-8")
+    assert fail_cuda_tsv.is_file() and "partial.bin" in fail_cuda_tsv.read_text(encoding="utf-8")
+
     out_ok = tmp_path / "out_ok"
-    rc_ok, launched_ok = _run_scenario(out_dir=out_ok, a1_ulp_bump=0, b_ulp_bump=1)
+    rc_ok, launched_ok = _run_scenario(out_dir=out_ok, b_ulp_bump=1)
     assert rc_ok == 0
     assert launched_ok == [
         ("A0_PTX_r0", True, True),

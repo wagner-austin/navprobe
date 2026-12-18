@@ -71,6 +71,12 @@ def make_ptx_bytes(sm_arch: int = 86, comment: str = "") -> bytes:
     return f"{extra}.version 8.8\n.target sm_{sm_arch}\n.address_size 64\n.visible .entry k() {{ ret; }}\n".encode()
 
 
+def make_cu_source_bytes(comment: str = "") -> bytes:
+    """Build minimal valid generated CUDA C++ source bytes persisted beside each module binary."""
+    extra = f"// {comment}\n" if comment else ""
+    return f'{extra}extern "C" __global__ void wp_mjw_step_kernel() {{}}\n'.encode()
+
+
 def build_4cell_codegen_contract(
     *,
     bundle_sha: str,
@@ -203,13 +209,24 @@ def write_codegen_cell_packet(
     qpos_ulp_bump: int = 0,
     qvel_neg_zero: bool = False,
     t0_ctrl_bump: float = 0.0,
+    nefc_bump: int = 0,
+    geom_bump: float = 0.0,
+    geom_nan: bool = False,
+    raw_csr_swap: bool = False,
+    include_two_contacts: bool = False,
     artifact_bytes: bytes | None = None,
     artifact_filename: str | None = None,
     effective_output_override: CudaOutputFormat | None = None,
     effective_arch_override: int | None = None,
+    fast_math_override: bool = False,
+    fallback_reason_override: str = "available",
+    omit_recipe: bool = False,
+    omit_source_meta: bool = False,
+    skip_source_in_xdg_cache: bool = False,
     omit_codegen_evidence: bool = False,
     omit_logs: bool = False,
     skip_artifact_in_xdg_cache: bool = False,
+    process_uuid_override: str | None = None,
 ) -> tuple[Stage4CellRecord, dict[str, object]]:
     """Persist one synthetic Stage 4 codegen cell packet using the real cache_store writer."""
     dims = SCENE_DIMS["sharpa_wave"]
@@ -221,6 +238,25 @@ def write_codegen_cell_packet(
     if qvel_neg_zero:
         tr_fields["qvel"].view(np.uint32)[1, 0, 0] = np.uint32(0x80000000)
 
+    nefc_arr = np.zeros((steps, nworld), dtype=np.dtype("<i4"))
+    if nefc_bump != 0:
+        nefc_arr[1, 0] = np.int32(nefc_bump)
+    nacon_arr = np.zeros((steps,), dtype=np.dtype("<i4"))
+    contact_offsets = np.zeros((steps + 1,), dtype=np.dtype("<i4"))
+    contact_wids = np.zeros((0,), dtype=np.dtype("<i4"))
+    contact_geoms = np.zeros((0, 2), dtype=np.dtype("<i4"))
+    if include_two_contacts:
+        nacon_arr[0] = 2
+        contact_offsets[1:] = 2
+        contact_wids = np.zeros((2,), dtype=np.dtype("<i4"))
+        contact_geoms = np.asarray([[3, 4], [1, 2]] if raw_csr_swap else [[1, 2], [3, 4]], dtype=np.dtype("<i4"))
+
+    bcom = np.ones((steps + 1, nworld, dims["nbody"] - 1), dtype=np.dtype("<f8"))
+    if geom_bump != 0.0:
+        bcom[1, 0, 0] = np.float64(1.0 + geom_bump)
+    if geom_nan:
+        bcom[1, 0, 0] = np.float64("nan")
+
     tr_p = run_dir / f"{cell.cell_id}_trace.npz"
     np.savez(
         str(tr_p),
@@ -230,12 +266,12 @@ def write_codegen_cell_packet(
         logical_env_ids=lids, applied_ctrl_seq=ctrl_seq,
         mj_overflow_per_step=np.zeros((steps,), dtype=np.dtype("<i4")),
         warp_error_per_step=np.zeros((steps,), dtype=np.dtype("<i4")),
-        nefc_per_step=np.zeros((steps, nworld), dtype=np.dtype("<i4")),
-        nacon_per_step=np.zeros((steps,), dtype=np.dtype("<i4")),
-        contact_offsets=np.zeros((steps + 1,), dtype=np.dtype("<i4")),
-        contact_worldid_flat=np.zeros((0,), dtype=np.dtype("<i4")),
-        contact_geom_flat=np.zeros((0, 2), dtype=np.dtype("<i4")),
-        body_com_z_kin=np.ones((steps + 1, nworld, dims["nbody"] - 1), dtype=np.dtype("<f8")),
+        nefc_per_step=nefc_arr,
+        nacon_per_step=nacon_arr,
+        contact_offsets=contact_offsets,
+        contact_worldid_flat=contact_wids,
+        contact_geom_flat=contact_geoms,
+        body_com_z_kin=bcom,
         min_moving_coll_geom_z_tw=np.ones((steps + 1, nworld), dtype=np.dtype("<f8")),
         mug_bottom_z_kin=np.ones((steps + 1, nworld), dtype=np.dtype("<f8")),
     )
@@ -285,12 +321,18 @@ def write_codegen_cell_packet(
     raw_bin = artifact_bytes if artifact_bytes is not None else (
         make_ptx_bytes(arch) if fmt == "ptx" else make_cubin_bytes(arch)
     )
+    raw_src = make_cu_source_bytes()
     bin_name = artifact_filename if artifact_filename is not None else f"wp_mjw_step.sm{arch}.{fmt}"
     bin_rel = f"warp/1.20.0/{bin_name}"
+    src_rel = "warp/1.20.0/wp_mjw_step.cu"
     if not skip_artifact_in_xdg_cache:
         bin_path = post_xdg_dir / bin_rel
         bin_path.parent.mkdir(parents=True, exist_ok=True)
         bin_path.write_bytes(raw_bin)
+    if not skip_source_in_xdg_cache:
+        src_path_disk = post_xdg_dir / src_rel
+        src_path_disk.parent.mkdir(parents=True, exist_ok=True)
+        src_path_disk.write_bytes(raw_src)
 
     pre_x = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_xdg_leaves.tsv")
     pre_c = persist_cache_snapshot(cache_dir=empty_dir, out_dir=run_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_pre_cuda_leaves.tsv")
@@ -324,11 +366,27 @@ def write_codegen_cell_packet(
         output_format=actual_fmt,
         compile_arch=arch if effective_arch_override is None else effective_arch_override,
         arch_suffix="",
-        source_path=f"/scratch/caches/{cache_run_id}/{cell.host}/{cell.cache_cohort_id}/xdg/warp/1.20.0/wp_mjw_step.cu",
-        source_filename="wp_mjw_step.cu",
-        fallback_reason="available",
-        recipe=CudaCompileRecipe(
-            debug=False, optimization_level=3, verify_fp=False, fast_math=False, fuse_fp=True, lineinfo=False
+        source_path=(
+            None
+            if omit_source_meta
+            else f"/scratch/caches/{cache_run_id}/{cell.host}/{cell.cache_cohort_id}/xdg/{src_rel}"
+        ),
+        source_filename=None if omit_source_meta else "wp_mjw_step.cu",
+        source_rel=None if omit_source_meta else src_rel,
+        source_sha256=None if omit_source_meta else hashlib.sha256(raw_src).hexdigest(),
+        source_bytes=None if omit_source_meta else len(raw_src),
+        fallback_reason=fallback_reason_override,
+        recipe=(
+            None
+            if omit_recipe
+            else CudaCompileRecipe(
+                debug=False,
+                optimization_level=3,
+                verify_fp=False,
+                fast_math=fast_math_override,
+                fuse_fp=True,
+                lineinfo=False,
+            )
         ),
         ptx_meta=ptx_meta,
         cubin_meta=cubin_meta,
@@ -374,7 +432,8 @@ def write_codegen_cell_packet(
         cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
         stack_id=cell.stack_id, host=cell.host, scene_key=cell.scene_key, scene=cell.scene,
         window=cell.window, nworld=cell.nworld, steps=cell.steps, variant=cell.variant, repeat=cell.repeat,
-        process_uuid="u", pid=123, start_utc_iso="2026-12-18T00:00:00Z", end_utc_iso="2026-12-18T00:00:01Z",
+        process_uuid=process_uuid_override if process_uuid_override is not None else f"proc-{cell.cell_id}",
+        pid=123, start_utc_iso="2026-12-18T00:00:00Z", end_utc_iso="2026-12-18T00:00:01Z",
         elapsed_wall_s=1.0, compile_and_capture_wall_s=0.5, rollout_wall_s=0.5,
         input_bundle_sha256=bundle_sha, scene_closure_sha256=PINNED_SCENE_CLOSURE_SHA256,
         contract_sha256=contract_sha, harness_source_manifest_sha256=manifest_sha,
