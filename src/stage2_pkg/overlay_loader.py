@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import warp as wp
+from navprobe_harness.overlay_abi import round_workspace_slot_bytes
 
 from stage2_pkg.overlay_abi import (
     CaptureBranchStat,
@@ -18,7 +19,6 @@ from stage2_pkg.overlay_abi import (
     OverlayCDLL,
     SiteMeta,
     compute_bucket_ladder,
-    round_workspace_slot_bytes,
 )
 from stage2_pkg.protocols import (
     RunSortReduceFn,

@@ -9,21 +9,26 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+from navprobe_harness.overlay_abi import (
+    OverlayCDLL as _HarnessOverlayCDLL,
+)
+from navprobe_harness.overlay_abi import (
+    compute_pr_bucket_ladder,
+)
 
 from stage2_pkg.protocols import NDArrayI32, NDArrayI64, WarpArrayProto
 from stage2_pkg.schema import ObserveReport, ObserveSiteSummary, VariantId
 
-DEFAULT_PREFIX_LADDER: tuple[int, ...] = (
-    1024,
-    4096,
-    16384,
-    65536,
-    262144,
-    524288,
-    1048576,
-    4194304,
-    16777216,
-)
+__all__ = [
+    "CaptureBranchStat",
+    "EagerCaptureRecord",
+    "GraphObserverState",
+    "OverlayCDLL",
+    "SiteMeta",
+    "compute_bucket_ladder",
+    "inspect_retained_graph_buffers",
+    "summarize_observe_history",
+]
 
 
 def compute_bucket_ladder(capacity: int, variant: VariantId) -> list[int]:
@@ -33,52 +38,18 @@ def compute_bucket_ladder(capacity: int, variant: VariantId) -> list[int]:
     if variant == "E":
         return [capacity]
     if variant in ("P", "PR"):
-        out = [b for b in DEFAULT_PREFIX_LADDER if b < capacity]
-        out.append(capacity)
-        return out
+        return compute_pr_bucket_ladder(capacity)
     raise ValueError(f"compute_bucket_ladder only applies to E/P/PR, got {variant}")
 
 
-def round_workspace_slot_bytes(workspace_size: int) -> int:
-    """Align an immutable workspace slot to 4 KiB pages (adds at most 4095 bytes per allocation)."""
-    if workspace_size <= 0:
-        return 0
-    return ((workspace_size + 4095) // 4096) * 4096
+class OverlayCDLL(_HarnessOverlayCDLL):
+    """Stage 2 ABI v2 overlay wrapper extending the shared harness ctypes binding with observer hooks."""
 
-
-class OverlayCDLL:
-    """Strictly typed ctypes wrapper around ABI v2 libwarp_det_overlay.so."""
-
-    def __init__(self, so_path: pathlib.Path) -> None:
-        if not so_path.exists():
-            raise FileNotFoundError(f"Overlay library missing: {so_path}")
-        self.so_path = so_path
-        self.so_sha256 = hashlib.sha256(so_path.read_bytes()).hexdigest()
-        lib = ctypes.CDLL(str(so_path))
-        self.lib = lib
-
-        lib.wp_overlay_abi_version.argtypes = []
-        lib.wp_overlay_abi_version.restype = ctypes.c_int
-
-        abi = int(lib.wp_overlay_abi_version())
-        if abi != 2:
-            raise RuntimeError(f"Expected overlay ABI version 2, got {abi} from {so_path}")
-
-        lib.wp_overlay_set_stream.argtypes = [ctypes.c_uint64]
-        lib.wp_overlay_set_stream.restype = None
-
-        lib.wp_overlay_get_last_error.argtypes = []
-        lib.wp_overlay_get_last_error.restype = ctypes.c_int
-
-        lib.wp_overlay_clear_last_error.argtypes = []
-        lib.wp_overlay_clear_last_error.restype = None
-
-        lib.wp_overlay_ensure_helper_stream.argtypes = []
-        lib.wp_overlay_ensure_helper_stream.restype = ctypes.c_int
-
+    def __init__(self, so_path: pathlib.Path, expected_sha256: str | None = None) -> None:
+        super().__init__(so_path, expected_sha256=expected_sha256)
+        lib = self.lib
         lib.wp_overlay_reset_binding.argtypes = []
         lib.wp_overlay_reset_binding.restype = ctypes.c_int
-
         lib.wp_overlay_observe_record.argtypes = [
             ctypes.c_int,
             ctypes.c_int,
@@ -96,72 +67,6 @@ class OverlayCDLL:
             ctypes.c_int,
         ]
         lib.wp_overlay_observe_record.restype = ctypes.c_int
-
-        lib.wp_overlay_accumulate_error.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
-        lib.wp_overlay_accumulate_error.restype = ctypes.c_int
-
-        lib.wp_overlay_record_step_witness.argtypes = [
-            ctypes.c_uint64,
-            ctypes.c_int,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_int,
-        ]
-        lib.wp_overlay_record_step_witness.restype = ctypes.c_int
-
-        lib.wp_deterministic_sort_reduce_workspace_size.argtypes = [
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        ]
-        lib.wp_deterministic_sort_reduce_workspace_size.restype = ctypes.c_size_t
-
-        lib.wp_overlay_sort_reduce_device_checked.argtypes = [
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_int,
-            ctypes.c_uint64,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_uint64,
-            ctypes.c_size_t,
-        ]
-        lib.wp_overlay_sort_reduce_device_checked.restype = ctypes.c_int
-
-        lib.wp_deterministic_sort_reduce_captured_device.argtypes = [
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_int,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_uint64,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_uint64,
-        ]
-        lib.wp_deterministic_sort_reduce_captured_device.restype = ctypes.c_int
-
-    def check_ok(self, label: str, rc: int = 0) -> None:
-        err = int(self.lib.wp_overlay_get_last_error())
-        if rc != 0 or err != 0:
-            self.lib.wp_overlay_clear_last_error()
-            raise RuntimeError(f"Overlay error during {label}: rc={rc} last_err={err}")
 
 
 @dataclass(frozen=True)
