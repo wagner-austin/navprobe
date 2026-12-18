@@ -15,7 +15,7 @@ from navprobe_harness.staging import (
 )
 
 from navprobe_stage5.cuda_extension_schema import Stage5CudaLearnerExtension
-from navprobe_stage5.cuda_worker import run_cuda_extension_train_live
+from navprobe_stage5.cuda_worker import BackendFactory, run_cuda_extension_train_live
 from navprobe_stage5.eval_loop import execute_eval_loop
 from navprobe_stage5.io_utils import STAGE5_STAGED_PACKAGES, sha256_file
 from navprobe_stage5.loops import execute_train_loop
@@ -28,6 +28,8 @@ from navprobe_stage5.schema import (
 )
 from navprobe_stage5.sim_backend import GpuMujocoWarpBackend
 from navprobe_stage5.worker_lifecycle import (
+    TelemetryProvider,
+    default_telemetry_provider,
     finalize_worker_run,
     prepare_worker_run,
     write_worker_failure_receipt,
@@ -326,7 +328,12 @@ def _run_eval_live(
         raise
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    backend_factory: BackendFactory | None = None,
+    telemetry_fn: TelemetryProvider = default_telemetry_provider,
+) -> int:
     ap = argparse.ArgumentParser(description="Execute one Stage 5 v2 fresh-process train or eval run.")
     ap.add_argument("--mode", choices=("train", "eval"), required=True)
     ap.add_argument("--contract", type=pathlib.Path, required=True)
@@ -391,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
             scratch_root=args.scratch_root,
             assets_root=args.assets_root,
             out_dir=args.out_dir,
+            backend_factory=backend_factory,
+            telemetry_fn=telemetry_fn,
         )
         print(
             f"CUDA_EXT_TRAIN_DONE {rec_ext.run_id} dev={rec_ext.actual_learner_device} "

@@ -20,6 +20,12 @@ from navprobe_harness.gpu_host import (
 )
 from navprobe_harness.staging import verify_staged_harness
 
+from navprobe_stage5.cuda_orchestrator import (
+    build_sanitized_worker_env,
+    compute_venv_tree_sha256,
+    persist_orchestrator_failure_receipt,
+    run_cuda_extension_segment,
+)
 from navprobe_stage5.guards import (
     capture_gpu_telemetry,
     evaluate_dual_vram_guard,
@@ -39,7 +45,6 @@ from navprobe_stage5.receipts import (
 )
 from navprobe_stage5.schema import (
     EvalRunRecord,
-    FailureReceipt,
     GpuTelemetrySnapshot,
     PlannedEvalRun,
     PlannedTrainRun,
@@ -48,25 +53,7 @@ from navprobe_stage5.schema import (
     TrainRunRecord,
 )
 
-
-def compute_venv_tree_sha256(venv_root: pathlib.Path) -> tuple[int, str]:
-    """Compute full-leaf sorted SHA-256 over all regular files under venv_root/lib (excluding __pycache__/*.pyc)."""
-    lib_root = (venv_root / "lib").resolve()
-    if not lib_root.is_dir():
-        raise FileNotFoundError(f"Missing venv lib directory: {lib_root}")
-    leaves: list[tuple[str, str]] = []
-    for p in sorted(lib_root.rglob("*")):
-        if p.is_symlink() or not p.is_file():
-            continue
-        if "__pycache__" in p.parts or p.suffix == ".pyc":
-            continue
-        rel = p.relative_to(venv_root.resolve()).as_posix()
-        leaves.append((rel, hashlib.sha256(p.read_bytes()).hexdigest()))
-    leaves.sort(key=lambda pair: pair[0])
-    h = hashlib.sha256()
-    for rel, digest in leaves:
-        h.update(f"{rel}\t{digest}\n".encode())
-    return len(leaves), h.hexdigest()
+__all__ = ["compute_venv_tree_sha256", "main", "run_segment"]
 
 
 def _build_worker_env(
@@ -78,18 +65,13 @@ def _build_worker_env(
     num_threads: int,
 ) -> dict[str, str]:
     """Build sanitized worker environment stripping inherited PYTHONPATH to prevent search injection."""
-    env = dict(base_env)
-    env.pop("PYTHONPATH", None)
-    env["PYTHONPATH"] = str(harness_src)
-    env["PYTHONNOUSERSITE"] = "1"
-    env["XDG_CACHE_HOME"] = str(xdg_dir)
-    env["CUDA_CACHE_PATH"] = str(cuda_dir)
-    env["CUDA_CACHE_DISABLE"] = "0"
-    env["OMP_NUM_THREADS"] = str(num_threads)
-    env["MKL_NUM_THREADS"] = str(num_threads)
-    env["OPENBLAS_NUM_THREADS"] = str(num_threads)
-    env["PYTHONHASHSEED"] = "0"
-    return env
+    return build_sanitized_worker_env(
+        base_env=base_env,
+        xdg_dir=xdg_dir,
+        cuda_dir=cuda_dir,
+        harness_src=harness_src,
+        num_threads=num_threads,
+    )
 
 
 def _persist_orch_failure_receipt(
@@ -104,10 +86,8 @@ def _persist_orch_failure_receipt(
     stdout_log_rel: str | None = None,
     stderr_log_rel: str | None = None,
 ) -> None:
-    fail_dir = out_dir / "failures"
-    fail_dir.mkdir(parents=True, exist_ok=True)
-    rec = FailureReceipt(
-        utc_iso=datetime.datetime.now(tz=datetime.UTC).isoformat(),
+    persist_orchestrator_failure_receipt(
+        out_dir=out_dir,
         segment=segment,
         item_id=item_id,
         failed_phase=failed_phase,
@@ -116,9 +96,6 @@ def _persist_orch_failure_receipt(
         killed_reason=killed_reason,
         stdout_log_rel=stdout_log_rel,
         stderr_log_rel=stderr_log_rel,
-    )
-    (fail_dir / f"{item_id}_orchestrator_failure_receipt.json").write_text(
-        rec.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
 
 
@@ -426,7 +403,11 @@ def run_segment(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Execute one Stage 5 v2 segment on diphtheria.")
-    ap.add_argument("--segment", choices=("seg1_none_and_pr", "seg2_all_w", "seg3_heldout_eval"), required=True)
+    ap.add_argument(
+        "--segment",
+        choices=("seg1_none_and_pr", "seg2_all_w", "seg3_heldout_eval", "cuda_closed_loop"),
+        required=True,
+    )
     ap.add_argument("--contract", type=pathlib.Path, required=True)
     ap.add_argument("--expected-contract-sha256", type=str, required=True)
     ap.add_argument("--harness-root", type=pathlib.Path, required=True)
@@ -435,7 +416,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scratch-root", type=pathlib.Path, required=True)
     ap.add_argument("--assets-root", type=pathlib.Path, required=True)
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
+    ap.add_argument("--cuda-extension", action="append", type=pathlib.Path, default=None)
+    ap.add_argument("--expected-cuda-extension-sha256", action="append", type=str, default=None)
     args = ap.parse_args(argv)
+
+    if args.segment == "cuda_closed_loop":
+        if not args.cuda_extension or not args.expected_cuda_extension_sha256:
+            raise ValueError(
+                "--segment cuda_closed_loop requires --cuda-extension and "
+                "--expected-cuda-extension-sha256"
+            )
+        chain_p = run_cuda_extension_segment(
+            contract_path=args.contract,
+            expected_contract_sha256=args.expected_contract_sha256,
+            extension_paths=args.cuda_extension,
+            expected_extension_sha256s=args.expected_cuda_extension_sha256,
+            harness_root=args.harness_root,
+            harness_manifest=args.harness_manifest,
+            expected_harness_manifest_sha256=args.expected_harness_manifest_sha256,
+            scratch_root=args.scratch_root,
+            assets_root=args.assets_root,
+            out_dir=args.out_dir,
+        )
+        print(f"SEGMENT_DONE cuda_closed_loop cache_chain={chain_p}")
+        return 0
+
+    if args.cuda_extension is not None or args.expected_cuda_extension_sha256 is not None:
+        raise ValueError(
+            "--cuda-extension and --expected-cuda-extension-sha256 are supported only "
+            "with --segment cuda_closed_loop"
+        )
 
     seg: SegmentId = (
         "seg1_none_and_pr"

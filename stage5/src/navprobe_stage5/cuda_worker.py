@@ -15,10 +15,11 @@ from navprobe_stage5.cuda_extension_schema import (
     Stage5CudaLearnerExtension,
 )
 from navprobe_stage5.io_utils import sha256_file
+from navprobe_stage5.learner_observer import DiskLearnerStateObserver
 from navprobe_stage5.learner_runtime import (
-    DiskLearnerStateObserver,
     LearnerRuntimeConfig,
     optimizer_flags_record,
+    verify_explicit_cuda_runtime_available,
 )
 from navprobe_stage5.loops import execute_train_loop
 from navprobe_stage5.runtime_pins import collect_loaded_runtime_library_hashes
@@ -94,6 +95,17 @@ def run_cuda_extension_train_live(
             expected_sha256=extension.initial_checkpoint_sha256,
             label="initial u00 checkpoint",
         )
+        runtime_cfg = LearnerRuntimeConfig(
+            device_mode=extension.learner_device,
+            seed=extension.seed,
+            torch_version=extension.torch_version,
+            torch_cuda_version=extension.torch_cuda_version,
+            cublas_workspace_config=extension.cublas_workspace_config,
+            cuda_memory_fraction=extension.cuda_memory_fraction,
+        )
+        if extension.learner_device == "cuda":
+            phase = "cuda_runtime_check"
+            verify_explicit_cuda_runtime_available(runtime_cfg)
 
         phase = "preflight"
         pre_ctx = prepare_worker_run(
@@ -111,20 +123,20 @@ def run_cuda_extension_train_live(
             expected_venv_installed_tree_sha256=extension.venv_installed_tree_sha256,
             telemetry_fn=telemetry_fn,
         )
+        if (
+            pre_ctx.telemetry_pre.mem_used_mib is None
+            or pre_ctx.telemetry_pre.mem_used_mib > extension.preflight_max_used_mib
+        ):
+            raise RuntimeError(
+                f"Prelaunch VRAM used {pre_ctx.telemetry_pre.mem_used_mib} MiB "
+                f"> extension preflight_max_used_mib {extension.preflight_max_used_mib:.1f} MiB"
+            )
 
         ext_env_cfg = contract.env.model_copy(
             update={
                 "num_updates": extension.num_updates,
                 "checkpoint_updates": extension.checkpoint_updates,
             }
-        )
-        runtime_cfg = LearnerRuntimeConfig(
-            device_mode=extension.learner_device,
-            seed=extension.seed,
-            torch_version=extension.torch_version,
-            torch_cuda_version=extension.torch_cuda_version,
-            cublas_workspace_config=extension.cublas_workspace_config,
-            cuda_memory_fraction=extension.cuda_memory_fraction,
         )
 
         phase = "gpu_init"

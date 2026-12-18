@@ -11,8 +11,8 @@ import numpy as np
 import torch
 
 from navprobe_stage5.io_utils import HealthAbortError, write_failure_receipt
+from navprobe_stage5.learner_observer import DiskLearnerStateObserver
 from navprobe_stage5.learner_runtime import (
-    DiskLearnerStateObserver,
     LearnerRuntimeConfig,
     compute_policy_params_sha256,
 )

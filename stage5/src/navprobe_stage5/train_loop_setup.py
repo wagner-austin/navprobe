@@ -13,9 +13,11 @@ from numpy.typing import NDArray
 
 from navprobe_stage5.env_spec import extract_humanoid_obs, generate_batch_reset_states
 from navprobe_stage5.io_utils import save_deterministic_npz, sha256_file
-from navprobe_stage5.learner_runtime import (
+from navprobe_stage5.learner_observer import (
     DiskLearnerStateObserver,
     LearnerObservationSummary,
+)
+from navprobe_stage5.learner_runtime import (
     LearnerRuntimeConfig,
     build_explicit_adam_optimizer,
     checkpoint_metadata_arrays,

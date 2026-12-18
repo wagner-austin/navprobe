@@ -253,6 +253,7 @@ def run_monitored_subprocess(
     poll_interval_s: float = 1.0,
     stdout_log_path: pathlib.Path | None = None,
     stderr_log_path: pathlib.Path | None = None,
+    telemetry_log_path: pathlib.Path | None = None,
 ) -> MonitoredSubprocessResult:
     """Run child in its own process group, writing stdout/stderr directly to files (zero PIPE deadlock) with 1 Hz guard."""
     if watchdog_s <= 0.0:
@@ -269,6 +270,8 @@ def run_monitored_subprocess(
         err_p = stderr_log_path
         out_p.parent.mkdir(parents=True, exist_ok=True)
         err_p.parent.mkdir(parents=True, exist_ok=True)
+    if telemetry_log_path is not None:
+        telemetry_log_path.parent.mkdir(parents=True, exist_ok=True)
 
     t0 = time.monotonic()
     killed_reason: str | None = None
@@ -300,6 +303,9 @@ def run_monitored_subprocess(
                         killed_reason = f"inflight_telemetry_exception:{type(exc).__name__}:{exc}"
                         break
                     samples += 1
+                    if telemetry_log_path is not None:
+                        with telemetry_log_path.open("a", encoding="utf-8") as ftel:
+                            ftel.write(snap.model_dump_json() + "\n")
                     if not snap.telemetry_ok or snap.mem_used_mib is None:
                         killed_reason = f"inflight_telemetry_unhealthy:{snap.error}"
                         break

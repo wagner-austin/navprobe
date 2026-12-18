@@ -67,6 +67,9 @@ class Stage5CudaLearnerExtension(StrictModel):
     initial_checkpoint_sha256: Sha256Hex
     expected_scene_xml_sha256: Sha256Hex
     expected_overlay_so_sha256: Sha256Hex | None = None
+    per_run_watchdog_s: int = Field(default=600, ge=1)
+    aggregate_wall_cap_s: int = Field(default=1200, ge=1)
+    preflight_max_used_mib: float = Field(default=512.0, gt=0.0)
 
     @model_validator(mode="after")
     def _validate_mode_invariants(self) -> Stage5CudaLearnerExtension:
@@ -94,6 +97,11 @@ class Stage5CudaLearnerExtension(StrictModel):
             raise ValueError("variant='ALL_PR' requires expected_overlay_so_sha256")
         if self.variant != "ALL_PR" and self.expected_overlay_so_sha256 is not None:
             raise ValueError(f"variant={self.variant!r} must set expected_overlay_so_sha256=None")
+        if self.aggregate_wall_cap_s < self.per_run_watchdog_s:
+            raise ValueError(
+                f"aggregate_wall_cap_s ({self.aggregate_wall_cap_s}) "
+                f"must be >= per_run_watchdog_s ({self.per_run_watchdog_s})"
+            )
         return self
 
 
