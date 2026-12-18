@@ -253,7 +253,7 @@ class Stage4Contract(StrictStage4Model):
     common_transitive_wheels_19: Annotated[tuple[ContractWheel, ...], Field(min_length=19, max_length=19)]
     stacks: tuple[ContractStack, ...] = Field(min_length=1)
     planned_cells: tuple[Stage4CellSpec, ...] = Field(min_length=1)
-    planned_edges: tuple[Stage4EdgeSpec, ...] = ()
+    planned_edges: tuple[Stage4EdgeSpec, ...]
 
     # Continuation bindings and segments (present in v5.2..v5.2.3 contracts)
     immutable_run3_bindings: Run3Bindings | None = None
