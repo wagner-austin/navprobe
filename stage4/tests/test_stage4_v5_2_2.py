@@ -23,10 +23,12 @@ from navprobe_stage4.continuation_run3 import (
     verify_immutable_run4_phase1c_archive,
 )
 from navprobe_stage4.continuation_run5 import verify_immutable_run5_demure_archive
+from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import limits_for_host, parse_nvidia_smi_csv
 from navprobe_stage4.schema import (
     GpuTelemetrySnapshot,
+    Stage4CellRecord,
     Stage4CellSpec,
     Stage4EdgeSpec,
 )
@@ -35,6 +37,7 @@ from stage4_contract_fixtures import (
     LAVENDER_SEGMENT,
     P1C_SEGMENT,
     archive_bindings,
+    archived_a30_record,
     continuation_segment,
     sha256_file,
     write_host_preflight,
@@ -169,8 +172,8 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
     cont_dir = fx["cont_dir"]
     cpath_base = fx["cpath"]
     assert isinstance(assets, pathlib.Path) and isinstance(run3_dir, pathlib.Path) and isinstance(cont_dir, pathlib.Path) and isinstance(cpath_base, pathlib.Path)
-    c4, c_dem, c_lav = fx["c4"], fx["c_dem"], fx["c_lav"]
-    assert isinstance(c4, Stage4CellSpec) and isinstance(c_dem, Stage4CellSpec) and isinstance(c_lav, Stage4CellSpec)
+    c0, c4, c_dem, c_lav = fx["c0"], fx["c4"], fx["c_dem"], fx["c_lav"]
+    assert isinstance(c0, Stage4CellSpec) and isinstance(c4, Stage4CellSpec) and isinstance(c_dem, Stage4CellSpec) and isinstance(c_lav, Stage4CellSpec)
     emit_cell = fx["emit_cell"]
     assert callable(emit_cell)
 
@@ -304,46 +307,6 @@ def test_30_v5_2_2_immutable_run4_import_tamper_and_refusals(tmp_path: pathlib.P
         )
 
 
-def test_31_real_sealed_run3_run4_run5_import_and_recomputation_cpu_only() -> None:
-    """When staged on diphtheria, verify real immutable Run 3 (66), Run 4 diphtheria_phase1c (6 + 6 drift edges), and Run 5 demure (16 + 9 required edges) on CPU."""
-    scratch = pathlib.Path("/home/corvis/scratch/navprobe-stage4")
-    cpath = scratch / "assets" / "stage4_contract_v5_2_3.json"
-    run3_dir = scratch / "runs_v5_1" / "diphtheria"
-    run4_dir = scratch / "runs_v5_2_1_sealed"
-    run5_dir = scratch / "runs_v5_2_2_sealed"
-    if not (cpath.is_file() and (run3_dir / "SHA256SUMS.txt").is_file() and (run4_dir / "SHA256SUMS.txt").is_file() and (run5_dir / "SHA256SUMS.txt").is_file()):
-        pytest.skip("Staged v5.2.3 contract or immutable Run 3 / Run 4 / Run 5 archives not present on this host")
-
-    raw = json.loads(cpath.read_text(encoding="utf-8"))
-    all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
-    all_edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
-    inputs_by_sha = {}
-    for c in all_cells:
-        if c.input_bundle_sha256 not in inputs_by_sha:
-            inputs_by_sha[c.input_bundle_sha256] = verify_and_load_frozen_input_bundle(
-                scratch / "assets" / c.input_bundle_rel, c.input_bundle_sha256,
-                scene=c.scene, nworld=c.nworld, steps=c.steps,
-            )
-
-    r3_recs, r3_loaded, r3_rid = verify_immutable_run3_archive(
-        contract_raw=raw, all_cells=all_cells, run3_dir=run3_dir,
-        inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True, subset_orders=None,
-    )
-    r4_recs, _r4_loaded, r4_rid, drift_verdicts = verify_immutable_run4_phase1c_archive(
-        contract_raw=raw, all_cells=all_cells, all_edges=all_edges, run4_dir=run4_dir,
-        run3_records=r3_recs, run3_loaded=r3_loaded, inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True,
-    )
-    r5_recs, r5_loaded, r5_rid, dem_verdicts = verify_immutable_run5_demure_archive(
-        contract_raw=raw, all_cells=all_cells, all_edges=all_edges, run5_dir=run5_dir,
-        inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True,
-    )
-    assert len(r3_recs) == 66 and len(r4_recs) == 6 and len(r5_recs) == 16 and len(r5_loaded) == 16
-    assert len({r3_rid, r4_rid, r5_rid}) == 3
-    assert len(drift_verdicts) == 6 and len(dem_verdicts) == 9
-    assert all(v.edge_passed and not v.stop_triggered and v.trace_verdict.unequal_float32_words == 0 and v.contact_verdict.differing_world_steps == 0 for v in (*drift_verdicts, *dem_verdicts))
-    assert "warp" not in sys.modules and "mujoco_warp" not in sys.modules
-
-
 def test_32_memory_reserved_telemetry_boundaries_and_inflight_rejection(tmp_path: pathlib.Path) -> None:
     """Exercise 10-column memory.reserved telemetry parser (real lavender row, 16.0 boundary, 16.01 over, 9-col/N/A/neg/NaN/>total) and in-flight worker kill."""
     lav_uuid = limits_for_host("lavender").gpu_uuid
@@ -410,8 +373,8 @@ def test_33_v5_2_3_immutable_run5_demure_import_and_unauthorized_refusals(tmp_pa
     cont_dir = fx["cont_dir"]
     cpath_base = fx["cpath"]
     assert isinstance(assets, pathlib.Path) and isinstance(run3_dir, pathlib.Path) and isinstance(cont_dir, pathlib.Path) and isinstance(cpath_base, pathlib.Path)
-    c4, c_dem, c_lav = fx["c4"], fx["c_dem"], fx["c_lav"]
-    assert isinstance(c4, Stage4CellSpec) and isinstance(c_dem, Stage4CellSpec) and isinstance(c_lav, Stage4CellSpec)
+    c0, c4, c_dem, c_lav = fx["c0"], fx["c4"], fx["c_dem"], fx["c_lav"]
+    assert isinstance(c0, Stage4CellSpec) and isinstance(c4, Stage4CellSpec) and isinstance(c_dem, Stage4CellSpec) and isinstance(c_lav, Stage4CellSpec)
     emit_cell = fx["emit_cell"]
     assert callable(emit_cell)
 
@@ -450,12 +413,38 @@ def test_33_v5_2_3_immutable_run5_demure_import_and_unauthorized_refusals(tmp_pa
     )
     run5_bindings.update({"expected_required_edge_ids": [dem_edge_id], "shared_host_disclosure": "test fixture"})
 
+    # Add an archived A30 observational edge backed by a strict ArchivedA30CellRecord + copied trace
+    arch_dir = tmp_path / "archived_a30"
+    arch_dir.mkdir()
+    arch_trace_rel = "archived_a30/a30_sharpa_trace.npz"
+    arch_rec_rel = "archived_a30/a30_sharpa_record.json"
+    (tmp_path / arch_trace_rel).write_bytes((run3_dir / f"{c0.cell_id}_trace.npz").read_bytes())
+    arch_trace_sha = sha256_file(tmp_path / arch_trace_rel)
+    c0_rec = Stage4CellRecord.model_validate_json((run3_dir / f"{c0.cell_id}_record.json").read_bytes())
+    a30_rec = archived_a30_record(
+        cell_id="A30__sharpa_wave__s0_600__n1_id__ALL_W_graph__r0",
+        scene=c0.scene, nworld=c0.nworld, steps=c0.steps,
+        trace_npz_rel=arch_trace_rel, trace_npz_sha256=arch_trace_sha,
+        t0_post_restore_sha256=c0_rec.t0_post_restore_eleven_field_sha256,
+        input_bundle_rel=c0.input_bundle_rel, input_bundle_sha256=c0.input_bundle_sha256,
+    )
+    (tmp_path / arch_rec_rel).write_text(a30_rec.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    arch_rec_sha = sha256_file(tmp_path / arch_rec_rel)
+
     raw_v523 = json.loads(cpath_base.read_text(encoding="utf-8"))
     raw_v523["schema_version"] = "stage4_contract_v5_2_3"
     raw_v523["planned_cells"] = raw_v523["planned_cells"][:-1] + [c_dem_r1.model_dump(), c_lav_shifted.model_dump()]
-    raw_v523["planned_edges"].append(
-        Stage4EdgeSpec(edge_id=dem_edge_id, stratum="within_stack_repeatability", cell_a=c_dem.cell_id, cell_b=c_dem_r1.cell_id, expect_exact_match=True, triggers_stop_on_diff=True).model_dump()
-    )
+    raw_v523["planned_edges"].extend([
+        Stage4EdgeSpec(edge_id=dem_edge_id, stratum="within_stack_repeatability", cell_a=c_dem.cell_id, cell_b=c_dem_r1.cell_id, expect_exact_match=True, triggers_stop_on_diff=True).model_dump(),
+        Stage4EdgeSpec(
+            edge_id="obs_arch__S0_BASE__sharpa_n1_s0_600__ALL_W__vs_A30",
+            stratum="observational_cross_driver_sku_vs_archived_hpc3",
+            cell_a=c0.cell_id, cell_b=None, cell_b_archived_producer="archived_a30_60524975",
+            cell_b_archived_trace_rel_from_archives=arch_trace_rel, cell_b_archived_trace_sha256=arch_trace_sha,
+            cell_b_archived_record_rel_from_archives=arch_rec_rel, cell_b_archived_record_sha256=arch_rec_sha,
+            expect_exact_match=None, triggers_stop_on_diff=False,
+        ).model_dump(),
+    ])
     raw_v523["immutable_run4_phase1c_bindings"] = run4_bindings
     raw_v523["immutable_run5_demure_bindings"] = run5_bindings
     # v5.2.3 prospectively authorizes ONLY lavender!
@@ -465,6 +454,33 @@ def test_33_v5_2_3_immutable_run5_demure_import_and_unauthorized_refusals(tmp_pa
     cpath = tmp_path / "stage4_contract_v5_2_3.json"
     cpath.write_text(json.dumps(raw_v523, indent=2) + "\n", encoding="utf-8")
     v523_csha = sha256_file(cpath)
+
+    # Directly verify immutable Run 3, Run 4, and Run 5 archive verifiers on typed Stage4Contract
+    contract_v523 = load_stage4_contract(cpath, expected_sha256=v523_csha)
+    in_map = {
+        c0.input_bundle_sha256: verify_and_load_frozen_input_bundle(
+            assets / c0.input_bundle_rel, c0.input_bundle_sha256,
+            scene=c0.scene, nworld=c0.nworld, steps=c0.steps,
+        )
+    }
+    r3_recs, r3_loaded, r3_rid = verify_immutable_run3_archive(
+        contract=contract_v523, run3_dir=run3_dir, inputs_by_sha=in_map, verify_all_seal_entries=True, subset_orders=None,
+    )
+    r4_recs, _r4_loaded, r4_rid, drift_verdicts = verify_immutable_run4_phase1c_archive(
+        contract=contract_v523, run4_dir=run4_dir, run3_records=r3_recs, run3_loaded=r3_loaded,
+        inputs_by_sha=in_map, verify_all_seal_entries=True,
+    )
+    r5_recs, r5_loaded, r5_rid, dem_verdicts = verify_immutable_run5_demure_archive(
+        contract=contract_v523, run5_dir=run5_dir, inputs_by_sha=in_map, verify_all_seal_entries=True,
+    )
+    assert len(r3_recs) == 3 and len(r4_recs) == 1 and len(r5_recs) == 2 and len(r5_loaded) == 2
+    assert len({r3_rid, r4_rid, r5_rid}) == 3
+    assert len(drift_verdicts) == 1 and len(dem_verdicts) == 1
+    assert all(
+        v.edge_passed and not v.stop_triggered and v.trace_verdict.unequal_float32_words == 0 and v.contact_verdict.differing_world_steps == 0
+        for v in (*drift_verdicts, *dem_verdicts)
+    )
+    assert "warp" not in sys.modules and "mujoco_warp" not in sys.modules
 
     # Unauthorized segment refusals for BOTH diphtheria_phase1c and demure under v5.2.3!
     hroot = tmp_path / "h"
@@ -494,6 +510,34 @@ def test_33_v5_2_3_immutable_run5_demure_import_and_unauthorized_refusals(tmp_pa
     assert rc == 0 and payload["global_all_119_edges_passed"] is False
     assert payload["known_prior_scientific_failure_edges"] == [KNOWN_S4_FAILED_STOP_EDGE_ID]
     assert payload["continuation_32cells_and_37edges_valid"] is True
+
+    # Strict ArchivedA30CellRecord refusal: extra field in archived A30 record MUST be rejected!
+    bad_a30_obj = json.loads((tmp_path / arch_rec_rel).read_text(encoding="utf-8"))
+    bad_a30_obj["unexpected_extra_key"] = "forbidden"
+    bad_a30_p = tmp_path / "archived_a30/a30_sharpa_record_bad.json"
+    bad_a30_p.write_text(json.dumps(bad_a30_obj) + "\n", encoding="utf-8")
+    raw_bad_a30 = json.loads(cpath.read_text(encoding="utf-8"))
+    raw_bad_a30["planned_edges"][-1]["cell_b_archived_record_rel_from_archives"] = "archived_a30/a30_sharpa_record_bad.json"
+    raw_bad_a30["planned_edges"][-1]["cell_b_archived_record_sha256"] = sha256_file(bad_a30_p)
+    bad_a30_cp = tmp_path / "stage4_contract_bad_a30.json"
+    bad_a30_cp.write_text(json.dumps(raw_bad_a30) + "\n", encoding="utf-8")
+    bad_a30_csha = sha256_file(bad_a30_cp)
+    cont_bad_a30 = tmp_path / "cont_bad_a30"
+    lav_bad_dir = cont_bad_a30 / "lavender"
+    lav_bad_dir.mkdir(parents=True)
+    l0_bad = emit_cell(c_lav_shifted, lav_bad_dir, bad_a30_csha, v523_msha, "v5_2_3_lav_bad_rid", "580.95.05", "sm_75", "3.12.12", "4.1.0", 0.0)
+    write_host_preflight(
+        lav_bad_dir / "host_preflight_lavender.json", host="lavender", contract_sha256=bad_a30_csha,
+        cache_run_id="v5_2_3_lav_bad_rid", planned_cell_count=1, segment=LAVENDER_SEGMENT,
+    )
+    (lav_bad_dir / "host_cache_chain_lavender.json").write_text(json.dumps([l0_bad]), encoding="utf-8")
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        evaluate_v5_2_continuation_matrix(
+            contract_path=bad_a30_cp, expected_contract_sha256=bad_a30_csha,
+            expected_harness_manifest_sha256=v523_msha, run3_dir=run3_dir, run4_dir=run4_dir,
+            run5_dir=run5_dir, continuation_dir=cont_bad_a30, archives_root=tmp_path, assets_root=assets,
+            out_path=tmp_path / "v523_bad_a30.json",
+        )
 
     with pytest.raises(ValueError, match="--run5-dir is required"):
         evaluate_v5_2_continuation_matrix(

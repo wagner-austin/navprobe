@@ -20,6 +20,7 @@ from navprobe_stage4.continuation_run3 import (
     verify_immutable_run3_archive,
     verify_stopped_prefix_host_cache_chain,
 )
+from navprobe_stage4.contract import Stage4Contract, load_stage4_contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import limits_for_host
@@ -386,14 +387,19 @@ def test_26_stopped_prefix_and_continuation_evaluator(tmp_path: pathlib.Path) ->
             expected_original_planned_count=5, expected_stop_edge_id=KNOWN_S4_FAILED_STOP_EDGE_ID,
         )
 
-    # 2b. Prove baseline-subset verify_immutable_run3_archive STILL validates the complete stopped-prefix cache chain (even for rows outside subset_orders)!
-    raw_c = json.loads(cpath.read_text(encoding="utf-8"))
-    cells_spec = [Stage4CellSpec.model_validate_json(json.dumps(x)) for x in raw_c["planned_cells"]]
+    # 2b. Prove verify_immutable_run3_archive validates BOTH baseline subset AND full stopped-prefix archive and complete cache chain!
+    contract = load_stage4_contract(cpath, expected_sha256=new_csha)
     in_map = {c0.input_bundle_sha256: verify_and_load_frozen_input_bundle(assets / c0.input_bundle_rel, c0.input_bundle_sha256, scene="sharpa_wave", nworld=1, steps=600)}
     sub_recs, sub_loaded, sub_rid = verify_immutable_run3_archive(
-        contract_raw=raw_c, all_cells=cells_spec, run3_dir=run3_dir, inputs_by_sha=in_map, verify_all_seal_entries=True, subset_orders={0}
+        contract=contract, run3_dir=run3_dir, inputs_by_sha=in_map, verify_all_seal_entries=True, subset_orders={0}
     )
     assert list(sub_recs.keys()) == [c0.cell_id] and len(sub_loaded) == 1 and sub_rid == "v5_diphtheria_run3_id"
+
+    full_recs, full_loaded, full_rid = verify_immutable_run3_archive(
+        contract=contract, run3_dir=run3_dir, inputs_by_sha=in_map, verify_all_seal_entries=True, subset_orders=None
+    )
+    assert len(full_recs) == 3 and len(full_loaded) == 3 and full_rid == sub_rid
+    assert "warp" not in sys.modules and "mujoco_warp" not in sys.modules
 
     bad_chain_dir = tmp_path / "bad_subset_chain"
     bad_chain_dir.mkdir()
@@ -405,12 +411,13 @@ def test_26_stopped_prefix_and_continuation_evaluator(tmp_path: pathlib.Path) ->
     bc_rows = json.loads((bad_chain_dir / "host_cache_chain_diphtheria.json").read_text(encoding="utf-8"))
     bc_rows[2]["pre_xdg_sha256"] = "0" * 64
     (bad_chain_dir / "host_cache_chain_diphtheria.json").write_text(json.dumps(bc_rows), encoding="utf-8")
-    raw_c_bad = json.loads(json.dumps(raw_c))
+    raw_c_bad = json.loads(cpath.read_text(encoding="utf-8"))
     raw_c_bad["immutable_run3_bindings"]["host_cache_chain_sha256"] = sha256_file(bad_chain_dir / "host_cache_chain_diphtheria.json")
     raw_c_bad["immutable_run3_bindings"]["sha256sums_sha256"] = write_seal(bad_chain_dir)
+    contract_bad = Stage4Contract.model_validate_json(json.dumps(raw_c_bad))
     with pytest.raises(ValueError, match="pre-snapshot disagrees with worker record"):
         verify_immutable_run3_archive(
-            contract_raw=raw_c_bad, all_cells=cells_spec, run3_dir=bad_chain_dir, inputs_by_sha=in_map, verify_all_seal_entries=True, subset_orders={0}
+            contract=contract_bad, run3_dir=bad_chain_dir, inputs_by_sha=in_map, verify_all_seal_entries=True, subset_orders={0}
         )
 
     # 3. Valid continuation segments pass evaluation with planned=5 > completed=3 while preserving S4 failure!
@@ -634,37 +641,4 @@ def test_27_online_drift_gate_pass_and_stop_exit_4_without_gpu(tmp_path: pathlib
             assets_root=assets, out_dir=tmp_path / "out_bad", prior_run3_dir=run3_dir,
         )
     assert bad_called == []
-    assert "warp" not in sys.modules and "mujoco_warp" not in sys.modules
-
-
-def test_28_real_immutable_run3_archive_import_cpu_only() -> None:
-    """When staged on diphtheria, verify the REAL immutable Run 3 archive (full 66 stopped-prefix AND 16-cell baseline subset) on CPU."""
-    scratch = pathlib.Path("/home/corvis/scratch/navprobe-stage4")
-    cpath = scratch / "assets" / "stage4_contract_v5_2_3.json"
-    run3_dir = scratch / "runs_v5_1" / "diphtheria"
-    if not (cpath.is_file() and (run3_dir / "SHA256SUMS.txt").is_file()):
-        pytest.skip("Staged v5.2.3 contract or immutable Run 3 archive not present on this host")
-
-    raw = json.loads(cpath.read_text(encoding="utf-8"))
-    all_cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
-    inputs_by_sha = {}
-    for c in all_cells:
-        if c.input_bundle_sha256 not in inputs_by_sha:
-            inputs_by_sha[c.input_bundle_sha256] = verify_and_load_frozen_input_bundle(
-                scratch / "assets" / c.input_bundle_rel, c.input_bundle_sha256,
-                scene=c.scene, nworld=c.nworld, steps=c.steps,
-            )
-
-    base_orders = {c.execution_order for c in all_cells if c.execution_phase == "phase1a_diphtheria_baseline"}
-    recs_sub, loaded_sub, rid_sub = verify_immutable_run3_archive(
-        contract_raw=raw, all_cells=all_cells, run3_dir=run3_dir,
-        inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True, subset_orders=base_orders,
-    )
-    assert len(recs_sub) == 16 and len(loaded_sub) == 16 and rid_sub == "v5_diphtheria_20261213T074231Z_444b7d43"
-
-    recs_full, loaded_full, rid_full = verify_immutable_run3_archive(
-        contract_raw=raw, all_cells=all_cells, run3_dir=run3_dir,
-        inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True, subset_orders=None,
-    )
-    assert len(recs_full) == 66 and len(loaded_full) == 66 and rid_full == rid_sub
     assert "warp" not in sys.modules and "mujoco_warp" not in sys.modules

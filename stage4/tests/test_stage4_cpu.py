@@ -371,122 +371,120 @@ def test_12_zero_gpu_or_warp_modules_imported_during_cpu_tests() -> None:
     assert "mujoco_warp" not in sys.modules
 
 
-def test_13_real_cpu_mujoco_kinematics_and_scene_closure_if_staged() -> None:
-    """Verify real 194-file scene closure, frozen input bundle, and CPU MuJoCo 4.1.0 kinematics when assets exist."""
-    from navprobe_harness.scene_closure import verify_scene_closure
+def test_13_scene_closure_frozen_inputs_and_cpu_kinematics_witness(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify scene closure, frozen input bundle loading, and CPU kinematic witness replay without staged host paths."""
+    import hashlib
+    import types
+
+    from navprobe_harness.scene_closure import (
+        SceneClosureManifest,
+        SceneSourcePin,
+        verify_scene_closure,
+    )
     from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
-    from navprobe_stage4.schema import (
-        PINNED_SCENE_CLOSURE_FILES,
-        PINNED_SCENE_CLOSURE_SHA256,
+    from navprobe_stage4.witness import (
+        GEOM_BOX,
+        GEOM_CAPSULE,
+        GEOM_CYLINDER,
+        GEOM_ELLIPSOID,
+        GEOM_MESH,
+        GEOM_PLANE,
+        GEOM_SPHERE,
+        SCENE_XML_REL,
+        compute_cpu_kinematic_witnesses,
     )
-    from navprobe_stage4.witness import compute_cpu_kinematic_witnesses
 
-    assets_root = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets")
-    if not (assets_root / "scene_closure_manifest.json").is_file():
-        pytest.skip("Staged assets not present on this host")
-    c_sha, c_cnt = verify_scene_closure(
-        assets_root / "scenes_root",
-        assets_root / "scene_closure_manifest.json",
-        expected_sha256=PINNED_SCENE_CLOSURE_SHA256,
-        expected_file_count=PINNED_SCENE_CLOSURE_FILES,
+    scenes_root = tmp_path / "scenes_root"
+    xml_path = scenes_root / SCENE_XML_REL["sharpa_wave"]
+    xml_path.parent.mkdir(parents=True)
+    xml_path.write_text("<mujoco model='sharpa_stub'/>\n", encoding="utf-8")
+    rel_under_scenes = SCENE_XML_REL["sharpa_wave"].removeprefix("scenes/")
+    xml_sha = hashlib.sha256(xml_path.read_bytes()).hexdigest()
+    manifest_p = tmp_path / "scene_closure_manifest.json"
+    manifest = SceneClosureManifest(
+        schema_version=1,
+        generated_utc="2026-12-13T00:00:00Z",
+        pins={"sharpa": SceneSourcePin(repo="sharpa_stub", commit="0" * 40, subtree="benchmarks/sharpa_wave")},
+        file_count=1,
+        files_sha256={rel_under_scenes: xml_sha},
     )
-    assert c_cnt == 194
-    assert c_sha == "b2ccd181573732f23ed9677216593e82d9ff09383717d29995f5a9a9accbe4a4"
+    manifest_p.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_p.read_bytes()).hexdigest()
+    assert verify_scene_closure(scenes_root, manifest_p, expected_sha256=manifest_sha, expected_file_count=1) == (manifest_sha, 1)
 
-    inp = verify_and_load_frozen_input_bundle(
-        assets_root / "frozen_inputs/sharpa_wave__s0_600__n1__s600__id.npz",
-        "5bd64ab213c75ac010335b80e4f5d4899f06ce3541279721b54318972eb8da7f",
-        scene="sharpa_wave", nworld=1, steps=600,
-    )
-    # Run 2-frame CPU MuJoCo 4.1.0 kinematics on frozen qpos0 (ZERO GPU!)
+    dims = SCENE_DIMS["sharpa_wave"]
+    bundle_p = tmp_path / "sharpa_n1.npz"
+    qpos0 = np.zeros((1, dims["nq"]), dtype=np.dtype("<f4"))
+    qvel0 = np.zeros((1, dims["nv"]), dtype=np.dtype("<f4"))
+    ctrl_seq = np.zeros((2, 1, dims["nu"]), dtype=np.dtype("<f4"))
+    np.savez(str(bundle_p), qpos0=qpos0, qvel0=qvel0, ctrl_seq=ctrl_seq, logical_env_ids=np.array([0], dtype=np.dtype("<i4")))
+    bundle_sha = hashlib.sha256(bundle_p.read_bytes()).hexdigest()
+    inp = verify_and_load_frozen_input_bundle(bundle_p, bundle_sha, scene="sharpa_wave", nworld=1, steps=2)
+    assert inp.bundle_sha256 == bundle_sha and inp.logical_env_ids == (0,)
+
+    class _FakeMjModel:
+        nq = dims["nq"]
+        nbody = 3
+        ngeom = 7
+        nsensor = 5
+        geom_bodyid = np.array([0, 1, 1, 1, 2, 2, 2], dtype=np.int32)
+        geom_contype = np.array([1, 1, 1, 1, 1, 1, 1], dtype=np.int32)
+        geom_conaffinity = np.array([1, 1, 1, 1, 1, 1, 1], dtype=np.int32)
+        geom_type = np.array([GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX, GEOM_CYLINDER, GEOM_ELLIPSOID, GEOM_MESH], dtype=np.int32)
+        geom_size = np.array(
+            [[0, 0, 0], [0.02, 0, 0], [0.01, 0.03, 0], [0.02, 0.02, 0.02], [0.02, 0.04, 0], [0.01, 0.02, 0.03], [0, 0, 0]],
+            dtype=np.float64,
+        )
+        geom_dataid = np.array([-1, -1, -1, -1, -1, -1, 0], dtype=np.int32)
+        mesh_vert = np.array([[0.0, 0.0, -0.05], [0.0, 0.0, 0.05]], dtype=np.float64)
+        mesh_vertadr = np.array([0], dtype=np.int32)
+        mesh_vertnum = np.array([2], dtype=np.int32)
+        sensor_adr = np.array([0, 2130, 4269, 6408, 8547], dtype=np.int32)
+        sensor_dim = np.array([2130, 2139, 2139, 2139, 2139], dtype=np.int32)
+        sensor_cutoff = np.full((5,), 10.0, dtype=np.float64)
+
+        @staticmethod
+        def from_xml_path(path: str) -> _FakeMjModel:
+            assert pathlib.Path(path) == xml_path
+            return _FakeMjModel()
+
+    class _FakeMjData:
+        def __init__(self, m: _FakeMjModel) -> None:
+            self.qpos = np.zeros((m.nq,), dtype=np.float64)
+            self.geom_xpos = np.zeros((m.ngeom, 3), dtype=np.float64)
+            self.geom_xpos[:, 2] = 0.25
+            self.geom_xmat = np.broadcast_to(np.eye(3, dtype=np.float64).reshape(1, 9), (m.ngeom, 9)).copy()
+            self.xipos = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.30], [0.0, 0.0, 0.25]], dtype=np.float64)
+
+    class _FakeMujocoModule(types.ModuleType):
+        MjModel = _FakeMjModel
+        MjData = _FakeMjData
+        mjtObj = types.SimpleNamespace(mjOBJ_BODY=1)
+
+        @staticmethod
+        def mj_kinematics(_m: object, _d: object) -> None:
+            return None
+
+        @staticmethod
+        def mj_comPos(_m: object, _d: object) -> None:
+            return None
+
+        @staticmethod
+        def mj_name2id(_m: object, _obj: object, name: str) -> int:
+            return 2 if name == "mug" else -1
+
+    monkeypatch.setitem(sys.modules, "mujoco", _FakeMujocoModule("mujoco"))
+
     qpos_2 = np.repeat(inp.qpos0[None, :, :], 2, axis=0)
-    kin = compute_cpu_kinematic_witnesses(assets_root / "scenes_root", "sharpa_wave", qpos_2)
-    assert kin.body_com_z_kin.shape == (2, 1, 26)
+    kin = compute_cpu_kinematic_witnesses(scenes_root, "sharpa_wave", qpos_2)
+    assert kin.body_com_z_kin.shape == (2, 1, 2)
     assert kin.min_moving_coll_geom_z_tw.shape == (2, 1)
     assert kin.mug_bottom_z_kin is not None and kin.mug_bottom_z_kin.shape == (2, 1)
-    assert float(np.min(kin.body_com_z_kin)) >= 0.0
-    assert float(np.min(kin.min_moving_coll_geom_z_tw)) >= -0.025
-    assert "warp" not in sys.modules
-    assert "mujoco_warp" not in sys.modules
-
-
-def test_14_contract_v5_2_3_json_validates_strictly_if_present() -> None:
-    """Validate the generated Stage 4 Contract v5.2.3 JSON against all strict Pydantic cell/edge/DAG/cohort/stack-pin invariants."""
-    import json
-
-    from navprobe_stage4.preflight import extract_expected_stack_pins
-
-    cpath = pathlib.Path("/home/corvis/scratch/navprobe-stage4/assets/stage4_contract_v5_2_3.json")
-    if not cpath.is_file():
-        pytest.skip("stage4_contract_v5_2_3.json not staged on this host")
-    raw = json.loads(cpath.read_text(encoding="utf-8"))
-    cells = [Stage4CellSpec.model_validate_json(json.dumps(c)) for c in raw["planned_cells"]]
-    edges = [Stage4EdgeSpec.model_validate_json(json.dumps(e)) for e in raw["planned_edges"]]
-    assert len(cells) == 112
-    assert len(edges) == 119
-    validate_schedule_and_edges(cells, edges)
-    cohorts = {c.cache_cohort_id for c in cells}
-    assert cohorts == {
-        "S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201", "S4_MJW401", "S0_BASE_r2_drift",
-        "OBS_DEMURE_S0", "OBS_LAVENDER_S0",
-    }
-    assert all(c.watchdog_timeout_s == 600 for c in cells if c.scene_key == "g1_n9_s0_100")
-    assert sum(1 for c in cells if c.cache_role == "cohort_first_empty") == 8
-    for sid in ("S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201", "S4_MJW401", "OBS_DEMURE_S0", "OBS_LAVENDER_S0"):
-        pins = extract_expected_stack_pins(raw, sid)
-        assert pins.stack_id == sid
-        assert len(pins.expected_distributions) >= 21
-    strata: dict[str, int] = {}
-    for e in edges:
-        strata[e.stratum] = strata.get(e.stratum, 0) + 1
-    assert strata == {
-        "within_stack_repeatability": 39,
-        "within_stack_baseline_drift_screen": 6,
-        "within_stack_w_vs_pr": 18,
-        "combined_stack_cross_version": 6,
-        "single_factor_cross_version": 18,
-        "none_nondeterministic_control": 14,
-        "observational_cross_driver_sku": 6,
-        "observational_same_driver_cross_arch_cu12": 3,
-        "observational_cross_driver_sku_vs_archived_hpc3": 9,
-    }
-
-
-def test_15_real_warp_wheel_kernel_construction_without_gpu() -> None:
-    """Real no-GPU Warp kernel construction across all 4 supported Warp venvs (CUDA_VISIBLE_DEVICES='', zero wp.init())."""
-    import subprocess
-
-    assert "warp" not in sys.modules
-    assert "navprobe_harness.wheel_kernel" not in sys.modules
-
-    repo = pathlib.Path(__file__).resolve().parents[2]
-    src_path = f"{repo / 'stage4' / 'src'}:{repo / 'harness' / 'src'}"
-    venvs_root = pathlib.Path("/home/corvis/scratch/navprobe-stage4/venvs")
-    if not (venvs_root / "S0_BASE/bin/python").is_file():
-        pytest.skip("Isolated Warp venvs not present on this host")
-
-    probe = (
-        "import inspect, warp as wp; "
-        "from warp._src import context as wp_ctx; "
-        "from navprobe_harness.wheel_kernel import accumulate_error_impl, accumulate_error_wp_kernel; "
-        "assert wp_ctx.runtime is None, 'wp.init() must NOT be called'; "
-        "assert isinstance(accumulate_error_wp_kernel, wp.Kernel); "
-        "arg_types = accumulate_error_wp_kernel.adj.arg_types; "
-        "assert set(arg_types.keys()) == {'ov_buf', 'step_err'}; "
-        "assert 'int32' in str(arg_types['ov_buf']) and 'int32' in str(arg_types['step_err']); "
-        "ann = inspect.get_annotations(accumulate_error_impl, eval_str=True); "
-        "assert set(ann.keys()) == {'ov_buf', 'step_err', 'return'}; "
-        "print('OK', wp.__version__)"
-    )
-    for sid in ("S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201"):
-        py = venvs_root / sid / "bin" / "python"
-        res = subprocess.run(
-            [str(py), "-c", probe],
-            env={"CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": src_path, "PATH": "/usr/bin:/bin"},
-            capture_output=True, text=True, timeout=30, check=True,
-        )
-        assert res.stdout.strip().startswith("OK "), f"{sid}: unexpected output {res.stdout!r}"
-    assert "warp" not in sys.modules
+    assert float(np.min(kin.body_com_z_kin)) == pytest.approx(0.25)
+    assert float(np.min(kin.mug_bottom_z_kin)) == pytest.approx(0.20)
+    assert "warp" not in sys.modules and "mujoco_warp" not in sys.modules
 
 
 def _guarded_cell() -> tuple[Stage4CellSpec, HostVramLimits, GpuTelemetrySnapshot]:

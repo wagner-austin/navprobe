@@ -21,6 +21,8 @@ from navprobe_stage4.contract_parts import (
 )
 from navprobe_stage4.guards import limits_for_host
 from navprobe_stage4.receipts import (
+    ArchivedA30CellRecord,
+    ArchivedCellTelemetry,
     HostPreflight,
     Stage4HostPreflight,
     Stage4SegmentPreflight,
@@ -31,6 +33,7 @@ from navprobe_stage4.schema import (
     ExecutionPhaseId,
     GpuTelemetrySnapshot,
     HostId,
+    SceneId,
     StackId,
 )
 
@@ -211,3 +214,81 @@ def archive_bindings(
         bindings["subdir"] = subdir
         bindings["host_run_summary_sha256"] = sha256_file(seg / f"host_run_summary_{host}.json")
     return bindings
+
+
+def archived_a30_record(
+    *,
+    cell_id: str,
+    scene: SceneId,
+    nworld: int,
+    steps: int,
+    trace_npz_rel: str,
+    trace_npz_sha256: str,
+    t0_post_restore_sha256: str,
+    input_bundle_rel: str = "frozen_inputs/g1.npz",
+    input_bundle_sha256: str = "a" * 64,
+    passed: bool = True,
+) -> ArchivedA30CellRecord:
+    """Strict archived Stage 3B A30 cell record built through ArchivedA30CellRecord."""
+    tel = ArchivedCellTelemetry(
+        captured_utc_iso="2026-12-12T17:08:59+00:00",
+        gpu_uuid="GPU-9a4bf41d-83d9-dabc-b8c5-932596c2487d",
+        sm_clock_mhz=1155,
+        mem_clock_mhz=1215,
+        temp_c=29,
+        power_w=34.78,
+        gpu_util_pct=5,
+        mem_used_mib=4.0,
+        mem_free_mib=24161.0,
+        mem_total_mib=24576.0,
+        telemetry_ok=True,
+        unavailable_fields=(),
+        missing_optional_policy="test fixture",
+        error="",
+    )
+    return ArchivedA30CellRecord(
+        cell_id=cell_id,
+        process_uuid="84357f94-3df7-4e02-9f85-babe6fa3848b",
+        pid=556990,
+        start_utc_iso="2026-12-12T17:08:59+00:00",
+        slurm_job_id="60524975",
+        hostname="hpc3-gpu-k54-01",
+        gpu_model="A30",
+        expected_arch="sm_80",
+        detected_arch="sm_80",
+        gpu_uuid="GPU-9a4bf41d-83d9-dabc-b8c5-932596c2487d",
+        driver_version="580.82.07",
+        image_sha256="b" * 64,
+        overlay_so_sha256="c" * 64,
+        input_bundle_rel=input_bundle_rel,
+        input_bundle_sha256=input_bundle_sha256,
+        checkpoint_source="none",
+        checkpoint_npz_rel="",
+        checkpoint_sha256="",
+        ladder_stage="ladder_n9" if nworld == 9 else "ladder_n1",
+        scene=scene,
+        window="s0_600" if steps == 600 else "s0_100",
+        nworld=nworld,
+        steps=steps,
+        variant="W_graph",
+        trace_npz_rel=trace_npz_rel,
+        trace_npz_sha256=trace_npz_sha256,
+        t0_state_npz_rel="archived_t0_state.npz",
+        t0_state_npz_sha256="d" * 64,
+        final_seven_field_sha256="e" * 64,
+        t0_pre_capture_sha256=t0_post_restore_sha256,
+        t0_post_restore_sha256=t0_post_restore_sha256,
+        t0_restore_matched=True,
+        step_cursor=steps,
+        mj_overflow_union=0,
+        warp_error_union=0,
+        all_finite=True,
+        physical_witness_passed=True,
+        wp_pool_highwater_mib=275.0,
+        wp_pool_highwater_source="wp.get_mempool_used_mem_high",
+        telemetry_pre=tel,
+        telemetry_post=tel,
+        vram_guard_passed=True,
+        passed=passed,
+        failure_reason="" if passed else "test_failure",
+    )

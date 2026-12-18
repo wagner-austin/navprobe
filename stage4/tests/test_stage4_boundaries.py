@@ -21,6 +21,7 @@ from navprobe_harness.cache_store import (
 )
 from navprobe_stage4.cell_launch import run_cell_with_guards
 from navprobe_stage4.compare import Float32Array, Int32Array
+from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.eval_matrix import main as eval_main
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.guards import limits_for_host, validate_schedule_and_edges
@@ -235,6 +236,7 @@ def test_21_verifier_rejects_authoritative_pins_none_health_raw_finite_t0_and_na
         expect_exact_match=True, triggers_stop_on_diff=True,
     )
     contract_raw: dict[str, object] = {
+        "schema_version": "stage4_contract_v5_1",
         "common_transitive_wheels_19": common_wheels_19(),
         "stacks": [stack_def("S0_BASE"), stack_def("S2_WARP119", warp_version="1.19.0+cu12")],
         "planned_cells": [c.model_dump() for c in (c_all0, c_all1, c_none, c_p1b, c_p1c)],
@@ -244,7 +246,8 @@ def test_21_verifier_rejects_authoritative_pins_none_health_raw_finite_t0_and_na
     contract_p.write_text(json.dumps(contract_raw), encoding="utf-8")
     c_sha = hashlib.sha256(contract_p.read_bytes()).hexdigest()
     m_sha = "d" * 64
-    pins = extract_expected_stack_pins(contract_raw, "S0_BASE")
+    contract = load_stage4_contract(contract_p, expected_sha256=c_sha)
+    pins = extract_expected_stack_pins(contract, "S0_BASE")
     run_dir = tmp_path / "runs" / "diphtheria"
     run_dir.mkdir(parents=True)
 
@@ -589,40 +592,103 @@ def test_22_delivered_raw_preservation_boundary_without_gpu(tmp_path: pathlib.Pa
     assert (out_c / rec_c.raw_rollout_npz_rel).is_file()
 
 
-def test_23_real_venv_preflight_passes_cpu_only_all_diphtheria_stacks() -> None:
-    """Exercise verify_expected_stack_preflight directly inside all 5 staged diphtheria venvs under CUDA_VISIBLE_DEVICES='' (ZERO GPU)."""
-    scratch = pathlib.Path("/home/corvis/scratch/navprobe-stage4")
-    cpath = scratch / "assets" / "stage4_contract_v5_2_3.json"
-    mpath = scratch / "assets" / "harness_source_SHA256SUMS.txt"
-    hroot = scratch / "src_navprobe_stage4"
-    if not (cpath.is_file() and mpath.is_file() and (scratch / "venvs/S0_BASE/bin/python").is_file()):
-        pytest.skip("Staged diphtheria venvs/v5.2.3 assets not present on this host")
+def test_23_venv_preflight_passes_cpu_only_and_rejects_tampering(tmp_path: pathlib.Path) -> None:
+    """Exercise verify_expected_stack_preflight in a fresh CPU-only child process against a staged harness and synthetic warp-lang dist."""
+    import platform
 
-    c_sha = hashlib.sha256(cpath.read_bytes()).hexdigest()
-    m_sha = hashlib.sha256(mpath.read_bytes()).hexdigest()
-    probe = (
-        "import json, pathlib, sys; "
-        "from navprobe_stage4.preflight import extract_expected_stack_pins, verify_expected_stack_preflight; "
-        "sid = sys.argv[1]; cpath = pathlib.Path(sys.argv[2]); csha = sys.argv[3]; "
-        "hroot = pathlib.Path(sys.argv[4]); mpath = pathlib.Path(sys.argv[5]); msha = sys.argv[6]; "
-        "assets = pathlib.Path(sys.argv[7]); "
-        "raw = json.loads(cpath.read_text(encoding='utf-8')); "
-        "pins = extract_expected_stack_pins(raw, sid); "
-        "rec = verify_expected_stack_preflight("
-        "cell_id=f'{sid}__preflight_probe', pins=pins, assets_root=assets, "
-        "contract_path=cpath, expected_contract_sha256=csha, "
-        "harness_root=hroot, harness_manifest_path=mpath, expected_harness_manifest_sha256=msha); "
-        "assert 'warp' not in sys.modules and 'mujoco_warp' not in sys.modules; "
-        "print('PREFLIGHT_OK', rec.stack_id, rec.installed_distribution_count, rec.installed_tree_sha256[:12])"
+    from navprobe_harness.staging import MANIFEST_NAME, stage_harness
+
+    hroot = tmp_path / "staged_harness"
+    msha = stage_harness(stage_package="navprobe_stage4", out_root=hroot)
+    mpath = hroot / MANIFEST_NAME
+
+    fake_site = tmp_path / "fake_site"
+    warp_bin = fake_site / "warp" / "bin"
+    warp_bin.mkdir(parents=True)
+    warp_so = warp_bin / "warp.so"
+    warp_clang_so = warp_bin / "warp-clang.so"
+    warp_so.write_bytes(b"synthetic-warp-so-payload")
+    warp_clang_so.write_bytes(b"synthetic-warp-clang-so-payload")
+    dist_info = fake_site / "warp_lang-1.20.0+cu12.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: warp-lang\nVersion: 1.20.0+cu12\n", encoding="utf-8")
+    (dist_info / "RECORD").write_text(
+        "warp/bin/warp.so,,\nwarp/bin/warp-clang.so,,\nwarp_lang-1.20.0+cu12.dist-info/METADATA,,\n",
+        encoding="utf-8",
     )
-    for sid in ("S0_BASE", "S1_CU13", "S2_WARP119", "S3_WARP1201", "S4_MJW401"):
-        py = scratch / "venvs" / sid / "bin" / "python"
-        res = subprocess.run(
-            [str(py), "-c", probe, sid, str(cpath), c_sha, str(hroot), str(mpath), m_sha, str(scratch / "assets")],
-            env={"CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(hroot / "src"), "PATH": "/usr/bin:/bin"},
-            capture_output=True, text=True, timeout=30, check=True,
+
+    assets = tmp_path / "assets"
+    ov_path = assets / "overlays" / "libwarp_det_overlay.so"
+    ov_path.parent.mkdir(parents=True)
+    ov_path.write_bytes(b"synthetic-overlay-so-payload")
+    ov_sha = hashlib.sha256(ov_path.read_bytes()).hexdigest()
+    warp_so_sha = hashlib.sha256(warp_so.read_bytes()).hexdigest()
+    warp_clang_sha = hashlib.sha256(warp_clang_so.read_bytes()).hexdigest()
+
+    cpath = assets / "stage4_contract.json"
+    cpath.write_text('{"schema_version": "stage4_contract_v5_2_3"}\n', encoding="utf-8")
+    c_sha = hashlib.sha256(cpath.read_bytes()).hexdigest()
+
+    import textwrap
+
+    probe = textwrap.dedent("""\
+        import pathlib, sys
+        from navprobe_stage4.preflight import compute_live_venv_tree_sha256, verify_expected_stack_preflight
+        from navprobe_stage4.schema import ExpectedStackPins
+        cpath = pathlib.Path(sys.argv[1])
+        csha = sys.argv[2]
+        hroot = pathlib.Path(sys.argv[3])
+        mpath = pathlib.Path(sys.argv[4])
+        msha = sys.argv[5]
+        assets = pathlib.Path(sys.argv[6])
+        py_ver = sys.argv[7]
+        w_sha = sys.argv[8]
+        wc_sha = sys.argv[9]
+        ov_sha = sys.argv[10]
+        tree_sha, dist_cnt, dists = compute_live_venv_tree_sha256()
+        pins = ExpectedStackPins(
+            stack_id='S0_BASE', host='diphtheria', gpu_uuid='GPU-25e998e8-f489-3a3a-d1c4-de2bdcffd4b4',
+            gpu_arch='sm_86', driver_version='615.78.08', python_version=py_ver,
+            warp_version='1.20.0+cu12', warp_so_sha256=w_sha, warp_clang_so_sha256=wc_sha,
+            static_wp_cuda_toolkit_version=12090, mujoco_warp_version='4.1.0', mujoco_version='4.1.0',
+            numpy_version=dists['numpy'], overlay_so_staged_rel='overlays/libwarp_det_overlay.so',
+            overlay_so_sha256=ov_sha, expected_installed_tree_sha256=tree_sha, expected_distributions=dists,
         )
-        assert f"PREFLIGHT_OK {sid} 21 " in res.stdout, f"{sid}: unexpected stdout={res.stdout!r} stderr={res.stderr!r}"
+        rec = verify_expected_stack_preflight(
+            cell_id='S0_BASE__preflight_probe', pins=pins, assets_root=assets,
+            contract_path=cpath, expected_contract_sha256=csha,
+            harness_root=hroot, harness_manifest_path=mpath, expected_harness_manifest_sha256=msha,
+        )
+        assert rec.installed_tree_sha256 == tree_sha and rec.installed_distribution_count == dist_cnt
+        assert rec.warp_so_sha256 == w_sha and rec.warp_clang_so_sha256 == wc_sha and rec.overlay_so_sha256 == ov_sha
+        assert 'warp' not in sys.modules and 'mujoco_warp' not in sys.modules
+        bad_pins = pins.model_copy(update={'warp_so_sha256': '0' * 64})
+        try:
+            verify_expected_stack_preflight(
+                cell_id='S0_BASE__bad', pins=bad_pins, assets_root=assets,
+                contract_path=cpath, expected_contract_sha256=csha,
+                harness_root=hroot, harness_manifest_path=mpath, expected_harness_manifest_sha256=msha,
+            )
+            raise AssertionError('expected warp.so mismatch')
+        except RuntimeError as exc:
+            assert 'warp.so SHA-256 mismatch' in str(exc)
+        print('PREFLIGHT_OK', rec.stack_id, rec.installed_distribution_count, rec.installed_tree_sha256[:12])
+    """)
+    res = subprocess.run(
+        [
+            sys.executable, "-c", probe,
+            str(cpath), c_sha, str(hroot), str(mpath), msha, str(assets),
+            platform.python_version(), warp_so_sha, warp_clang_sha, ov_sha,
+        ],
+        env={
+            "CUDA_VISIBLE_DEVICES": "",
+            "PYTHONPATH": f"{hroot / 'src'}:{fake_site}",
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        },
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout!r}\nstderr={res.stderr!r}"
+    assert "PREFLIGHT_OK S0_BASE " in res.stdout, f"unexpected stdout={res.stdout!r} stderr={res.stderr!r}"
 
 
 def test_24_option_a_cache_cohort_isolation_and_hash_chain_fail_closed(tmp_path: pathlib.Path) -> None:

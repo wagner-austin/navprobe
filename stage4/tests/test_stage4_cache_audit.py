@@ -79,6 +79,7 @@ def test_25_mandatory_chain_dedup_blobs_corruption_and_valid_shutdown_write_cont
 
     cp = tmp_path / "contract.json"
     cp.write_text(json.dumps({
+        "schema_version": "stage4_contract_v5_1",
         "common_transitive_wheels_19": common_wheels_19(),
         "stacks": [stack_def("S0_BASE"), stack_def("S2_WARP119", warp_version="1.19.0+cu12")],
         "planned_cells": [x.model_dump() for x in (c0, c1, c2, c3)],

@@ -40,9 +40,11 @@ def _write_contract(tmp_path: pathlib.Path) -> tuple[pathlib.Path, str]:
     contract = tmp_path / "contract.json"
     contract.write_text(
         json.dumps({
+            "schema_version": "stage4_contract_v5_1",
             "common_transitive_wheels_19": common_wheels_19(),
             "stacks": [stack_def("S0_BASE", python_version="0.0.0")],
             "planned_cells": [cell.model_dump()],
+            "planned_edges": [],
         }),
         encoding="utf-8",
     )
