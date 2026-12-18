@@ -7,7 +7,10 @@ import json
 import pathlib
 
 import pytest
-from navprobe_harness.scene_closure import verify_scene_closure
+from navprobe_harness.scene_closure import (
+    verify_scene_closure,
+    verify_scene_closure_manifest,
+)
 from pydantic import ValidationError
 
 
@@ -35,6 +38,7 @@ def _tree(tmp_path: pathlib.Path, *, file_count: int = 2) -> tuple[pathlib.Path,
 def test_the_pinned_manifest_with_every_file_intact_verifies(tmp_path: pathlib.Path) -> None:
     root, path, sha = _tree(tmp_path)
     assert verify_scene_closure(root, path, expected_sha256=sha, expected_file_count=2) == (sha, 2)
+    assert verify_scene_closure_manifest(root, path) == (sha, 2)
 
 
 def test_a_manifest_other_than_the_pinned_one_is_refused_before_any_file_is_read(tmp_path: pathlib.Path) -> None:
