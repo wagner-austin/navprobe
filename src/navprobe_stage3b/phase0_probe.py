@@ -16,14 +16,13 @@ import sys
 from typing import Literal
 
 import warp as wp
+from navprobe_harness.runtime_probe import format_version
+from navprobe_harness.scene_closure import verify_scene_closure_manifest
 from pydantic import ValidationError
 from warp._src import context as wp_ctx
 
 from navprobe_stage3b.build_overlay import inspect_built_overlay_symbols, sha256_file
-from navprobe_stage3b.phase0_compare import (
-    evaluate_stage_resource_guard,
-    verify_scene_closure_manifest,
-)
+from navprobe_stage3b.phase0_compare import evaluate_stage_resource_guard
 from navprobe_stage3b.phase0_constants import (
     ARCH_TO_INT,
     COHORT_PACKAGE_PINS,
@@ -76,12 +75,6 @@ def _query_wp_pool_highwater_mib() -> tuple[float, Literal["wp.get_mempool_used_
     return float(raw_bytes) / (1024.0 * 1024.0), "wp.get_mempool_used_mem_high"
 
 
-def _fmt_ver_tuple(ver: object) -> str:
-    if isinstance(ver, tuple) and len(ver) >= 2:
-        return ".".join(str(x) for x in ver)
-    return ""
-
-
 def _query_warp_runtime_provenance(overlay_cudart_version: int) -> WarpRuntimeProvenance:
     pkg_ver = importlib.metadata.version("warp-lang")
     tk_obj = wp_ctx.get_cuda_toolkit_version() if hasattr(wp_ctx, "get_cuda_toolkit_version") else None
@@ -100,14 +93,14 @@ def _query_warp_runtime_provenance(overlay_cudart_version: int) -> WarpRuntimePr
     except (OSError, AttributeError):
         cu_drv_ver = 0
 
-    nvrtc_str = _fmt_ver_tuple(nvrtc_obj)
+    nvrtc_str = format_version(nvrtc_obj)
     nvrtc_src: Literal["warp_runtime_wp_nvrtc_version", "unavailable"] = (
         "warp_runtime_wp_nvrtc_version" if nvrtc_str else "unavailable"
     )
     return WarpRuntimeProvenance(
         warp_package_version=pkg_ver,
-        warp_toolkit_version=_fmt_ver_tuple(tk_obj),
-        warp_driver_version=_fmt_ver_tuple(drv_obj),
+        warp_toolkit_version=format_version(tk_obj),
+        warp_driver_version=format_version(drv_obj),
         cuda_driver_api_version=cu_drv_ver,
         nvrtc_version=nvrtc_str,
         nvrtc_source=nvrtc_src,

@@ -11,10 +11,11 @@ import pathlib
 import platform
 from collections.abc import Mapping
 
+from navprobe_harness.scene_closure import verify_scene_closure_manifest
+
 from navprobe_stage3b.phase0_compare import (
     evaluate_stage_resource_guard,
     verify_prelaunch_prerequisites,
-    verify_scene_closure_manifest,
 )
 from navprobe_stage3b.phase0_constants import (
     GPU_MODEL_EXPECTED_ARCH,

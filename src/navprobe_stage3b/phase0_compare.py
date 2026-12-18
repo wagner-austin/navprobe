@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import pathlib
 import re
@@ -11,7 +10,6 @@ from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
-from pydantic import Field, model_validator
 
 from navprobe_stage3b.phase0_constants import (
     ARCH_TO_INT,
@@ -37,7 +35,6 @@ from navprobe_stage3b.phase0_host_schema import (
     WarpRuntimeProvenance,
 )
 from navprobe_stage3b.phase0_schema import OverlayBuildReceipt
-from stage3_pkg.schema import StrictModel
 
 TRACKED_SEVEN_FIELDS: tuple[str, ...] = (
     "qpos",
@@ -144,45 +141,6 @@ def compare_native_trajectories(
         passed=ok,
         error="" if ok else f"Detected {unequal_words} unequal float32 words out of {total_words}",
     )
-
-
-class SceneSourcePin(StrictModel):
-    """The upstream repository, commit and subtree one group of scene files was taken from."""
-
-    repo: str
-    commit: str
-    subtree: str
-    tag: str | None = None  # present only where upstream tagged the commit
-
-
-class SceneClosureManifest(StrictModel):
-    """Canonical Stage 3A scene_closure_manifest.json: every scene file's SHA-256, keyed by its path under scenes/."""
-
-    schema_version: Literal[1]
-    generated_utc: str
-    pins: dict[str, SceneSourcePin]
-    file_count: int
-    files_sha256: dict[str, str] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _count_matches_files(self) -> SceneClosureManifest:
-        if self.file_count != len(self.files_sha256):
-            raise ValueError(f"scene closure declares file_count={self.file_count} but lists {len(self.files_sha256)} files")
-        return self
-
-
-def verify_scene_closure_manifest(root_dir: pathlib.Path, manifest_path: pathlib.Path) -> tuple[str, int]:
-    """Verify every file the manifest lists under `root_dir/scenes/`; return the manifest's SHA-256 and the file count."""
-    manifest_bytes = manifest_path.read_bytes()
-    manifest = SceneClosureManifest.model_validate_json(manifest_bytes)
-    for rel, expected_sha in manifest.files_sha256.items():
-        fp = root_dir / "scenes" / rel
-        if not fp.is_file():
-            raise FileNotFoundError(f"Missing scene closure file: {fp}")
-        actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
-        if actual_sha != expected_sha:
-            raise ValueError(f"Scene closure SHA-256 mismatch for {rel}: expected {expected_sha}, got {actual_sha}")
-    return hashlib.sha256(manifest_bytes).hexdigest(), manifest.file_count
 
 
 def compare_scene_trajectories(

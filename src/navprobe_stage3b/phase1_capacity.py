@@ -5,6 +5,8 @@ from __future__ import annotations
 import random
 from typing import Literal
 
+from navprobe_harness.overlay_abi import round_workspace_slot_bytes
+
 from navprobe_stage3b.phase0_constants import (
     GPU_MODEL_EXPECTED_ARCH,
     ArchSm,
@@ -53,19 +55,11 @@ BINNED_FLOAT_ACCUMULATOR_BYTES: int = 24  # 3x float primary + 3x float carry (d
 SCATTER_KEY_BYTES: int = 8  # warp.int64 keys (deterministic.py:2105,2108)
 SCATTER_COUNTER_BYTES: int = 4  # warp.int32[1] counter (deterministic.py:2110)
 LAYOUT_BYTES_ALIGNMENT: int = 256
-WORKSPACE_SLOT_PAGE_BYTES: int = 4096
 
 
 def align_offset(offset: int, alignment: int) -> int:
     """Exact align_offset(offset, alignment) from deterministic.cu:76."""
     return (offset + alignment - 1) & ~(alignment - 1)
-
-
-def round_workspace_slot_bytes(byte_count: int) -> int:
-    """4 KiB slot rounding used by PR workspace pool in overlay_abi.py:42-46."""
-    if byte_count <= 0:
-        return 0
-    return ((byte_count + WORKSPACE_SLOT_PAGE_BYTES - 1) // WORKSPACE_SLOT_PAGE_BYTES) * WORKSPACE_SLOT_PAGE_BYTES
 
 
 def compute_exact_scatter_input_bytes(capacity_c: int, components: Literal[1, 6]) -> int:

@@ -6,7 +6,8 @@ import hashlib
 import pathlib
 from typing import Literal
 
-from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
+from navprobe_harness.scene_closure import verify_scene_closure_manifest
+
 from navprobe_stage3b.phase0_constants import GPU_MODEL_EXPECTED_ARCH, Hpc3GpuModel
 from navprobe_stage3b.phase0_host_schema import ImageRecord
 from navprobe_stage3b.phase0_schema import OverlayBuildReceipt
