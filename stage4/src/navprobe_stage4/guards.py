@@ -274,21 +274,48 @@ def validate_codegen_schedule_and_edges(
         )
 
     seen_edges: set[str] = set()
-    repeat_arms: set[str] = set()
+    repeat_covered_by_arm: dict[str, set[str]] = {"arm_a_ptx": set(), "arm_b_cubin": set()}
+    cross_path_count = 0
     for e in edges:
         if e.edge_id in seen_edges:
             raise ValueError(f"Duplicate edge_id: {e.edge_id}")
         seen_edges.add(e.edge_id)
+        if e.cell_b is None:
+            raise ValueError(f"Edge {e.edge_id}: CUDA output-path schedule forbids archived edges (cell_b is None)")
+        if e.cell_a == e.cell_b:
+            raise ValueError(f"Edge {e.edge_id}: self-repeat edge ({e.cell_a!r} vs itself) is forbidden")
         if e.cell_a not in by_id:
             raise ValueError(f"Edge {e.edge_id}: dangling cell_a {e.cell_a}")
-        if e.cell_b is not None and e.cell_b not in by_id:
+        if e.cell_b not in by_id:
             raise ValueError(f"Edge {e.edge_id}: dangling cell_b {e.cell_b}")
-        if e.stratum == "within_stack_repeatability" and e.cell_b is not None:
-            repeat_arms.add(codegen_spec.cell_arms[e.cell_a])
-    if repeat_arms != {"arm_a_ptx", "arm_b_cubin"}:
-        raise ValueError(
-            f"CUDA output-path schedule requires within_stack_repeatability stop edges for both arms, got {sorted(repeat_arms)}"
-        )
+        arm_a = codegen_spec.cell_arms[e.cell_a]
+        arm_b = codegen_spec.cell_arms[e.cell_b]
+        if e.stratum == "within_stack_repeatability":
+            if arm_a != arm_b or e.expect_exact_match is not True or not e.triggers_stop_on_diff:
+                raise ValueError(
+                    f"Edge {e.edge_id}: within_stack_repeatability must pair distinct cells in the same arm with stop-on-diff"
+                )
+            repeat_covered_by_arm[arm_a].add(e.cell_a)
+            repeat_covered_by_arm[arm_a].add(e.cell_b)
+        elif e.stratum == "cross_path_cuda_output_observational":
+            if arm_a == arm_b or e.expect_exact_match is not None or e.triggers_stop_on_diff:
+                raise ValueError(
+                    f"Edge {e.edge_id}: cross_path_cuda_output_observational must pair arm_a_ptx and arm_b_cubin observationally"
+                )
+            cross_path_count += 1
+        else:
+            raise ValueError(f"Edge {e.edge_id}: unsupported stratum {e.stratum!r} for CUDA output-path schedule")
+    for arm_name in ("arm_a_ptx", "arm_b_cubin"):
+        arm_cells = {c.cell_id for c in cells if codegen_spec.cell_arms[c.cell_id] == arm_name}
+        if len(arm_cells) < 2:
+            raise ValueError(f"CUDA output-path schedule requires >=2 distinct cells in {arm_name!r}")
+        uncovered = sorted(arm_cells - repeat_covered_by_arm[arm_name])
+        if uncovered:
+            raise ValueError(
+                f"CUDA output-path schedule has cells in {arm_name!r} uncovered by distinct repeat stop edges: {uncovered}"
+            )
+    if cross_path_count < 1:
+        raise ValueError("CUDA output-path schedule requires at least one cross_path_cuda_output_observational edge")
 
 
 def limits_for_host(host: HostId) -> HostVramLimits:

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from navprobe_harness.cache_store import CacheSnapshotReceipt
+from numpy.typing import NDArray
 
 from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
 from navprobe_stage4.receipts import Stage4FailureReceipt, Stage4PreflightReceipt
@@ -236,6 +237,9 @@ def persist_and_finalize_rollout[TPost](
         raise
 
 
+Float64Array = NDArray[np.float64]
+
+
 @dataclass(frozen=True)
 class StrictLoadedTrace:
     fields: dict[str, Float32Array]
@@ -247,6 +251,11 @@ class StrictLoadedTrace:
     contact_worldid_flat: Int32Array
     contact_geom_flat: Int32Array
     steps: int
+    nefc_per_step: Int32Array | None = None
+    nacon_per_step: Int32Array | None = None
+    body_com_z_kin: Float64Array | None = None
+    min_moving_coll_geom_z_tw: Float64Array | None = None
+    mug_bottom_z_kin: Float64Array | None = None
 
 
 def load_trace_npz_strict(
@@ -308,6 +317,8 @@ def load_trace_npz_strict(
             label=trace_path.name, scene=scene, offsets=offs, worldid_flat=wflat, geom_flat=gflat,
             steps=expected_steps, nworld=expected_nworld,
         )
+        nefc_opt: Int32Array | None = None
+        nacon_opt: Int32Array | None = None
         if require_stage4_nefc_nacon:
             nefc = np.ascontiguousarray(z["nefc_per_step"])
             nacon = np.ascontiguousarray(z["nacon_per_step"])
@@ -323,17 +334,21 @@ def load_trace_npz_strict(
             csr_diffs = np.diff(offs)
             if not bool(np.array_equal(nacon, csr_diffs)):
                 raise ValueError(f"{trace_path.name}.nacon_per_step disagrees with np.diff(contact_offsets)")
+            nefc_opt = nefc
+            nacon_opt = nacon
 
-        bcom = np.ascontiguousarray(z["body_com_z_kin"])
-        mgeom = np.ascontiguousarray(z["min_moving_coll_geom_z_tw"])
+        bcom: Float64Array = np.ascontiguousarray(z["body_com_z_kin"])
+        mgeom: Float64Array = np.ascontiguousarray(z["min_moving_coll_geom_z_tw"])
         if bcom.dtype != np.dtype("<f8") or bcom.shape != (expected_steps + 1, expected_nworld, dims["nbody"] - 1):
             raise ValueError(f"{trace_path.name}.body_com_z_kin bad dtype/shape: {bcom.dtype} {bcom.shape}")
         if mgeom.dtype != np.dtype("<f8") or mgeom.shape != (expected_steps + 1, expected_nworld):
             raise ValueError(f"{trace_path.name}.min_moving_coll_geom_z_tw bad dtype/shape: {mgeom.dtype} {mgeom.shape}")
+        mug_opt: Float64Array | None = None
         if scene == "sharpa_wave":
-            mug_z = np.ascontiguousarray(z["mug_bottom_z_kin"])
+            mug_z: Float64Array = np.ascontiguousarray(z["mug_bottom_z_kin"])
             if mug_z.dtype != np.dtype("<f8") or mug_z.shape != (expected_steps + 1, expected_nworld):
                 raise ValueError(f"{trace_path.name}.mug_bottom_z_kin bad dtype/shape: {mug_z.dtype} {mug_z.shape}")
+            mug_opt = mug_z
 
     return StrictLoadedTrace(
         fields=fields,
@@ -345,6 +360,11 @@ def load_trace_npz_strict(
         contact_worldid_flat=wflat,
         contact_geom_flat=gflat,
         steps=expected_steps,
+        nefc_per_step=nefc_opt,
+        nacon_per_step=nacon_opt,
+        body_com_z_kin=bcom,
+        min_moving_coll_geom_z_tw=mgeom,
+        mug_bottom_z_kin=mug_opt,
     )
 
 

@@ -412,10 +412,19 @@ def verify_live_cell_record_and_artifacts(
     if compute_final_seven_field_sha256(loaded.fields) != record.final_seven_field_sha256:
         raise ValueError(f"final_seven_field_sha256 mismatch vs raw trace for {cell.cell_id}")
 
-    # Recompute finiteness directly over all 7 raw trace arrays!
+    # Recompute finiteness directly over all 7 raw trace arrays, controls, and CPU geometry arrays!
     raw_all_finite = all(bool(np.all(np.isfinite(loaded.fields[f]))) for f in TRACKED_SEVEN_FIELDS)
     if not raw_all_finite or not record.all_finite:
         raise ValueError(f"Non-finite values detected in raw trace for {cell.cell_id}")
+    if not bool(np.all(np.isfinite(loaded.applied_ctrl_seq))):
+        raise ValueError(f"Non-finite values detected in applied_ctrl_seq for {cell.cell_id}")
+    for geom_name, geom_arr in (
+        ("body_com_z_kin", loaded.body_com_z_kin),
+        ("min_moving_coll_geom_z_tw", loaded.min_moving_coll_geom_z_tw),
+        ("mug_bottom_z_kin", loaded.mug_bottom_z_kin),
+    ):
+        if geom_arr is not None and not bool(np.all(np.isfinite(geom_arr))):
+            raise ValueError(f"Non-finite values detected in {geom_name} for {cell.cell_id}")
 
     mj_u = int(np.bitwise_or.reduce(loaded.mj_overflow_per_step)) if loaded.mj_overflow_per_step.size > 0 else 0
     wp_u = int(np.bitwise_or.reduce(loaded.warp_error_per_step)) if loaded.warp_error_per_step.size > 0 else 0

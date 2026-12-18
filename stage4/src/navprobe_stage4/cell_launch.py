@@ -63,6 +63,8 @@ def build_worker_subprocess_env(
     """Build isolated worker subprocess env; optionally refuse inherited CUDA JIT overrides and enable WARP_DEBUG."""
     if refuse_cuda_jit_env:
         refuse_forbidden_cuda_jit_env(base_env)
+        if not warp_debug and "WARP_DEBUG" in base_env:
+            raise ValueError("Inherited WARP_DEBUG env var forbidden when warp_debug=False (Warp C++ checks getenv != nullptr)")
     env = dict(base_env)
     env["XDG_CACHE_HOME"] = str(xdg_dir)
     env["CUDA_CACHE_PATH"] = str(cuda_dir)

@@ -43,7 +43,7 @@ class CudaOutputPathSpec(StrictStage4Model):
     per_cell_empty_cache_required: Literal[True] = True
     forbid_inherited_jit_env: Literal[True] = True
     max_aggregate_wall_s: int = Field(gt=0)
-    expected_loaded_library_sha256: dict[str, Sha256Hex] = Field(default_factory=dict)
+    expected_loaded_library_sha256: dict[str, Sha256Hex] = Field(min_length=1)
     allow_overlay: Literal[False] = False
 
     @model_validator(mode="after")
@@ -95,3 +95,21 @@ class CodegenArtifactComparison(StrictStage4Model):
     matching_binary_sha256_count: int = Field(ge=0)
     differing_binary_sha256_count: int = Field(ge=0)
     differing_modules: tuple[str, ...] = ()
+
+
+class CodegenAuxiliaryArrayDiff(StrictStage4Model):
+    """Concrete first raw-byte/dtype/shape difference among auxiliary scientific arrays (counts, CSR, geometry)."""
+
+    edge_id: str
+    cell_a: str
+    cell_b: str
+    array_name: str = Field(min_length=1)
+    dtype_a: str = Field(min_length=1)
+    dtype_b: str = Field(min_length=1)
+    shape_a: tuple[int, ...]
+    shape_b: tuple[int, ...]
+    first_index: tuple[int, ...] = ()
+    raw_hex_a: str = ""
+    raw_hex_b: str = ""
+    value_a: float | int | None = None
+    value_b: float | int | None = None

@@ -351,23 +351,44 @@ class Stage4Contract(StrictStage4Model):
                     f"{c.cell_id}: cell (cuda_output={c.cuda_output!r}, ptx_target_arch={c.ptx_target_arch!r}) "
                     f"!= arm {arm_id!r} ({arm.cuda_output!r}, {arm.ptx_target_arch!r})"
                 )
+        repeat_covered_by_arm: dict[str, set[str]] = {"arm_a_ptx": set(), "arm_b_cubin": set()}
+        cross_path_count = 0
         for e in self.planned_edges:
             if e.cell_b is None:
-                continue
+                raise ValueError(f"{e.edge_id}: CUDA output-path experiment forbids archived edges (cell_b is None)")
+            if e.cell_a == e.cell_b:
+                raise ValueError(f"{e.edge_id}: self-comparison edge ({e.cell_a!r} vs itself) is forbidden")
             if e.cell_a not in exp.cell_arms or e.cell_b not in exp.cell_arms:
-                continue
+                raise ValueError(f"{e.edge_id}: edge endpoint missing from cuda_output_path_experiment.cell_arms")
             arm_a, arm_b = exp.cell_arms[e.cell_a], exp.cell_arms[e.cell_b]
             if e.stratum == "within_stack_repeatability":
                 if arm_a != arm_b or e.expect_exact_match is not True or not e.triggers_stop_on_diff:
                     raise ValueError(
-                        f"{e.edge_id}: within-arm repeat edge must pair cells in the same arm with expect_exact_match=True and triggers_stop_on_diff=True"
+                        f"{e.edge_id}: within-arm repeat edge must pair distinct cells in the same arm with expect_exact_match=True and triggers_stop_on_diff=True"
                     )
-            elif e.stratum == "cross_path_cuda_output_observational" and (
-                arm_a == arm_b or e.expect_exact_match is not None or e.triggers_stop_on_diff
-            ):
+                repeat_covered_by_arm[arm_a].add(e.cell_a)
+                repeat_covered_by_arm[arm_a].add(e.cell_b)
+            elif e.stratum == "cross_path_cuda_output_observational":
+                if arm_a == arm_b or e.expect_exact_match is not None or e.triggers_stop_on_diff:
+                    raise ValueError(
+                        f"{e.edge_id}: cross_path_cuda_output_observational must pair different arms with expect_exact_match=None and triggers_stop_on_diff=False"
+                    )
+                cross_path_count += 1
+            else:
                 raise ValueError(
-                    f"{e.edge_id}: cross_path_cuda_output_observational must pair different arms with expect_exact_match=None and triggers_stop_on_diff=False"
+                    f"{e.edge_id}: unsupported stratum {e.stratum!r} for CUDA output-path experiment"
                 )
+        for arm_name in ("arm_a_ptx", "arm_b_cubin"):
+            arm_cells = {cid for cid, aid in exp.cell_arms.items() if aid == arm_name}
+            if len(arm_cells) < 2:
+                raise ValueError(f"CUDA output-path arm {arm_name!r} requires at least 2 distinct repeat cells")
+            uncovered = sorted(arm_cells - repeat_covered_by_arm[arm_name])
+            if uncovered:
+                raise ValueError(
+                    f"CUDA output-path arm {arm_name!r} has cells uncovered by distinct within-arm repeat edges: {uncovered}"
+                )
+        if cross_path_count < 1:
+            raise ValueError("CUDA output-path experiment requires at least one cross_path_cuda_output_observational edge")
         return self
 
 

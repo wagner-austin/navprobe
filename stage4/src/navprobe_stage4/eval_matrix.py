@@ -9,10 +9,14 @@ import pathlib
 from navprobe_stage4.cache_audit import verify_host_cache_chain
 from navprobe_stage4.codegen_schema import (
     CodegenArtifactComparison,
+    CodegenAuxiliaryArrayDiff,
     Stage4CodegenEvidence,
 )
 from navprobe_stage4.contract import load_stage4_contract
-from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
+from navprobe_stage4.edge_eval import (
+    compare_auxiliary_scientific_arrays,
+    evaluate_edge_from_loaded,
+)
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import (
     validate_codegen_schedule_and_edges,
@@ -28,7 +32,10 @@ from navprobe_stage4.schema import (
     Stage4EdgeVerdict,
 )
 from navprobe_stage4.sealed_archive import load_verified_archived_a30_trace
-from navprobe_stage4.worker_codegen import compare_codegen_artifacts
+from navprobe_stage4.worker_codegen import (
+    compare_codegen_artifacts,
+    verify_codegen_compile_recipe_invariance,
+)
 
 
 def evaluate_full_matrix(
@@ -105,6 +112,7 @@ def evaluate_full_matrix(
 
     verdicts: list[Stage4EdgeVerdict] = []
     stratum_counts: dict[str, dict[str, int]] = {}
+    codegen_aux_diffs: list[CodegenAuxiliaryArrayDiff] = []
     any_failure = False
 
     for e in edges:
@@ -116,12 +124,36 @@ def evaluate_full_matrix(
             lb = loaded_live[e.cell_b]
             b_label = e.cell_b
             t0_b: str | None = rb.t0_post_restore_eleven_field_sha256
+            if codegen_spec is not None:
+                if e.stratum == "within_stack_repeatability" and ra.process_uuid == rb.process_uuid:
+                    raise ValueError(
+                        f"Edge {e.edge_id}: repeat cells {e.cell_a!r} and {e.cell_b!r} share process_uuid {ra.process_uuid!r}"
+                    )
+                verify_codegen_compile_recipe_invariance(
+                    codegen_evidences[e.cell_a],
+                    codegen_evidences[e.cell_b],
+                    same_arm=(e.stratum == "within_stack_repeatability"),
+                )
         else:
             lb, b_label, t0_b = load_verified_archived_a30_trace(edge=e, cell_a=ca, archives_root=archives_root)
+
+        aux_diff: CodegenAuxiliaryArrayDiff | None = None
+        if codegen_spec is not None:
+            aux_diff = compare_auxiliary_scientific_arrays(
+                edge_id=e.edge_id,
+                cell_a_id=e.cell_a,
+                cell_b_id=b_label,
+                scene=ca.scene,
+                loaded_a=la,
+                loaded_b=lb,
+            )
+            if aux_diff is not None:
+                codegen_aux_diffs.append(aux_diff)
 
         ev = evaluate_edge_from_loaded(
             edge=e, cell_a=ca, loaded_a=la, loaded_b=lb, cell_b_label=b_label,
             t0_sha_a=ra.t0_post_restore_eleven_field_sha256, t0_sha_b=t0_b,
+            strict_scientific_arrays=(codegen_spec is not None),
         )
         verdicts.append(ev)
         if not ev.edge_passed or ev.stop_triggered:
@@ -130,7 +162,10 @@ def evaluate_full_matrix(
             e.stratum, {"total": 0, "exact_match": 0, "differed": 0, "passed": 0, "stop_triggered": 0}
         )
         sc["total"] += 1
-        if ev.trace_verdict.exact_match and ev.contact_verdict.matched:
+        edge_is_exact = ev.trace_verdict.exact_match and ev.contact_verdict.matched
+        if codegen_spec is not None:
+            edge_is_exact = edge_is_exact and (ev.t0_eleven_field_matched is not False) and (aux_diff is None)
+        if edge_is_exact:
             sc["exact_match"] += 1
         else:
             sc["differed"] += 1
@@ -158,6 +193,7 @@ def evaluate_full_matrix(
     }
     if codegen_spec is not None:
         payload["codegen_artifact_comparison"] = [c.model_dump() for c in codegen_comparisons]
+        payload["codegen_auxiliary_array_diffs"] = [d.model_dump() for d in codegen_aux_diffs]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return verdicts, stratum_counts, all_ok

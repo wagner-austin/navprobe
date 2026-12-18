@@ -71,12 +71,20 @@ def apply_codegen_config_before_init(
     arm: CudaOutputPathArm,
     env: Mapping[str, str],
 ) -> tuple[tuple[str, ...], tuple[LoadedLibraryHash, ...], bool]:
-    """Refuse forbidden CUDA JIT env vars, hash pre-init libraries, and set Warp output/arch BEFORE wp.init()."""
+    """Refuse forbidden CUDA JIT env vars, enforce C++ WARP_DEBUG presence semantics, hash pre-init libs, and set Warp config BEFORE wp.init()."""
     forbidden_absent = refuse_forbidden_cuda_jit_env(env)
-    raw_debug = env.get("WARP_DEBUG", "").strip().lower()
-    warp_debug_enabled = raw_debug not in ("", "0", "false", "no")
-    if arm.warp_debug and not warp_debug_enabled:
-        raise ValueError(f"Codegen arm {arm.arm_id!r} requires WARP_DEBUG=1 in worker environment")
+    if arm.warp_debug:
+        if env.get("WARP_DEBUG") != "1":
+            raise ValueError(
+                f"Codegen arm {arm.arm_id!r} requires WARP_DEBUG='1' in worker environment, got {env.get('WARP_DEBUG')!r}"
+            )
+        warp_debug_enabled = True
+    else:
+        if "WARP_DEBUG" in env:
+            raise ValueError(
+                f"Codegen arm {arm.arm_id!r} sets warp_debug=False; WARP_DEBUG must be unset (Warp C++ checks getenv != nullptr)"
+            )
+        warp_debug_enabled = False
 
     libs_pre = hash_loaded_cuda_libraries()
     wp_config.cuda_output = arm.cuda_output
@@ -134,11 +142,16 @@ def capture_and_write_codegen_evidence(
         expected_output=arm.cuda_output,
         expected_arch=arm.ptx_target_arch,
         cache_root=cache_root,
+        require_verified_compile_evidence=True,
     )
     for art in loaded_modules:
         if art.binary_rel is None:
             raise RuntimeError(
                 f"Loaded CUDA module {art.module_name!r} binary {art.binary_path!r} resides outside isolated cache {cache_root}"
+            )
+        if art.source_rel is None:
+            raise RuntimeError(
+                f"Loaded CUDA module {art.module_name!r} generated source {art.source_path!r} resides outside isolated cache {cache_root}"
             )
     loaded_libraries_post = hash_loaded_cuda_libraries()
     verify_loaded_library_hashes(loaded_libraries_post, codegen_spec.expected_loaded_library_sha256)
@@ -214,9 +227,12 @@ def verify_cell_codegen_evidence(
         raise ValueError(
             f"Codegen evidence forbidden_env_absent incomplete for {cell.cell_id!r}: {ev.forbidden_env_absent}"
         )
+    if ev.warp_debug_enabled != arm.warp_debug or ev.conditional_helpers.warp_debug_enabled != arm.warp_debug:
+        raise ValueError(
+            f"Cell {cell.cell_id!r} warp_debug_enabled ({ev.warp_debug_enabled}/{ev.conditional_helpers.warp_debug_enabled}) "
+            f"!= arm.warp_debug ({arm.warp_debug})"
+        )
     if arm.warp_debug:
-        if not ev.warp_debug_enabled or not ev.conditional_helpers.warp_debug_enabled:
-            raise ValueError(f"Cell {cell.cell_id!r} requires WARP_DEBUG=1 evidence")
         for label, log_rel in (("stdout", ev.stdout_log_rel), ("stderr", ev.stderr_log_rel)):
             if log_rel is None:
                 raise FileNotFoundError(f"Cell {cell.cell_id!r} missing preserved WARP_DEBUG {label} log relpath")
@@ -243,13 +259,61 @@ def verify_cell_codegen_evidence(
             raise FileNotFoundError(
                 f"Missing content-addressed cache blob {art.binary_sha256} for loaded module {art.module_name!r}"
             )
+        if art.source_rel is None or art.source_sha256 is None or art.source_rel not in xdg_by_rel:
+            raise ValueError(
+                f"Loaded module {art.module_name!r} generated source {art.source_rel!r} absent from persisted XDG cache manifest for {cell.cell_id!r}"
+            )
+        src_manifest_sha = xdg_by_rel[art.source_rel]
+        if src_manifest_sha != art.source_sha256:
+            raise ValueError(
+                f"Loaded module {art.module_name!r} source SHA-256 {art.source_sha256} != persisted XDG manifest {src_manifest_sha}"
+            )
+        src_blob_p = blobs_dir / art.source_sha256[:2] / art.source_sha256
+        if not src_blob_p.is_file():
+            raise FileNotFoundError(
+                f"Missing content-addressed source cache blob {art.source_sha256} for loaded module {art.module_name!r}"
+            )
         validate_loaded_module_artifact(
             art,
             expected_output=arm.cuda_output,
             expected_arch=arm.ptx_target_arch,
             expected_bytes=blob_p.read_bytes(),
+            require_verified_compile_evidence=True,
+            expected_source_bytes=src_blob_p.read_bytes(),
         )
     return ev
+
+
+def verify_codegen_compile_recipe_invariance(
+    ev_a: Stage4CodegenEvidence,
+    ev_b: Stage4CodegenEvidence,
+    *,
+    same_arm: bool,
+) -> None:
+    """Fail closed if corresponding loaded CUDA modules changed compile math/optimization options across repeats or arms."""
+    map_a = {(m.module_name, m.block_dim): m for m in ev_a.loaded_modules}
+    map_b = {(m.module_name, m.block_dim): m for m in ev_b.loaded_modules}
+    if same_arm and set(map_a) != set(map_b):
+        raise ValueError(
+            f"Same-arm repeat loaded module set mismatch between {ev_a.cell_id!r} and {ev_b.cell_id!r}: "
+            f"{sorted(map_a)} != {sorted(map_b)}"
+        )
+    shared = sorted(set(map_a) & set(map_b))
+    if not shared:
+        raise ValueError(f"No corresponding loaded CUDA modules shared between {ev_a.cell_id!r} and {ev_b.cell_id!r}")
+    for key in shared:
+        ma, mb = map_a[key], map_b[key]
+        if ma.fallback_reason != "available" or mb.fallback_reason != "available":
+            raise ValueError(
+                f"Unverified compile fallback_reason on {key[0]}[bd={key[1]}]: {ma.fallback_reason!r} vs {mb.fallback_reason!r}"
+            )
+        if ma.recipe is None or mb.recipe is None:
+            raise ValueError(f"Missing compile recipe on {key[0]}[bd={key[1]}] between {ev_a.cell_id!r} and {ev_b.cell_id!r}")
+        if ma.recipe != mb.recipe:
+            raise ValueError(
+                f"Compile recipe changed for {key[0]}[bd={key[1]}] between {ev_a.cell_id!r} and {ev_b.cell_id!r}: "
+                f"{ma.recipe} != {mb.recipe}"
+            )
 
 
 def compare_codegen_artifacts(

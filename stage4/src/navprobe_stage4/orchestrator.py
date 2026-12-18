@@ -23,6 +23,7 @@ from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute
 from navprobe_harness.staging import verify_staged_harness
 
 from navprobe_stage4.cell_launch import run_cell_with_guards
+from navprobe_stage4.codegen_schema import Stage4CodegenEvidence
 from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
@@ -50,7 +51,21 @@ from navprobe_stage4.schema import (
     Stage4CellRecord,
     Stage4EdgeVerdict,
 )
-from navprobe_stage4.worker_codegen import resolve_cell_codegen_arm
+from navprobe_stage4.worker_codegen import (
+    resolve_cell_codegen_arm,
+    verify_codegen_compile_recipe_invariance,
+)
+
+
+def _persist_failure_cache_snapshots(c_base: pathlib.Path, out_dir: pathlib.Path, cell_id: str) -> None:
+    """Archive XDG and CUDA cache snapshots on worker failure/timeout/VRAM stop so failure evidence is retained."""
+    for label, sub in (("xdg", c_base / "xdg"), ("cuda", c_base / "cuda")):
+        if sub.is_dir():
+            persist_cache_snapshot(
+                cache_dir=sub,
+                out_dir=out_dir,
+                manifest_rel=f"cache_manifests/{cell_id}_failure_{label}_leaves.tsv",
+            )
 
 
 def run_host_matrix(
@@ -140,6 +155,7 @@ def run_host_matrix(
     host_deadline = host_t0 + host_wall_cap_s
     completed_records: dict[str, Stage4CellRecord] = {}
     loaded_traces: dict[str, StrictLoadedTrace] = {}
+    codegen_evidences: dict[str, Stage4CodegenEvidence] = {}
     within_verdicts: list[Stage4EdgeVerdict] = []
     evaluated_edges: set[str] = set()
     cohort_post_exit_sha: dict[str, tuple[str, str]] = {}
@@ -207,9 +223,13 @@ def run_host_matrix(
                 warp_debug=cell_warp_debug,
             )
             if timeout_rec is not None:
+                if codegen_spec is not None:
+                    _persist_failure_cache_snapshots(c_base, out_dir, cell.cell_id)
                 print(f"[{host}] STOP: {timeout_rec.timeout_reason} on {cell.cell_id} (max_retries=0)", flush=True)
                 return 3
             if vram_rec is not None:
+                if codegen_spec is not None:
+                    _persist_failure_cache_snapshots(c_base, out_dir, cell.cell_id)
                 print(
                     f"[{host}] STOP: In-flight VRAM guard ({vram_rec.stop_reason}) on {cell.cell_id}: "
                     f"used={vram_rec.observed_mem_used_mib} limit={vram_rec.max_total_device_used_mib:.1f} MiB err={vram_rec.telemetry_error}",
@@ -219,6 +239,8 @@ def run_host_matrix(
 
             rec_path = out_dir / f"{cell.cell_id}_record.json"
             if rc != 0 or not rec_path.is_file():
+                if codegen_spec is not None:
+                    _persist_failure_cache_snapshots(c_base, out_dir, cell.cell_id)
                 print(f"[{host}] STOP: Worker failed on {cell.cell_id} rc={rc}", flush=True)
                 return 2
 
@@ -235,6 +257,17 @@ def run_host_matrix(
             )
             completed_records[cell.cell_id] = rec
             loaded_traces[cell.cell_id] = loaded
+            if codegen_spec is not None and rec.codegen_evidence_rel is not None:
+                curr_ev = Stage4CodegenEvidence.model_validate_json(
+                    (out_dir / rec.codegen_evidence_rel).read_text(encoding="utf-8")
+                )
+                for prev_id, prev_ev in codegen_evidences.items():
+                    verify_codegen_compile_recipe_invariance(
+                        prev_ev,
+                        curr_ev,
+                        same_arm=(codegen_spec.cell_arms[prev_id] == codegen_spec.cell_arms[cell.cell_id]),
+                    )
+                codegen_evidences[cell.cell_id] = curr_ev
             if rec.cache_run_id != cache_run_id or (
                 rec.xdg_cache_init_entries, rec.xdg_cache_pre_sha256, rec.cuda_cache_init_entries, rec.cuda_cache_pre_sha256
             ) != (pre_x_n, pre_x_sha, pre_c_n, pre_c_sha):
@@ -267,6 +300,10 @@ def run_host_matrix(
                 if edge.cell_a in completed_records and edge.cell_b in completed_records and edge.triggers_stop_on_diff:
                     ra = completed_records[edge.cell_a]
                     rb = completed_records[edge.cell_b]
+                    if codegen_spec is not None and ra.process_uuid == rb.process_uuid:
+                        raise ValueError(
+                            f"Gate edge {edge.edge_id}: repeat cells {edge.cell_a!r} and {edge.cell_b!r} share process_uuid {ra.process_uuid!r}"
+                        )
                     ev = evaluate_edge_from_loaded(
                         edge=edge,
                         cell_a=cell_by_id[edge.cell_a],
@@ -275,6 +312,7 @@ def run_host_matrix(
                         cell_b_label=edge.cell_b,
                         t0_sha_a=ra.t0_post_restore_eleven_field_sha256,
                         t0_sha_b=rb.t0_post_restore_eleven_field_sha256,
+                        strict_scientific_arrays=(codegen_spec is not None),
                     )
                     within_verdicts.append(ev)
                     evaluated_edges.add(edge.edge_id)
