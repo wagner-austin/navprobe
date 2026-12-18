@@ -12,18 +12,33 @@ import os
 import pathlib
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import pytest
+from navprobe_harness.gpu_host import (
+    DEFAULT_OPENGL_DRIVER_LIB_DIR,
+    append_opengl_driver_lib_dir,
+)
 
 NO_CUDA_EXIT = 3
+
+
+def build_child_check_env(
+    base_env: Mapping[str, str],
+    repo_root: pathlib.Path,
+    *,
+    opengl_driver_lib_dir: pathlib.Path = DEFAULT_OPENGL_DRIVER_LIB_DIR,
+) -> dict[str, str]:
+    """Build child interpreter env with repo PYTHONPATH and shared NixOS driver library path when present."""
+    env = append_opengl_driver_lib_dir(base_env, opengl_driver_lib_dir=opengl_driver_lib_dir)
+    env["PYTHONPATH"] = f"{repo_root / 'src'}:{repo_root / 'tests'}"
+    return env
 
 
 def assert_child_check_passes(name: str) -> None:
     """Run one named check in a fresh interpreter; skip when the machine has no CUDA device."""
     repo_root = pathlib.Path(__file__).resolve().parents[1]
-    env = dict(os.environ)
-    env["PYTHONPATH"] = f"{repo_root / 'src'}:{repo_root / 'tests'}"
+    env = build_child_check_env(os.environ, repo_root)
     proc = subprocess.run(
         [sys.executable, str(pathlib.Path(__file__).resolve()), name],
         capture_output=True, text=True, check=False, env=env, timeout=600,
