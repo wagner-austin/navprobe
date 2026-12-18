@@ -7,14 +7,33 @@ import fcntl
 import math
 import pathlib
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
 
 # Largest gap allowed between nvidia-smi's used + free + reserved MiB and its total.
 VRAM_ACCOUNTING_TOLERANCE_MIB: float = 16.0
 
+# NixOS NVIDIA driver library directory providing libcuda.so.1 to non-FHS Python interpreters.
+DEFAULT_OPENGL_DRIVER_LIB_DIR: pathlib.Path = pathlib.Path("/run/opengl-driver/lib")
+
 _UNAVAILABLE = ("N/A", "[N/A]", "[NOT SUPPORTED]")
+
+
+def append_opengl_driver_lib_dir(
+    env: Mapping[str, str],
+    *,
+    opengl_driver_lib_dir: pathlib.Path = DEFAULT_OPENGL_DRIVER_LIB_DIR,
+) -> dict[str, str]:
+    """Return a copy of env with opengl_driver_lib_dir appended to LD_LIBRARY_PATH iff libcuda.so.1 exists there."""
+    out = dict(env)
+    if (opengl_driver_lib_dir / "libcuda.so.1").is_file():
+        driver_dir_str = str(opengl_driver_lib_dir)
+        existing = [p for p in out.get("LD_LIBRARY_PATH", "").split(":") if p]
+        if driver_dir_str not in existing:
+            existing.append(driver_dir_str)
+            out["LD_LIBRARY_PATH"] = ":".join(existing)
+    return out
 
 
 def parse_optional_int(raw: str) -> tuple[int | None, bool]:
