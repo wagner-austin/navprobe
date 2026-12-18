@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
 
-from navprobe_harness.runtime_probe import format_version, loaded_cuda_library_maps
+import pytest
+from navprobe_harness.runtime_probe import (
+    format_version,
+    hash_loaded_cuda_libraries,
+    loaded_cuda_library_maps,
+    verify_loaded_library_hashes,
+)
 
 MAPS = """\
 7f0000000000-7f0000001000 r-xp 00000000 103:02 11 /usr/lib/x86_64-linux-gnu/libcuda.so.615.78.08
@@ -44,3 +51,45 @@ def test_versions_format_from_a_tuple_or_a_string_and_nothing_else() -> None:
     assert format_version("12.8") == "12.8"
     assert format_version((12,)) == ""
     assert format_version(None) == ""
+
+
+def test_ptxjit_nvjitlink_hashing_and_library_verification(tmp_path: pathlib.Path) -> None:
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    libcuda = lib_dir / "libcuda.so.1"
+    ptxjit = lib_dir / "libnvidia-ptxjitcompiler.so.1"
+    nvjit = lib_dir / "libnvJitLink.so.12"
+    warp_so = lib_dir / "warp.so"
+    libcuda.write_bytes(b"cuda-driver-payload")
+    ptxjit.write_bytes(b"ptxjit-payload")
+    nvjit.write_bytes(b"nvjitlink-payload")
+    warp_so.write_bytes(b"warp-so-payload")
+
+    maps = tmp_path / "maps"
+    maps.write_text(
+        "\n".join(
+            f"7f000000{i}000-7f000000{i + 1}000 r-xp 00000000 103:02 {i} {p}"
+            for i, p in enumerate((libcuda, ptxjit, nvjit, warp_so), start=1)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    hashed = hash_loaded_cuda_libraries(maps)
+    assert [pathlib.Path(h.path).name for h in hashed] == [
+        "libcuda.so.1",
+        "libnvJitLink.so.12",
+        "libnvidia-ptxjitcompiler.so.1",
+        "warp.so",
+    ]
+    exp_warp_sha = hashlib.sha256(b"warp-so-payload").hexdigest()
+    exp_ptxjit_sha = hashlib.sha256(b"ptxjit-payload").hexdigest()
+    verify_loaded_library_hashes(hashed, {"warp.so": exp_warp_sha, "libnvidia-ptxjitcompiler.so.1": exp_ptxjit_sha})
+
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        verify_loaded_library_hashes(hashed, {"warp.so": "0" * 64})
+    with pytest.raises(ValueError, match="not observed"):
+        verify_loaded_library_hashes(hashed, {"libcudart.so.12": "0" * 64})
+
+    warp_so.unlink()
+    with pytest.raises(FileNotFoundError, match="missing on disk"):
+        hash_loaded_cuda_libraries(maps)
