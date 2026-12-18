@@ -18,16 +18,19 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from navprobe_harness.gpu_host import (
+    DEFAULT_OPENGL_DRIVER_LIB_DIR,
+    append_opengl_driver_lib_dir,
+)
 from navprobe_harness.process_group import leader_has_exited, terminate_process_group
 
 from navprobe_stage4.guards import capture_gpu_telemetry
 from navprobe_stage4.receipts import Stage4TimeoutReceipt, Stage4VramStopReceipt
 from navprobe_stage4.schema import GpuTelemetrySnapshot, HostVramLimits, Stage4CellSpec
 
+__all__ = ["DEFAULT_OPENGL_DRIVER_LIB_DIR", "build_worker_subprocess_env", "run_cell_with_guards"]
+
 logger = logging.getLogger(__name__)
-
-
-DEFAULT_OPENGL_DRIVER_LIB_DIR: pathlib.Path = pathlib.Path("/run/opengl-driver/lib")
 
 
 @dataclass(frozen=True)
@@ -64,13 +67,7 @@ def build_worker_subprocess_env(
     env["MKL_NUM_THREADS"] = "4"
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONPATH"] = str(harness_src_dir)
-    if (opengl_driver_lib_dir / "libcuda.so.1").is_file():
-        driver_dir_str = str(opengl_driver_lib_dir)
-        existing = [p for p in env.get("LD_LIBRARY_PATH", "").split(":") if p]
-        if driver_dir_str not in existing:
-            existing.append(driver_dir_str)
-            env["LD_LIBRARY_PATH"] = ":".join(existing)
-    return env
+    return append_opengl_driver_lib_dir(env, opengl_driver_lib_dir=opengl_driver_lib_dir)
 
 
 def run_cell_with_guards(
