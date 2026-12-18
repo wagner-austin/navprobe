@@ -251,6 +251,7 @@ dependencies = [
     { name = "cupti-python" },
     { name = "mujoco" },
     { name = "mujoco-warp" },
+    { name = "navprobe-harness" },
     { name = "numpy" },
     { name = "pydantic" },
     { name = "warp-lang" },
@@ -260,7 +261,6 @@ dependencies = [
 dev = [
     { name = "grimp" },
     { name = "mypy" },
-    { name = "navprobe-harness" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -270,6 +270,7 @@ requires-dist = [
     { name = "cupti-python", specifier = "==12.8.0" },
     { name = "mujoco", specifier = "==4.1.0" },
     { name = "mujoco-warp", specifier = "==4.1.0" },
+    { name = "navprobe-harness", editable = "harness" },
     { name = "numpy", specifier = "==2.5.5" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "warp-lang", url = "https://github.com/NVIDIA/warp/releases/download/v1.20.0/warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl" },
@@ -279,7 +280,6 @@ requires-dist = [
 dev = [
     { name = "grimp", specifier = "==3.21" },
     { name = "mypy" },
-    { name = "navprobe-harness", editable = "harness" },
     { name = "pytest" },
     { name = "ruff", specifier = "==0.17.1" },
 ]
