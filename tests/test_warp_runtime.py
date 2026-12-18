@@ -12,7 +12,10 @@ from navprobe_harness.gpu_host import DEFAULT_OPENGL_DRIVER_LIB_DIR
 from warp_process_checks import assert_child_check_passes, build_child_check_env
 
 
-@pytest.mark.parametrize("check", ["runtime_refusals", "stream_capture_state", "pure_wheel_observer"])
+@pytest.mark.parametrize(
+    "check",
+    ["runtime_refusals", "stream_capture_state", "pure_wheel_observer", "wheel_kernel_no_gpu"],
+)
 def test_warp_runtime_and_its_observer_consumer(check: str) -> None:
     assert_child_check_passes(check)
 

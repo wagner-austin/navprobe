@@ -185,12 +185,32 @@ def check_live_device() -> None:
     assert mib >= 4.0
 
 
+def check_wheel_kernel_no_gpu() -> None:
+    import inspect
+
+    import warp as wp
+    from navprobe_harness.wheel_kernel import (
+        accumulate_error_impl,
+        accumulate_error_wp_kernel,
+    )
+    from warp._src import context as wp_ctx
+
+    assert wp_ctx.runtime is None, "wp.init() must NOT be called"
+    assert isinstance(accumulate_error_wp_kernel, wp.Kernel)
+    arg_types = accumulate_error_wp_kernel.adj.arg_types
+    assert set(arg_types.keys()) == {"ov_buf", "step_err"}
+    assert "int32" in str(arg_types["ov_buf"]) and "int32" in str(arg_types["step_err"])
+    ann = inspect.get_annotations(accumulate_error_impl, eval_str=True)
+    assert set(ann.keys()) == {"ov_buf", "step_err", "return"}
+
+
 CHECKS: dict[str, Callable[[], None]] = {
     "runtime_refusals": check_runtime_refusals,
     "stream_capture_state": check_stream_capture_state,
     "pure_wheel_observer": check_pure_wheel_observer,
     "skip_fill_proxy": check_skip_fill_proxy,
     "live_device": check_live_device,
+    "wheel_kernel_no_gpu": check_wheel_kernel_no_gpu,
 }
 
 
