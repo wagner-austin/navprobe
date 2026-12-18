@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import pathlib
+import sys
 from typing import Literal
 
 import numpy as np
 import torch
 from cpu_backend import CpuMujocoBackend
+from navprobe_harness.cache_store import CacheRoleId
 from navprobe_stage5.cuda_extension_schema import Stage5CudaLearnerExtension
+from navprobe_stage5.cuda_orchestrator import compute_venv_tree_sha256
 from navprobe_stage5.env_spec import generate_batch_reset_states
 from navprobe_stage5.io_utils import save_deterministic_npz, sha256_file
 from navprobe_stage5.ppo import (
@@ -172,6 +175,21 @@ def write_extension_preflight(
     return rel, sha256_file(p)
 
 
+def make_measured_test_venv(tmp_path: pathlib.Path, *, name: str = "test_venv") -> tuple[pathlib.Path, pathlib.Path, str]:
+    """Create a small venv layout whose lib/ tree is hashed by compute_venv_tree_sha256."""
+    venv_root = tmp_path / name
+    bin_dir = venv_root / "bin"
+    lib_dir = venv_root / "lib" / "python3.12" / "site-packages"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    (lib_dir / "pinned_dist_marker.py").write_text("PINNED = '2.9.1'\n", encoding="utf-8")
+    py_link = bin_dir / "python"
+    if not py_link.exists():
+        py_link.symlink_to(pathlib.Path(sys.executable))
+    _, tree_sha = compute_venv_tree_sha256(venv_root)
+    return venv_root, py_link, tree_sha
+
+
 def make_extension(
     *,
     contract: Stage5Contract,
@@ -182,19 +200,21 @@ def make_extension(
     run_id: str,
     repeat: Literal["r0", "r1"] = "r0",
     variant: Literal["NONE_W", "ALL_W", "ALL_PR"] = "ALL_PR",
+    cache_role: CacheRoleId = "cohort_first_empty",
+    venv_sha: str = "9" * 64,
 ) -> Stage5CudaLearnerExtension:
     if learner_device == "cuda":
         return Stage5CudaLearnerExtension(
             base_contract_sha256=contract_sha,
             harness_source_manifest_sha256=harness_sha,
-            venv_installed_tree_sha256="9" * 64,
+            venv_installed_tree_sha256=venv_sha,
             segment="cuda_closed_loop",
             run_id=run_id,
             variant=variant,
             seed=1001,
             repeat=repeat,
             cache_cohort_id="CUDA_CLOSED_LOOP",
-            cache_role="cohort_first_empty",
+            cache_role=cache_role,
             learner_device="cuda",
             torch_version="2.9.1+cu126",
             torch_cuda_version="12.6",
@@ -210,14 +230,14 @@ def make_extension(
     return Stage5CudaLearnerExtension(
         base_contract_sha256=contract_sha,
         harness_source_manifest_sha256=harness_sha,
-        venv_installed_tree_sha256="9" * 64,
+        venv_installed_tree_sha256=venv_sha,
         segment="cuda_closed_loop",
         run_id=run_id,
         variant=variant,
         seed=1001,
         repeat=repeat,
         cache_cohort_id="CUDA_CLOSED_LOOP",
-        cache_role="cohort_first_empty",
+        cache_role=cache_role,
         learner_device="cpu",
         torch_version=str(torch.__version__),
         torch_cuda_version=None,

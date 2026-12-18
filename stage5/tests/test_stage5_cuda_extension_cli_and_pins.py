@@ -18,6 +18,8 @@ from cuda_extension_fixtures import (
     write_extension_preflight,
 )
 from navprobe_harness.staging import MANIFEST_NAME, stage_harness
+from navprobe_stage5 import orchestrator as orchestrator_mod
+from navprobe_stage5 import worker as worker_mod
 from navprobe_stage5.compare import load_npz_arrays
 from navprobe_stage5.cuda_extension_schema import Stage5CudaLearnerExtension
 from navprobe_stage5.io_utils import NpzArray, save_deterministic_npz, sha256_file
@@ -72,39 +74,44 @@ def test_real_cli_extension_rejections_and_explicit_cuda_fail_loud(
         **cache_env,
     }
 
-    def _run_cli(extra_args: list[str], mode: str = "train") -> subprocess.CompletedProcess[str]:
+    def _worker_argv(extra_args: list[str], mode: str = "train") -> list[str]:
+        return [
+            "--mode",
+            mode,
+            "--contract",
+            str(c_path),
+            "--expected-contract-sha256",
+            c_sha,
+            "--harness-root",
+            str(harness_root),
+            "--harness-manifest",
+            str(harness_root / MANIFEST_NAME),
+            "--expected-harness-manifest-sha256",
+            h_sha,
+            "--preflight-receipt-rel",
+            pre_rel,
+            "--preflight-receipt-sha256",
+            pre_sha,
+            "--item-id",
+            ext_cuda.run_id,
+            "--scratch-root",
+            str(scratch),
+            "--assets-root",
+            str(tmp_path / "assets"),
+            "--out-dir",
+            str(out_dir),
+            *extra_args,
+        ]
+
+    def _run_cli(
+        extra_args: list[str],
+        mode: str = "train",
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        run_env = {**base_env, **(extra_env or {})}
         return subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "navprobe_stage5.worker",
-                "--mode",
-                mode,
-                "--contract",
-                str(c_path),
-                "--expected-contract-sha256",
-                c_sha,
-                "--harness-root",
-                str(harness_root),
-                "--harness-manifest",
-                str(harness_root / MANIFEST_NAME),
-                "--expected-harness-manifest-sha256",
-                h_sha,
-                "--preflight-receipt-rel",
-                pre_rel,
-                "--preflight-receipt-sha256",
-                pre_sha,
-                "--item-id",
-                ext_cuda.run_id,
-                "--scratch-root",
-                str(scratch),
-                "--assets-root",
-                str(tmp_path / "assets"),
-                "--out-dir",
-                str(out_dir),
-                *extra_args,
-            ],
-            env=base_env,
+            [sys.executable, "-m", "navprobe_stage5.worker", *_worker_argv(extra_args, mode)],
+            env=run_env,
             cwd=tmp_path,
             capture_output=True,
             text=True,
@@ -112,22 +119,21 @@ def test_real_cli_extension_rejections_and_explicit_cuda_fail_loud(
             check=False,
         )
 
-    r_pair = _run_cli(["--cuda-extension", str(ext_path)])
-    assert r_pair.returncode != 0 and "Pass both --cuda-extension" in r_pair.stderr
-
-    r_eval = _run_cli(
-        ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", ext_sha],
-        mode="eval",
-    )
-    assert (
-        r_eval.returncode != 0
-        and "--cuda-extension is supported only with --mode train" in r_eval.stderr
-    )
-
-    r_bad_sha = _run_cli(
-        ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", "0" * 64]
-    )
-    assert r_bad_sha.returncode != 0 and "CUDA extension SHA-256 mismatch" in r_bad_sha.stderr
+    with pytest.raises(ValueError, match="Pass both --cuda-extension"):
+        worker_mod.main(_worker_argv(["--cuda-extension", str(ext_path)]))
+    with pytest.raises(ValueError, match="--cuda-extension is supported only with --mode train"):
+        worker_mod.main(
+            _worker_argv(
+                ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", ext_sha],
+                mode="eval",
+            )
+        )
+    with pytest.raises(ValueError, match="CUDA extension SHA-256 mismatch"):
+        worker_mod.main(
+            _worker_argv(
+                ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", "0" * 64]
+            )
+        )
 
     bad_base = ext_cuda.model_copy(update={"base_contract_sha256": "1" * 64})
     bad_base_p = tmp_path / "ext_bad_base.json"
@@ -160,12 +166,93 @@ def test_real_cli_extension_rejections_and_explicit_cuda_fail_loud(
     assert r_bad_u00.returncode != 0 and "initial u00 checkpoint SHA-256 mismatch" in r_bad_u00.stderr
 
     if not torch.cuda.is_available():
-        r_cuda = _run_cli(
+        # Missing CUBLAS_WORKSPACE_CONFIG must fail loud at cuda_runtime_check
+        r_no_cublas = _run_cli(
             ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", ext_sha]
         )
+        assert r_no_cublas.returncode != 0
+        assert "CUBLAS_WORKSPACE_CONFIG" in r_no_cublas.stderr
+        rec_no_cublas = FailureReceipt.model_validate_json(fail_rec_p.read_text(encoding="utf-8"))
+        assert rec_no_cublas.failed_phase == "cuda_runtime_check"
+        assert "CUBLAS_WORKSPACE_CONFIG" in rec_no_cublas.reason
+
+        # With CUBLAS_WORKSPACE_CONFIG set on a CPU-only host, must fail specifically on CUDA unavailability
+        r_cuda = _run_cli(
+            ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", ext_sha],
+            extra_env={"CUBLAS_WORKSPACE_CONFIG": ":4096:8"},
+        )
         assert r_cuda.returncode != 0
+        assert (
+            "Explicit CUDA learner mode requires torch.cuda.is_available() == True"
+            in r_cuda.stderr
+        )
         assert not (out_dir / "runs" / ext_cuda.run_id / "cuda_extension_run_record.json").exists()
-        assert fail_rec_p.is_file()
+        rec_cuda = FailureReceipt.model_validate_json(fail_rec_p.read_text(encoding="utf-8"))
+        assert rec_cuda.failed_phase == "cuda_runtime_check"
+        assert (
+            "Explicit CUDA learner mode requires torch.cuda.is_available() == True"
+            in rec_cuda.reason
+        )
+
+    # Real orchestrator CLI accepts --segment cuda_closed_loop and enforces paired seals & measured venv tree
+    def _orch_argv(extra_args: list[str], segment: str = "cuda_closed_loop") -> list[str]:
+        return [
+            "--segment",
+            segment,
+            "--contract",
+            str(c_path),
+            "--expected-contract-sha256",
+            c_sha,
+            "--harness-root",
+            str(harness_root),
+            "--harness-manifest",
+            str(harness_root / MANIFEST_NAME),
+            "--expected-harness-manifest-sha256",
+            h_sha,
+            "--scratch-root",
+            str(scratch),
+            "--assets-root",
+            str(tmp_path / "assets"),
+            "--out-dir",
+            str(out_dir),
+            *extra_args,
+        ]
+
+    with pytest.raises(ValueError, match="--segment cuda_closed_loop requires --cuda-extension"):
+        orchestrator_mod.main(_orch_argv([]))
+    with pytest.raises(ValueError, match="supported only with --segment cuda_closed_loop"):
+        orchestrator_mod.main(
+            _orch_argv(
+                ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", ext_sha],
+                segment="seg1_none_and_pr",
+            )
+        )
+    with pytest.raises(ValueError, match="CUDA extension SHA-256 mismatch"):
+        orchestrator_mod.main(
+            _orch_argv(
+                ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", "0" * 64]
+            )
+        )
+    o_bad_venv = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "navprobe_stage5.orchestrator",
+            *_orch_argv(
+                ["--cuda-extension", str(ext_path), "--expected-cuda-extension-sha256", ext_sha]
+            ),
+        ],
+        env=base_env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert (
+        o_bad_venv.returncode != 0
+        and "Venv installed tree SHA-256 mismatch" in o_bad_venv.stderr
+    )
 
 
 def test_verify_live_gpu_runtime_pins_explicit_cpu_and_cuda_modes(tmp_path: pathlib.Path) -> None:
