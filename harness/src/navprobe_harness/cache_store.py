@@ -16,6 +16,20 @@ from typing import Literal
 
 CacheRoleId = Literal["cohort_first_empty", "cohort_reuse"]
 EMPTY_CACHE_TREE_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+FORBIDDEN_CUDA_JIT_ENV_VARS: tuple[str, ...] = (
+    "CUDA_FORCE_PTX_JIT",
+    "CUDA_DISABLE_PTX_JIT",
+    "CUDA_CACHE_DISABLE",
+    "WARP_CACHE_PATH",
+)
+
+
+def refuse_forbidden_cuda_jit_env(env: Mapping[str, str]) -> tuple[str, ...]:
+    """Fail closed if any inherited CUDA JIT override or conflicting Warp cache env var is present."""
+    present = [name for name in FORBIDDEN_CUDA_JIT_ENV_VARS if name in env]
+    if present:
+        raise ValueError(f"Forbidden inherited CUDA/Warp cache or JIT override env vars present: {present}")
+    return FORBIDDEN_CUDA_JIT_ENV_VARS
 
 _HEX_CHARS = frozenset("0123456789abcdef")
 
