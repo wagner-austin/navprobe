@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -68,11 +69,19 @@ class ActorCriticMlp(nn.Module):
             nn.init.zeros_(lin.bias)
 
     def actor_mean(self, obs: torch.Tensor) -> torch.Tensor:
+        if obs.device != self.log_std.device:
+            raise RuntimeError(
+                f"actor_mean obs on {obs.device} != model device {self.log_std.device}"
+            )
         h = torch.tanh(nn.functional.linear(obs, self.actor_l0.weight, self.actor_l0.bias))
         h = torch.tanh(nn.functional.linear(h, self.actor_l1.weight, self.actor_l1.bias))
         return nn.functional.linear(h, self.actor_head.weight, self.actor_head.bias)
 
     def critic_value(self, obs: torch.Tensor) -> torch.Tensor:
+        if obs.device != self.log_std.device:
+            raise RuntimeError(
+                f"critic_value obs on {obs.device} != model device {self.log_std.device}"
+            )
         h = torch.tanh(nn.functional.linear(obs, self.critic_l0.weight, self.critic_l0.bias))
         h = torch.tanh(nn.functional.linear(h, self.critic_l1.weight, self.critic_l1.bias))
         return nn.functional.linear(h, self.critic_head.weight, self.critic_head.bias).squeeze(-1)
@@ -82,7 +91,7 @@ class ActorCriticMlp(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         mean = self.actor_mean(obs)
         std = torch.exp(self.log_std).expand_as(mean)
-        eps = torch.randn(mean.shape, generator=gen, dtype=torch.float32)
+        eps = torch.randn(mean.shape, generator=gen, dtype=torch.float32, device=mean.device)
         raw_action = mean + std * eps
         log_prob = gaussian_log_prob(raw_action, mean, self.log_std)
         value = self.critic_value(obs)
@@ -91,6 +100,10 @@ class ActorCriticMlp(nn.Module):
     def evaluate_actions(
         self, obs: torch.Tensor, raw_action: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if raw_action.device != self.log_std.device:
+            raise RuntimeError(
+                f"evaluate_actions raw_action on {raw_action.device} != model device {self.log_std.device}"
+            )
         mean = self.actor_mean(obs)
         log_prob = gaussian_log_prob(raw_action, mean, self.log_std)
         half_log_2pi = 0.5 * (1.0 + math.log(2.0 * math.pi))
@@ -122,6 +135,24 @@ class RolloutBatch:
     values: NDArray[np.float32]  # (T, N)
     trunc_bootstrap_values: NDArray[np.float32]  # (T, N) critic value of pre-reset final_obs
     next_value: NDArray[np.float32]  # (N,) critic value of post-rollout obs at t = T
+
+
+@dataclass(frozen=True)
+class LearnerStepObservation:
+    """Per-minibatch detached tensors delivered to an observer immediately after optimizer.step()."""
+
+    update_idx: int
+    epoch_idx: int
+    minibatch_idx: int
+    global_step: int
+    total_loss: torch.Tensor
+    pg_loss: torch.Tensor
+    value_loss: torch.Tensor
+    entropy: torch.Tensor
+    minibatch_indices: torch.Tensor
+    new_log_probs: torch.Tensor
+    new_values: torch.Tensor
+    grad_norm: float
 
 
 @dataclass(frozen=True)
@@ -197,6 +228,16 @@ def run_ppo_update(
     batch: RolloutBatch,
     cfg: PpoConfig,
     shuffle_gen: torch.Generator,
+    *,
+    single_tensor_ops: bool = False,
+    step_observer: Callable[[LearnerStepObservation], None] | None = None,
+    on_advantages_ready: Callable[
+        [NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]], None
+    ]
+    | None = None,
+    update_idx: int = 0,
+    step_counter_start: int = 0,
+    should_stop: Callable[[], bool] | None = None,
 ) -> PpoUpdateStats:
     """Execute deterministic PPO-Clip update epochs over a flattened rollout batch."""
     adv_np, ret_np = compute_gae(
@@ -209,13 +250,25 @@ def run_ppo_update(
         gamma=cfg.gamma,
         gae_lambda=cfg.gae_lambda,
     )
-    b_obs = torch.from_numpy(np.ascontiguousarray(batch.obs.reshape(-1, cfg.obs_dim)))
-    b_act = torch.from_numpy(np.ascontiguousarray(batch.raw_actions.reshape(-1, cfg.act_dim)))
-    b_lp = torch.from_numpy(np.ascontiguousarray(batch.log_probs.reshape(-1)))
-    b_adv = torch.from_numpy(np.ascontiguousarray(adv_np.reshape(-1)))
-    b_ret = torch.from_numpy(np.ascontiguousarray(ret_np.reshape(-1)))
+    device = next(model.parameters()).device
+    if any(p.device != device for p in model.parameters()):
+        raise RuntimeError("Model parameters are split across multiple devices")
+    b_obs = torch.from_numpy(np.ascontiguousarray(batch.obs.reshape(-1, cfg.obs_dim))).to(device)
+    b_act = torch.from_numpy(np.ascontiguousarray(batch.raw_actions.reshape(-1, cfg.act_dim))).to(
+        device
+    )
+    b_lp = torch.from_numpy(np.ascontiguousarray(batch.log_probs.reshape(-1))).to(device)
+    b_adv = torch.from_numpy(np.ascontiguousarray(adv_np.reshape(-1))).to(device)
+    b_ret = torch.from_numpy(np.ascontiguousarray(ret_np.reshape(-1))).to(device)
     if cfg.normalize_advantages:
         b_adv = (b_adv - b_adv.mean()) / (b_adv.std(unbiased=False) + 1e-8)
+    if on_advantages_ready is not None:
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        eff_adv_np = np.ascontiguousarray(
+            b_adv.detach().cpu().numpy().reshape(adv_np.shape), dtype=np.float32
+        )
+        on_advantages_ready(adv_np, ret_np, eff_adv_np)
 
     total_samples = int(b_obs.shape[0])
     if total_samples % cfg.minibatch_size != 0:
@@ -230,16 +283,23 @@ def run_ppo_update(
     clipfracs: list[float] = []
     grad_norms: list[float] = []
     last_grads: dict[str, NDArray[np.float32]] = {}
+    global_step = step_counter_start
 
-    for _ in range(cfg.ppo_epochs):
-        perm = torch.randperm(total_samples, generator=shuffle_gen)
-        for start in range(0, total_samples, cfg.minibatch_size):
+    for epoch_idx in range(cfg.ppo_epochs):
+        perm = torch.randperm(total_samples, generator=shuffle_gen, device=device)
+        for mb_idx, start in enumerate(range(0, total_samples, cfg.minibatch_size)):
+            if should_stop is not None and should_stop():
+                raise RuntimeError(
+                    f"sigterm_received_before_ppo_step_u{update_idx}_step_{global_step + 1}"
+                )
             idx = perm[start : start + cfg.minibatch_size]
             mb_obs = b_obs[idx]
             mb_act = b_act[idx]
             mb_old_lp = b_lp[idx]
             mb_adv = b_adv[idx]
             mb_ret = b_ret[idx]
+            if any(t.device != device for t in (idx, mb_obs, mb_act, mb_old_lp, mb_adv, mb_ret)):
+                raise RuntimeError(f"Minibatch tensor left selected device {device}")
 
             new_lp, entropy, new_val = model.evaluate_actions(mb_obs, mb_act)
             log_ratio = new_lp - mb_old_lp
@@ -251,13 +311,38 @@ def run_ppo_update(
 
             optimizer.zero_grad(set_to_none=False)
             torch.autograd.backward(loss)
-            grad_norm = float(nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm))
+            if single_tensor_ops:
+                grad_norm = float(
+                    nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm, foreach=False)
+                )
+            else:
+                grad_norm = float(nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm))
             last_grads = {
                 name: np.ascontiguousarray(param.grad.detach().cpu().numpy(), dtype=np.float32)
                 for name, param in model.named_parameters()
                 if param.grad is not None
             }
             optimizer.step()
+            global_step += 1
+            if step_observer is not None:
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
+                step_observer(
+                    LearnerStepObservation(
+                        update_idx=update_idx,
+                        epoch_idx=epoch_idx,
+                        minibatch_idx=mb_idx,
+                        global_step=global_step,
+                        total_loss=loss.detach(),
+                        pg_loss=pg_loss.detach(),
+                        value_loss=v_loss.detach(),
+                        entropy=entropy.detach(),
+                        minibatch_indices=idx.detach(),
+                        new_log_probs=new_lp.detach(),
+                        new_values=new_val.detach(),
+                        grad_norm=grad_norm,
+                    )
+                )
 
             with torch.no_grad():
                 approx_kl = float(((ratio - 1.0) - log_ratio).mean().detach().item())
@@ -288,6 +373,7 @@ def export_checkpoint_arrays(
     rng_gen: torch.Generator,
     env_state: ResumableCheckpointEnvState,
     last_grads: dict[str, NDArray[np.float32]] | None = None,
+    extra_arrays: Mapping[str, CheckpointArray] | None = None,
 ) -> dict[str, CheckpointArray]:
     """Export canonical resumable raw arrays: params, Adam state, RNG, RL counters, native sim state, grads."""
     out: dict[str, CheckpointArray] = {}
@@ -324,6 +410,11 @@ def export_checkpoint_arrays(
     if last_grads:
         for name, arr in sorted(last_grads.items()):
             out[f"grad.{name}"] = np.ascontiguousarray(arr, dtype=np.float32)
+    if extra_arrays:
+        for k, v in sorted(extra_arrays.items()):
+            if k in out:
+                raise ValueError(f"Duplicate checkpoint key in extra_arrays: {k!r}")
+            out[k] = v
     return out
 
 

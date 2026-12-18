@@ -15,9 +15,9 @@ from navprobe_harness.cache_store import CacheRoleId
 from navprobe_harness.gpu_host import ResidentComputeProcess
 from pydantic import Field, TypeAdapter
 
+from navprobe_stage5.cuda_extension_schema import ExtensionSegmentId
 from navprobe_stage5.schema import (
     GpuTelemetrySnapshot,
-    SegmentId,
     StrictModel,
     VramGuardVerdict,
 )
@@ -33,7 +33,7 @@ class Stage5SegmentPreflight(StrictModel):
     captured_utc_iso: str
     host: str
     gpu_uuid: str
-    segment: SegmentId
+    segment: ExtensionSegmentId
     cache_run_id: CacheRunId
     contract_sha256: Sha256Hex
     harness_source_manifest_sha256: Sha256Hex

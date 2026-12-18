@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pathlib
 
+from navprobe_stage5.cuda_extension_schema import ExtensionSegmentId, LearnerDeviceMode
 from navprobe_stage5.io_utils import sha256_file
 from navprobe_stage5.receipts import Stage5SegmentPreflight
 from navprobe_stage5.schema import (
     RuntimeProvenanceRecord,
-    SegmentId,
     Stage5Contract,
     VariantId,
 )
@@ -33,7 +33,9 @@ def verify_preflight_receipt_on_disk(
     expected_preflight_sha256: str,
     contract: Stage5Contract,
     contract_sha256: str,
-    expected_segment: SegmentId,
+    expected_segment: ExtensionSegmentId,
+    expected_harness_manifest_sha256: str | None = None,
+    expected_venv_installed_tree_sha256: str | None = None,
 ) -> None:
     """Fail-closed verification of orchestrator segment preflight receipt on disk."""
     out_res = out_dir.resolve()
@@ -49,13 +51,23 @@ def verify_preflight_receipt_on_disk(
             f"{actual_sha} != {expected_preflight_sha256}"
         )
     preflight = Stage5SegmentPreflight.model_validate_json(p.read_text(encoding="utf-8"))
+    exp_harness_sha = (
+        expected_harness_manifest_sha256
+        if expected_harness_manifest_sha256 is not None
+        else contract.harness_source_manifest_sha256
+    )
+    exp_venv_sha = (
+        expected_venv_installed_tree_sha256
+        if expected_venv_installed_tree_sha256 is not None
+        else contract.venv_installed_tree_sha256
+    )
     checks = (
         ("host", preflight.host, contract.host_limits.host),
         ("gpu_uuid", preflight.gpu_uuid, contract.host_limits.gpu_uuid),
         ("segment", preflight.segment, expected_segment),
         ("contract_sha256", preflight.contract_sha256, contract_sha256),
-        ("harness_source_manifest_sha256", preflight.harness_source_manifest_sha256, contract.harness_source_manifest_sha256),
-        ("venv_installed_tree_sha256", preflight.venv_installed_tree_sha256, contract.venv_installed_tree_sha256),
+        ("harness_source_manifest_sha256", preflight.harness_source_manifest_sha256, exp_harness_sha),
+        ("venv_installed_tree_sha256", preflight.venv_installed_tree_sha256, exp_venv_sha),
     )
     for k, got, exp in checks:
         if got != exp:
@@ -69,6 +81,8 @@ def verify_runtime_provenance_pins(
     variant: VariantId,
     contract: Stage5Contract,
     check_gpu_pins: bool,
+    learner_device: LearnerDeviceMode = "cpu",
+    expected_torch_version: str | None = None,
 ) -> None:
     """Fail-closed binding of runtime provenance fields against contract.host_limits & contract.runtime_pins."""
     pins = contract.runtime_pins
@@ -81,12 +95,17 @@ def verify_runtime_provenance_pins(
         raise ValueError(
             f"{label}: mujoco_version {prov.mujoco_version!r} != {pins.mujoco_version!r}"
         )
-    if prov.torch_version != pins.torch_version:
-        raise ValueError(f"{label}: torch_version {prov.torch_version!r} != {pins.torch_version!r}")
+    exp_torch = expected_torch_version if expected_torch_version is not None else pins.torch_version
+    if prov.torch_version != exp_torch:
+        raise ValueError(f"{label}: torch_version {prov.torch_version!r} != {exp_torch!r}")
     if prov.numpy_version != pins.numpy_version:
         raise ValueError(f"{label}: numpy_version {prov.numpy_version!r} != {pins.numpy_version!r}")
-    if prov.torch_cuda_available:
-        raise ValueError(f"{label}: torch_cuda_available must be False (CPU learner contract)")
+    if learner_device == "cpu":
+        if prov.torch_cuda_available:
+            raise ValueError(f"{label}: torch_cuda_available must be False (CPU learner contract)")
+    else:
+        if not prov.torch_cuda_available:
+            raise ValueError(f"{label}: torch_cuda_available must be True (CUDA learner contract)")
     if prov.torch_num_threads != contract.ppo.torch_num_threads:
         raise ValueError(
             f"{label}: torch_num_threads {prov.torch_num_threads} != {contract.ppo.torch_num_threads}"

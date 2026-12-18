@@ -21,10 +21,12 @@ from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
 from numpy.typing import NDArray
 
+from navprobe_stage5.cuda_extension_schema import LearnerDeviceMode
 from navprobe_stage5.overflow import (
     PINNED_WARN_OVERFLOW_MASK,
     validate_pinned_mujoco_warp_overflow_enum,
 )
+from navprobe_stage5.runtime_pins import verify_live_gpu_runtime_pins
 from navprobe_stage5.schema import (
     EnvConfig,
     PpoConfig,
@@ -144,59 +146,6 @@ def resolve_wheel_scene_xml(env_cfg: EnvConfig) -> pathlib.Path:
     return xml_path
 
 
-def verify_live_gpu_runtime_pins(
-    *,
-    pins: RuntimePins,
-    variant: VariantId,
-    expected_driver_version: str,
-    live_driver: str,
-    live_tk: int,
-    live_nvrtc: str,
-    loaded_maps: tuple[str, ...],
-    venv_root: pathlib.Path,
-) -> None:
-    """Fail-closed live assertion of Python, package, CUDA toolkit, NVRTC, and loaded shared-library pins."""
-    py_ver = sys.version.splitlines()[0]
-    if not py_ver.startswith(pins.python_version_prefix):
-        raise RuntimeError(f"Python version {py_ver!r} != expected prefix {pins.python_version_prefix!r}")
-    if live_driver != expected_driver_version:
-        raise RuntimeError(f"Live driver {live_driver!r} != expected {expected_driver_version!r}")
-    for pkg, exp_v in (
-        ("mujoco", pins.mujoco_version),
-        ("mujoco-warp", pins.mujoco_warp_version),
-        ("warp-lang", pins.warp_version),
-        ("numpy", pins.numpy_version),
-    ):
-        got_v = importlib.metadata.version(pkg)
-        if got_v != exp_v:
-            raise RuntimeError(f"Installed {pkg}=={got_v} != pinned {exp_v}")
-    import torch
-
-    if str(torch.__version__) != pins.torch_version:
-        raise RuntimeError(f"torch.__version__={torch.__version__!r} != pinned {pins.torch_version!r}")
-    if torch.cuda.is_available():
-        raise RuntimeError("Live GPU worker requires CPU-only PyTorch (torch.cuda.is_available() must be False)")
-    if live_tk != pins.warp_cuda_toolkit_version:
-        raise RuntimeError(
-            f"Live Warp CUDA toolkit {live_tk} != pinned {pins.warp_cuda_toolkit_version}"
-        )
-    if not live_nvrtc or live_nvrtc != pins.warp_nvrtc_version:
-        raise RuntimeError(f"Live NVRTC {live_nvrtc!r} != pinned {pins.warp_nvrtc_version!r}")
-    if not loaded_maps:
-        raise RuntimeError("Empty loaded_cuda_nvrtc_maps in live GPU worker")
-    if not any(f"libcuda.so.{expected_driver_version}" in m for m in loaded_maps):
-        raise RuntimeError(
-            f"Expected libcuda.so.{expected_driver_version} not found in loaded maps: {loaded_maps}"
-        )
-    if not any(m.startswith(str(venv_root)) and m.endswith("warp.so") for m in loaded_maps):
-        raise RuntimeError(f"Expected venv warp.so under {venv_root} not found in loaded maps: {loaded_maps}")
-    has_overlay = any("libwarp_det_overlay" in m for m in loaded_maps)
-    if variant == "ALL_PR" and not has_overlay:
-        raise RuntimeError("ALL_PR missing libwarp_det_overlay in loaded maps")
-    if variant != "ALL_PR" and has_overlay:
-        raise RuntimeError(f"Non-PR variant {variant} unexpectedly loaded libwarp_det_overlay")
-
-
 class GpuMujocoWarpBackend:
     """CUDA-graph MuJoCo-Warp v4.1.0 backend supporting NONE_W, ALL_W, and ALL_PR."""
 
@@ -212,6 +161,10 @@ class GpuMujocoWarpBackend:
         expected_driver_version: str,
         overlay_so_path: pathlib.Path | None,
         overlay_so_sha256: str | None,
+        learner_device: LearnerDeviceMode = "cpu",
+        expected_torch_version: str | None = None,
+        expected_torch_cuda_version: str | None = None,
+        expected_cublas_workspace_config: str | None = None,
     ) -> None:
         import mujoco
         import mujoco_warp as mjw
@@ -314,6 +267,10 @@ class GpuMujocoWarpBackend:
             live_nvrtc=self._nvrtc_ver,
             loaded_maps=loaded_cuda_library_maps(),
             venv_root=venv_root,
+            learner_device=learner_device,
+            expected_torch_version=expected_torch_version,
+            expected_torch_cuda_version=expected_torch_cuda_version,
+            expected_cublas_workspace_config=expected_cublas_workspace_config,
         )
 
         self._d_reset_mask.assign(wp.array(np.ones((nworld,), dtype=np.bool_), dtype=wp.bool))
