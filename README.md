@@ -16,11 +16,11 @@ and is not included in the dependencies installed below.
 
 ## Experiments
 
-| Location | Question | State as of 2026-12-16 |
+| Location | Question | State as of 2026-12-18 |
 |---|---|---|
 | Root: `src/`, `tests/`, `contracts/` | Do contact-rich manipulation runs reproduce across GPU architectures? | V100, A30 and L40S measured; the A100 matrix is incomplete. |
-| `stage4/` | What changes when one driver, CUDA, Warp or MuJoCo-Warp version changes? | Planned version matrix measured. |
-| `stage5/` | Do repeated training runs reproduce with GPU physics and a CPU learner? | Fixed-budget study measured; a CUDA learner is separate work. |
+| `stage4/` | What changes when one driver, CUDA, Warp, MuJoCo-Warp version or CUDA codegen output path changes? | Planned version matrix measured; single-factor PTX-vs-CUBIN output-path boundary measured on a bounded 600-step Sharpa grasp (RTX A2000, `sm_86`) with byte-identical saved states across repeats and output paths (artifact bytes distinct). |
+| `stage5/` | Do repeated training runs reproduce with GPU physics and a CPU or CUDA learner? | Fixed-budget CPU-learner study measured; explicit closed-loop CUDA learner landed and verified on a bounded paired humanoid run (1 seed, 2 updates, 128 Adam steps, RTX A2000) with byte-identical saved physics and learner states across fresh-process repeats. |
 
 The root contains `navprobe_stage3b` and its `stage2_pkg` and `stage3_pkg`
 dependencies. `harness/` is the `navprobe_harness` package that Stage 4 and
@@ -64,7 +64,10 @@ its contract pins; evaluation compares the recorded hashes only.
 
 Each stage keeps its own environment.
 The root and Stage 5 pin Warp 1.20.0 (`+cu12`), MuJoCo/MuJoCo-Warp 4.1.0 and
-NumPy 2.5.5. Stage 5 also pins CPU PyTorch 2.9.1 and Python 3.12.15.
+NumPy 2.5.5. Stage 5's lockfile pins CPU PyTorch `2.9.1+cpu` and Python 3.12.15
+for the default CPU-learner path and `make check`; the verified closed-loop
+CUDA learner runs through an explicit extension descriptor in a separate
+isolated CUDA environment (verified with PyTorch `2.9.1+cu126`, CUDA 12.6).
 Stage 4 installs its orchestrator; the versions it compares run in separate
 environments on the measurement host.
 
