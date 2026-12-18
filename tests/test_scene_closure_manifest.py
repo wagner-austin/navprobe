@@ -8,12 +8,12 @@ import pathlib
 from collections.abc import Callable
 
 import pytest
-from pydantic import ValidationError
-
-from navprobe_stage3b.phase0_compare import (
+from navprobe_harness.scene_closure import (
     SceneClosureManifest,
     verify_scene_closure_manifest,
 )
+from pydantic import ValidationError
+
 from navprobe_stage3b.phase0_constants import (
     PINNED_STAGE3A_SCENE_CLOSURE_FILES,
     PINNED_STAGE3A_SCENE_CLOSURE_SHA256,
@@ -60,7 +60,7 @@ def test_a_changed_scene_file_is_refused(tmp_path: pathlib.Path) -> None:
     manifest = _write_manifest(tmp_path / "m.json", _manifest_body(shas, 1))
     (tmp_path / "scenes" / "a.xml").write_bytes(b"<a model='tampered'/>")
 
-    with pytest.raises(ValueError, match="SHA-256 mismatch for a.xml"):
+    with pytest.raises(ValueError, match="Scene closure SHA-256 mismatch on a.xml"):
         verify_scene_closure_manifest(tmp_path, manifest)
 
 

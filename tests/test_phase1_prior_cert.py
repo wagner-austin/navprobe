@@ -70,7 +70,7 @@ def _write_fake_scene_closure(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pat
         json.dumps({"schema_version": 1, "generated_utc": "2026-12-11", "pins": {}, "file_count": 1, "files_sha256": {"dummy.xml": fsha}}),
         encoding="utf-8",
     )
-    from navprobe_stage3b.phase0_compare import verify_scene_closure_manifest
+    from navprobe_harness.scene_closure import verify_scene_closure_manifest
 
     csha, _ = verify_scene_closure_manifest(root_dir, manifest_p)
     return root_dir, manifest_p, csha

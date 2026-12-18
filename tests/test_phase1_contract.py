@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from typing import Literal
 
 import numpy as np
 import pytest
+from navprobe_harness.overlay_abi import (
+    OverlayCDLL as HarnessOverlayCDLL,
+)
+from navprobe_harness.overlay_abi import (
+    compute_pr_bucket_ladder,
+    round_workspace_slot_bytes,
+)
 
 from navprobe_stage3b.phase1_budget import build_phase1_budget_amendment
 from navprobe_stage3b.phase1_capacity import (
     MODEL_SLURM_PARTITION,
     compute_exact_scatter_input_bytes,
     compute_zero_scratch_fixed_workspace_bytes,
-    round_workspace_slot_bytes,
     simulate_pr_zero_scratch_pool_scenario_bytes,
 )
 from navprobe_stage3b.phase1_edge_rules import validate_comparison_edge
@@ -63,8 +70,20 @@ def _zero_masks(steps: int) -> tuple[Int32Array, Int32Array]:
 def test_frozen_phase1_v9_contract_roundtrip_and_manifests() -> None:
     contract = build_phase1_frozen_contract()
     assert contract.schema_version == 9
-    parsed = Phase1FrozenContract.model_validate_json(contract.model_dump_json(indent=2))
+    contract_json = contract.model_dump_json(indent=2) + "\n"
+    assert (
+        hashlib.sha256(contract_json.encode("utf-8")).hexdigest()
+        == "4314f3ba7db689f0d7f68a2e1900bfafeaf8b21b023877d5a356bfc57c5f70ee"
+    )
+    parsed = Phase1FrozenContract.model_validate_json(contract_json)
     assert parsed == contract
+
+    from stage2_pkg.overlay_abi import OverlayCDLL as Stage2OverlayCDLL
+    from stage2_pkg.overlay_abi import compute_bucket_ladder
+
+    assert issubclass(Stage2OverlayCDLL, HarnessOverlayCDLL)
+    assert compute_bucket_ladder(8192, "E") == [8192]
+    assert compute_bucket_ladder(8192, "PR") == compute_pr_bucket_ladder(8192)
 
     assert len(contract.track3b1_cells) == 41 * len(BASELINE_PHASE1_MODELS)
     assert len(contract.track3b1_edges) == 174
