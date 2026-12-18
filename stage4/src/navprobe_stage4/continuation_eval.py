@@ -12,16 +12,7 @@ from navprobe_stage4.continuation_run3 import (
     verify_immutable_run4_phase1c_archive,
 )
 from navprobe_stage4.continuation_run5 import verify_immutable_run5_demure_archive
-from navprobe_stage4.contract_parts import (
-    CONTINUATION_SEGMENTS,
-    HALTED_S4_EXECUTION_ORDERS,
-    PLANNED_CELLS,
-    PLANNED_EDGES,
-    RUN3_BINDINGS,
-    RUN4_PHASE1C_BINDINGS,
-    RUN5_DEMURE_BINDINGS,
-    contract_part,
-)
+from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import (
     LoadedFrozenInputs,
@@ -32,16 +23,15 @@ from navprobe_stage4.guards import (
 )
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
-    sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
-from navprobe_stage4.rollout_io import load_trace_npz_strict
 from navprobe_stage4.schema import (
     HostId,
     Stage4CellRecord,
     Stage4CellSpec,
     Stage4EdgeVerdict,
 )
+from navprobe_stage4.sealed_archive import load_verified_archived_a30_trace
 
 
 def evaluate_v5_2_continuation_matrix(
@@ -59,13 +49,9 @@ def evaluate_v5_2_continuation_matrix(
     verify_all_run3_seal_entries: bool = True,
 ) -> tuple[dict[str, object], int]:
     """Evaluate 98 executed cells (66 immutable Run 3 + 32 v5.2 continuation) and 119 edges without swallowing S4 failure."""
-    got_csha = sha256_file_bytes(contract_path)
-    if got_csha != expected_contract_sha256:
-        raise ValueError(f"Authoritative v5.2 contract SHA-256 mismatch: {got_csha} != {expected_contract_sha256}")
-
-    raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    all_cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
-    all_edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
+    contract = load_stage4_contract(contract_path, expected_sha256=expected_contract_sha256)
+    all_cells = list(contract.planned_cells)
+    all_edges = list(contract.planned_edges)
     validate_schedule_and_edges(all_cells, all_edges)
     cell_by_id = {c.cell_id: c for c in all_cells}
 
@@ -79,46 +65,50 @@ def evaluate_v5_2_continuation_matrix(
 
     # 1. Verify immutable Run 3 (cells 0..65) under OLD v5.1 authority + full seal!
     records, loaded_live, run3_rid = verify_immutable_run3_archive(
-        contract_raw=raw, all_cells=all_cells, run3_dir=run3_dir,
+        contract=contract, run3_dir=run3_dir,
         inputs_by_sha=inputs_by_sha, verify_all_seal_entries=verify_all_run3_seal_entries,
     )
 
     # 2. Enforce halted S4_MJW401 cells remain strictly unexecuted and partition 0..N-1 completely with zero gaps/overlaps!
-    halted_orders = list(contract_part(raw, "halted_s4_execution_orders", HALTED_S4_EXECUTION_ORDERS))
-    segments = contract_part(raw, "v5_2_continuation_segments", CONTINUATION_SEGMENTS)
-    run3_orders = list(contract_part(raw, "immutable_run3_bindings", RUN3_BINDINGS).execution_orders)
+    if contract.halted_s4_execution_orders is None:
+        raise ValueError("Contract missing halted_s4_execution_orders")
+    if contract.v5_2_continuation_segments is None:
+        raise ValueError("Contract missing v5_2_continuation_segments")
+    if contract.immutable_run3_bindings is None:
+        raise ValueError("Contract missing immutable_run3_bindings")
+    halted_orders = list(contract.halted_s4_execution_orders)
+    segments = contract.v5_2_continuation_segments
+    run3_orders = list(contract.immutable_run3_bindings.execution_orders)
     halted_cells = [c for c in all_cells if c.execution_order in set(halted_orders)]
     halted_ids = {c.cell_id for c in halted_cells}
 
-    has_run4_binding = "immutable_run4_phase1c_bindings" in raw
-    has_run5_binding = "immutable_run5_demure_bindings" in raw
+    r4_b = contract.immutable_run4_phase1c_bindings
+    r5_b = contract.immutable_run5_demure_bindings
     segment_run_ids: dict[str, str] = {"run3_diphtheria": run3_rid}
     cont_ids: set[str] = set()
     imported_orders: list[int] = []
     rogue_check_dirs: list[pathlib.Path] = [run3_dir]
-    if has_run4_binding:
+    if r4_b is not None:
         if run4_dir is None:
             raise ValueError("Contract binds immutable_run4_phase1c_bindings; --run4-dir is required")
         r4_recs, r4_loaded, run4_rid, _dvs = verify_immutable_run4_phase1c_archive(
-            contract_raw=raw, all_cells=all_cells, all_edges=all_edges, run4_dir=run4_dir,
+            contract=contract, run4_dir=run4_dir,
             run3_records=records, run3_loaded=loaded_live, inputs_by_sha=inputs_by_sha,
             verify_all_seal_entries=verify_all_run3_seal_entries,
         )
-        r4_b = contract_part(raw, "immutable_run4_phase1c_bindings", RUN4_PHASE1C_BINDINGS)
         imported_orders.extend(r4_b.execution_orders)
         rogue_check_dirs.append(run4_dir / r4_b.subdir)
         records.update(r4_recs)
         loaded_live.update(r4_loaded)
         cont_ids.update(r4_recs.keys())
         segment_run_ids["run4_diphtheria_phase1c"] = run4_rid
-    if has_run5_binding:
+    if r5_b is not None:
         if run5_dir is None:
             raise ValueError("Contract binds immutable_run5_demure_bindings; --run5-dir is required")
         r5_recs, r5_loaded, run5_rid, _rvs = verify_immutable_run5_demure_archive(
-            contract_raw=raw, all_cells=all_cells, all_edges=all_edges, run5_dir=run5_dir,
+            contract=contract, run5_dir=run5_dir,
             inputs_by_sha=inputs_by_sha, verify_all_seal_entries=verify_all_run3_seal_entries,
         )
-        r5_b = contract_part(raw, "immutable_run5_demure_bindings", RUN5_DEMURE_BINDINGS)
         imported_orders.extend(r5_b.execution_orders)
         rogue_check_dirs.append(run5_dir / r5_b.subdir)
         records.update(r5_recs)
@@ -126,7 +116,7 @@ def evaluate_v5_2_continuation_matrix(
         cont_ids.update(r5_recs.keys())
         segment_run_ids["run5_demure"] = run5_rid
     required_live_segs: tuple[str, ...] = (
-        ("lavender",) if has_run5_binding else (("demure", "lavender") if has_run4_binding else ("diphtheria_phase1c", "demure", "lavender"))
+        ("lavender",) if r5_b is not None else (("demure", "lavender") if r4_b is not None else ("diphtheria_phase1c", "demure", "lavender"))
     )
 
     seg_dirs: dict[str, tuple[HostId, pathlib.Path, list[Stage4CellSpec]]] = {}
@@ -152,7 +142,7 @@ def evaluate_v5_2_continuation_matrix(
                 raise ValueError(f"Rogue record found for halted S4 cell {hc.cell_id} in {check_d}")
 
     # 3. Verify remaining live continuation cells under NEW contract pins + mandatory host_preflight & host_cache_chain per segment!
-    pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in all_cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in all_cells}
     for seg_id, (host_name, seg_dir, seg_cells) in seg_dirs.items():
         seg_records: dict[str, Stage4CellRecord] = {}
         for c in seg_cells:
@@ -206,17 +196,7 @@ def evaluate_v5_2_continuation_matrix(
             lb, b_label = loaded_live[e.cell_b], e.cell_b
             t0_b: str | None = records[e.cell_b].t0_post_restore_eleven_field_sha256
         else:
-            assert e.cell_b_archived_trace_rel_from_archives and e.cell_b_archived_trace_sha256
-            assert e.cell_b_archived_record_rel_from_archives and e.cell_b_archived_record_sha256
-            tb = archives_root / e.cell_b_archived_trace_rel_from_archives
-            rb_p = archives_root / e.cell_b_archived_record_rel_from_archives
-            if sha256_file_bytes(tb) != e.cell_b_archived_trace_sha256:
-                raise ValueError(f"Archived trace SHA-256 mismatch for {e.edge_id}")
-            if sha256_file_bytes(rb_p) != e.cell_b_archived_record_sha256:
-                raise ValueError(f"Archived record SHA-256 mismatch for {e.edge_id}")
-            lb = load_trace_npz_strict(tb, scene=ca.scene, expected_steps=ca.steps, expected_nworld=ca.nworld, require_stage4_nefc_nacon=False)
-            b_label = e.cell_b_archived_producer or "archived_a30_60524975"
-            t0_b = str(json.loads(rb_p.read_text(encoding="utf-8")).get("t0_post_restore_sha256", "")) or None
+            lb, b_label, t0_b = load_verified_archived_a30_trace(edge=e, cell_a=ca, archives_root=archives_root)
 
         ev = evaluate_edge_from_loaded(
             edge=e, cell_a=ca, loaded_a=la, loaded_b=lb, cell_b_label=b_label,

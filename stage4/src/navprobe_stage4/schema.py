@@ -296,8 +296,16 @@ class Stage4EdgeSpec(StrictStage4Model):
     def _check_stratum_contract(self) -> Stage4EdgeSpec:
         is_archived = self.stratum == "observational_cross_driver_sku_vs_archived_hpc3"
         if is_archived:
-            if self.cell_b is not None or not self.cell_b_archived_trace_sha256 or not self.cell_b_archived_record_sha256:
-                raise ValueError(f"{self.edge_id}: archived edge must bind trace_sha256 & record_sha256 with cell_b=None")
+            if (
+                self.cell_b is not None
+                or not self.cell_b_archived_trace_rel_from_archives
+                or not self.cell_b_archived_trace_sha256
+                or not self.cell_b_archived_record_rel_from_archives
+                or not self.cell_b_archived_record_sha256
+            ):
+                raise ValueError(
+                    f"{self.edge_id}: archived edge must bind trace/record paths & sha256s with cell_b=None"
+                )
         else:
             if not self.cell_b:
                 raise ValueError(f"{self.edge_id}: live edge must specify cell_b")

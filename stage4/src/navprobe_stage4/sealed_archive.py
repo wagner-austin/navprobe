@@ -14,7 +14,9 @@ from collections.abc import Mapping, Sequence
 from navprobe_harness.sha256sums import parse_sha256sums
 
 from navprobe_stage4.preflight import sha256_file_bytes
-from navprobe_stage4.receipts import Stage4SegmentRunSummary
+from navprobe_stage4.receipts import ArchivedA30CellRecord, Stage4SegmentRunSummary
+from navprobe_stage4.rollout_io import StrictLoadedTrace, load_trace_npz_strict
+from navprobe_stage4.schema import Stage4CellSpec, Stage4EdgeSpec
 
 
 def verify_archive_seal(
@@ -60,3 +62,45 @@ def verify_segment_run_summary(
         or s.online_stop_edges_passed != stop_edge_count
     ):
         raise ValueError(f"{label} host_run_summary mismatch: {s}")
+
+
+def load_verified_archived_a30_trace(
+    *,
+    edge: Stage4EdgeSpec,
+    cell_a: Stage4CellSpec,
+    archives_root: pathlib.Path,
+) -> tuple[StrictLoadedTrace, str, str]:
+    """Verify and load an archived Stage 3B A30 trace and its strict cell record for an observational edge."""
+    trace_rel = edge.cell_b_archived_trace_rel_from_archives
+    trace_sha = edge.cell_b_archived_trace_sha256
+    rec_rel = edge.cell_b_archived_record_rel_from_archives
+    rec_sha = edge.cell_b_archived_record_sha256
+    if not trace_rel or not trace_sha or not rec_rel or not rec_sha:
+        raise ValueError(f"Archived edge {edge.edge_id} is missing bound archived trace or record metadata")
+
+    trace_path = archives_root / trace_rel
+    record_path = archives_root / rec_rel
+    if sha256_file_bytes(trace_path) != trace_sha:
+        raise ValueError(f"Archived trace SHA-256 mismatch for {edge.edge_id}: {trace_path}")
+    if sha256_file_bytes(record_path) != rec_sha:
+        raise ValueError(f"Archived record SHA-256 mismatch for {edge.edge_id}: {record_path}")
+
+    archived_rec = ArchivedA30CellRecord.model_validate_json(record_path.read_bytes())
+    if archived_rec.scene != cell_a.scene or archived_rec.nworld != cell_a.nworld or archived_rec.steps != cell_a.steps:
+        raise ValueError(
+            f"Archived A30 record dimensions mismatch {edge.edge_id}: "
+            f"({archived_rec.scene}, {archived_rec.nworld}, {archived_rec.steps}) != "
+            f"({cell_a.scene}, {cell_a.nworld}, {cell_a.steps})"
+        )
+    if not archived_rec.passed or not archived_rec.t0_restore_matched or not archived_rec.all_finite:
+        raise ValueError(f"Archived A30 record failed health/restore checks for {edge.edge_id}: {archived_rec.cell_id}")
+
+    loaded = load_trace_npz_strict(
+        trace_path,
+        scene=cell_a.scene,
+        expected_steps=cell_a.steps,
+        expected_nworld=cell_a.nworld,
+        require_stage4_nefc_nacon=False,
+    )
+    b_label = edge.cell_b_archived_producer or "archived_a30_60524975"
+    return loaded, b_label, archived_rec.t0_post_restore_sha256

@@ -6,11 +6,7 @@ import pathlib
 from collections.abc import Mapping, Sequence
 
 from navprobe_stage4.cache_audit import verify_cache_chain_rows, verify_host_cache_chain
-from navprobe_stage4.contract_parts import (
-    RUN3_BINDINGS,
-    RUN4_PHASE1C_BINDINGS,
-    contract_part,
-)
+from navprobe_stage4.contract import Stage4Contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.preflight import (
@@ -23,7 +19,6 @@ from navprobe_stage4.schema import (
     HostId,
     Stage4CellRecord,
     Stage4CellSpec,
-    Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
 from navprobe_stage4.sealed_archive import (
@@ -148,15 +143,17 @@ def verify_stopped_prefix_host_cache_chain(
 
 def verify_immutable_run3_archive(
     *,
-    contract_raw: dict[str, object],
-    all_cells: list[Stage4CellSpec],
+    contract: Stage4Contract,
     run3_dir: pathlib.Path,
     inputs_by_sha: dict[str, LoadedFrozenInputs],
     verify_all_seal_entries: bool = True,
     subset_orders: set[int] | None = None,
 ) -> tuple[dict[str, Stage4CellRecord], dict[str, StrictLoadedTrace], str]:
     """Verify immutable stopped-prefix Run 3 seal, old v5.1 authority, terminal stop receipts, cell bindings, and cache chain."""
-    b = contract_part(contract_raw, "immutable_run3_bindings", RUN3_BINDINGS)
+    b = contract.immutable_run3_bindings
+    if b is None:
+        raise ValueError("Contract missing immutable_run3_bindings")
+    all_cells = contract.planned_cells
     old_csha = b.old_contract_sha256
     old_msha = b.old_harness_manifest_sha256
     exp_run3_id = b.expected_cache_run_id
@@ -195,7 +192,7 @@ def verify_immutable_run3_archive(
     if got_receipt_rid != exp_run3_id:
         raise ValueError(f"Run 3 stopped-prefix preflight run_id {got_receipt_rid!r} != {exp_run3_id!r}")
 
-    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract_raw, c.stack_id) for c in run3_cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in run3_cells}
     all_run3_records: dict[str, Stage4CellRecord] = {}
     records: dict[str, Stage4CellRecord] = {}
     loaded_map: dict[str, StrictLoadedTrace] = {}
@@ -238,9 +235,7 @@ def verify_immutable_run3_archive(
 
 def verify_immutable_run4_phase1c_archive(
     *,
-    contract_raw: dict[str, object],
-    all_cells: list[Stage4CellSpec],
-    all_edges: list[Stage4EdgeSpec],
+    contract: Stage4Contract,
     run4_dir: pathlib.Path,
     run3_records: Mapping[str, Stage4CellRecord],
     run3_loaded: Mapping[str, StrictLoadedTrace],
@@ -248,7 +243,11 @@ def verify_immutable_run4_phase1c_archive(
     verify_all_seal_entries: bool = True,
 ) -> tuple[dict[str, Stage4CellRecord], dict[str, StrictLoadedTrace], str, list[Stage4EdgeVerdict]]:
     """Verify immutable Run 4 diphtheria_phase1c archive under original v5.2.1 authority, complete seal, cache chain, and 6 recomputed drift edges."""
-    b = contract_part(contract_raw, "immutable_run4_phase1c_bindings", RUN4_PHASE1C_BINDINGS)
+    b = contract.immutable_run4_phase1c_bindings
+    if b is None:
+        raise ValueError("Contract missing immutable_run4_phase1c_bindings")
+    all_cells = contract.planned_cells
+    all_edges = contract.planned_edges
     old_csha = b.old_contract_sha256
     old_msha = b.old_harness_manifest_sha256
     exp_run4_id = b.expected_cache_run_id
@@ -273,7 +272,7 @@ def verify_immutable_run4_phase1c_archive(
         cell_count=len(p1c_cells), stop_edge_count=len(b.expected_drift_edge_ids),
     )
 
-    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract_raw, c.stack_id) for c in p1c_cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in p1c_cells}
     records: dict[str, Stage4CellRecord] = {}
     loaded_map: dict[str, StrictLoadedTrace] = {}
     for c in p1c_cells:

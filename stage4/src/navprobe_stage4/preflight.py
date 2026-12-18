@@ -9,7 +9,6 @@ import pathlib
 import platform
 import re
 import sys
-from collections.abc import Mapping
 
 import numpy as np
 from navprobe_harness.cache_store import (
@@ -23,7 +22,7 @@ from navprobe_harness.staging import (
 )
 
 from navprobe_stage4.compare import Float32Array
-from navprobe_stage4.contract_parts import COMMON_WHEELS, STACKS, contract_part
+from navprobe_stage4.contract import Stage4Contract
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.receipts import Stage4PreflightReceipt
 from navprobe_stage4.rollout_io import StrictLoadedTrace, load_trace_npz_strict
@@ -195,12 +194,12 @@ def verify_live_runtime_assertions(
         raise RuntimeError(f"Expected warp.so and libcuda in /proc/self/maps, got {loaded_maps}")
 
 
-def extract_expected_stack_pins(contract_raw: Mapping[str, object], stack_id: str) -> ExpectedStackPins:
+def extract_expected_stack_pins(contract: Stage4Contract, stack_id: str) -> ExpectedStackPins:
     """The pins a cell of `stack_id` must find installed: its stack's own, and the 19 common wheels every stack shares."""
-    stack = next((s for s in contract_part(contract_raw, "stacks", STACKS) if s.stack_id == stack_id), None)
+    stack = next((s for s in contract.stacks if s.stack_id == stack_id), None)
     if stack is None:
         raise ValueError(f"Unknown stack_id {stack_id!r} in contract")
-    expected_dists = {w.package: w.version for w in contract_part(contract_raw, "common_transitive_wheels_19", COMMON_WHEELS)}
+    expected_dists = {w.package: w.version for w in contract.common_transitive_wheels_19}
     expected_dists["warp-lang"] = stack.warp_version
     expected_dists["mujoco-warp"] = stack.mujoco_warp_version
     return ExpectedStackPins(

@@ -20,6 +20,7 @@ from navprobe_stage4.schema import (
     ExecutionPhaseId,
     GpuTelemetrySnapshot,
     HostId,
+    SceneId,
     Sha256Hex,
     StackId,
     Stage4EdgeVerdict,
@@ -104,6 +105,19 @@ def write_cache_chain(path: pathlib.Path, rows: Sequence[Stage4CacheChainRow]) -
 HOST_WITHIN_EDGES: TypeAdapter[tuple[Stage4EdgeVerdict, ...]] = TypeAdapter(tuple[Stage4EdgeVerdict, ...])
 
 
+class Stage4HostRunSummary(StrictStage4Model):
+    """host_run_summary_<host>.json of a full host matrix run that ran to its end."""
+
+    host: HostId
+    completed_cells: int = Field(ge=0)
+    planned_cells: int = Field(gt=0)
+    elapsed_wall_s: float = Field(ge=0.0)
+    host_wall_cap_s: float = Field(gt=0.0)
+    within_stop_edges_evaluated: int = Field(ge=0)
+    within_stop_edges_passed: int = Field(ge=0)
+    all_completed: bool
+
+
 class Stage4SegmentRunSummary(StrictStage4Model):
     """host_run_summary_<host>.json of a continuation segment that ran to its end."""
 
@@ -120,6 +134,74 @@ class Stage4SegmentRunSummary(StrictStage4Model):
     expected_online_stop_edge_ids: tuple[str, ...]
     evaluated_online_stop_edge_ids: tuple[str, ...]
     all_completed: bool
+
+
+class ArchivedCellTelemetry(StrictStage4Model):
+    """Point-in-time GPU telemetry recorded inside an archived Stage 3B A30 cell record."""
+
+    captured_utc_iso: str
+    gpu_uuid: str
+    sm_clock_mhz: int | None
+    mem_clock_mhz: int | None
+    temp_c: int | None
+    power_w: float | None
+    gpu_util_pct: int | None
+    mem_used_mib: float | None
+    mem_free_mib: float | None
+    mem_total_mib: float | None
+    telemetry_ok: bool
+    unavailable_fields: tuple[str, ...] = ()
+    missing_optional_policy: str
+    error: str = ""
+
+
+class ArchivedA30CellRecord(StrictStage4Model):
+    """Strict schema for the archived Stage 3B HPC3 A30 cell record compared in Stage 4 observational edges."""
+
+    cell_id: str
+    process_uuid: str
+    pid: int = Field(gt=0)
+    start_utc_iso: str
+    slurm_job_id: str
+    hostname: str
+    gpu_model: str
+    expected_arch: str
+    detected_arch: str
+    gpu_uuid: str
+    driver_version: str
+    image_sha256: Sha256Hex
+    overlay_so_sha256: Sha256Hex
+    input_bundle_rel: str
+    input_bundle_sha256: Sha256Hex
+    checkpoint_source: str
+    checkpoint_npz_rel: str
+    checkpoint_sha256: str
+    ladder_stage: str
+    scene: SceneId
+    window: Literal["s0_600", "s0_100"]
+    nworld: int = Field(gt=0)
+    steps: int = Field(gt=0)
+    variant: str
+    trace_npz_rel: str
+    trace_npz_sha256: Sha256Hex
+    t0_state_npz_rel: str
+    t0_state_npz_sha256: Sha256Hex
+    final_seven_field_sha256: Sha256Hex
+    t0_pre_capture_sha256: Sha256Hex
+    t0_post_restore_sha256: Sha256Hex
+    t0_restore_matched: bool
+    step_cursor: int = Field(ge=0)
+    mj_overflow_union: int
+    warp_error_union: int
+    all_finite: bool
+    physical_witness_passed: bool
+    wp_pool_highwater_mib: float = Field(ge=0.0)
+    wp_pool_highwater_source: str
+    telemetry_pre: ArchivedCellTelemetry
+    telemetry_post: ArchivedCellTelemetry
+    vram_guard_passed: bool
+    passed: bool
+    failure_reason: str = ""
 
 
 class Stage4PreflightReceipt(StrictStage4Model):

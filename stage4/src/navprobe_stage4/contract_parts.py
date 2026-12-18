@@ -1,25 +1,18 @@
-"""The parts of a sealed Stage 4 contract the harness reads, each parsed once by a strict model.
+"""Strict sub-models composing a sealed Stage 4 contract.
 
-A contract is pinned by its SHA-256 before any part of it is read. Its stacks, the 19 common
-wheels every stack installs and the immutable bindings of the earlier runs' archives are read
-through contract_part, so a missing or malformed part is refused with the part's name.
+A contract is parsed once as a whole through Stage4Contract (contract.py); these models define its
+frozen wheels, version stacks, immutable archive bindings, and continuation segments.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
-from typing import Annotated
-
-from pydantic import Field, TypeAdapter
+from pydantic import Field
 
 from navprobe_stage4.schema import (
     ExecutionPhaseId,
     HostId,
     Sha256Hex,
     StackId,
-    Stage4CellSpec,
-    Stage4EdgeSpec,
     StrictStage4Model,
     VariantId,
 )
@@ -190,21 +183,3 @@ class ContinuationSegment(StrictStage4Model):
     execution_orders: tuple[int, ...] = Field(min_length=1)
     online_drift_gate_against_run3_required: bool
     endpoint_label: str | None = None  # only the diphtheria drift screen names its endpoint
-
-
-PLANNED_CELLS = TypeAdapter(list[Stage4CellSpec])
-PLANNED_EDGES = TypeAdapter(list[Stage4EdgeSpec])
-STACKS = TypeAdapter(tuple[ContractStack, ...])
-CONTINUATION_SEGMENTS = TypeAdapter(dict[str, ContinuationSegment])
-HALTED_S4_EXECUTION_ORDERS = TypeAdapter(tuple[int, ...])
-COMMON_WHEELS = TypeAdapter(Annotated[tuple[ContractWheel, ...], Field(min_length=19, max_length=19)])
-RUN3_BINDINGS = TypeAdapter(Run3Bindings)
-RUN4_PHASE1C_BINDINGS = TypeAdapter(Run4Phase1cBindings)
-RUN5_DEMURE_BINDINGS = TypeAdapter(Run5DemureBindings)
-
-
-def contract_part[T](contract_raw: Mapping[str, object], key: str, part: TypeAdapter[T]) -> T:
-    """The contract's `key`, parsed strictly; a contract without it is refused."""
-    if key not in contract_raw:
-        raise ValueError(f"Contract missing {key}")
-    return part.validate_json(json.dumps(contract_raw[key]))

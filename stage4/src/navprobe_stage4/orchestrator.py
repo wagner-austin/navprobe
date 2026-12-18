@@ -21,7 +21,7 @@ from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute
 from navprobe_harness.staging import verify_staged_harness
 
 from navprobe_stage4.cell_launch import run_cell_with_guards
-from navprobe_stage4.contract_parts import PLANNED_CELLS, PLANNED_EDGES, contract_part
+from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import (
@@ -32,12 +32,12 @@ from navprobe_stage4.guards import (
 from navprobe_stage4.preflight import (
     STAGE4_STAGED_PACKAGES,
     extract_expected_stack_pins,
-    sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
 from navprobe_stage4.receipts import (
     Stage4CacheChainRow,
     Stage4HostPreflight,
+    Stage4HostRunSummary,
     write_cache_chain,
     write_receipt,
 )
@@ -62,9 +62,8 @@ def run_host_matrix(
     out_dir: pathlib.Path,
 ) -> int:
     """Execute all planned Stage 4 cells for host in strict execution_order with authoritative hash bindings and fail-closed gates."""
-    contract_sha = sha256_file_bytes(contract_path)
-    if contract_sha != expected_contract_sha256:
-        raise RuntimeError(f"Authoritative contract SHA-256 mismatch: {contract_sha} != {expected_contract_sha256}")
+    contract = load_stage4_contract(contract_path, expected_sha256=expected_contract_sha256)
+    contract_sha = expected_contract_sha256
     verify_staged_harness(
         harness_root=harness_root,
         manifest_path=harness_manifest_path,
@@ -72,16 +71,15 @@ def run_host_matrix(
         packages=STAGE4_STAGED_PACKAGES,
     )
 
-    raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    all_cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
-    all_edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
+    all_cells = list(contract.planned_cells)
+    all_edges = list(contract.planned_edges)
     validate_schedule_and_edges(all_cells, all_edges)
 
     host_cells = [c for c in all_cells if c.host == host]
     if not host_cells:
         raise ValueError(f"No cells planned for host {host}")
     cell_by_id = {c.cell_id: c for c in host_cells}
-    pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in host_cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in host_cells}
     limits = limits_for_host(host)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -275,20 +273,20 @@ def run_host_matrix(
                         print(f"[{host}] STOP TRIGGERED on {ev.edge_id}!", flush=True)
                         return 4
 
-    summary = {
-        "host": host,
-        "completed_cells": len(completed_records),
-        "planned_cells": len(host_cells),
-        "elapsed_wall_s": time.monotonic() - host_t0,
-        "host_wall_cap_s": host_wall_cap_s,
-        "within_stop_edges_evaluated": len(within_verdicts),
-        "within_stop_edges_passed": sum(1 for v in within_verdicts if v.edge_passed),
-        "all_completed": len(completed_records) == len(host_cells),
-    }
+    summary = Stage4HostRunSummary(
+        host=host,
+        completed_cells=len(completed_records),
+        planned_cells=len(host_cells),
+        elapsed_wall_s=time.monotonic() - host_t0,
+        host_wall_cap_s=host_wall_cap_s,
+        within_stop_edges_evaluated=len(within_verdicts),
+        within_stop_edges_passed=sum(1 for v in within_verdicts if v.edge_passed),
+        all_completed=len(completed_records) == len(host_cells),
+    )
     (out_dir / f"host_within_edges_{host}.json").write_text(
         json.dumps([v.model_dump() for v in within_verdicts], indent=2) + "\n", encoding="utf-8"
     )
-    (out_dir / f"host_run_summary_{host}.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    write_receipt(out_dir / f"host_run_summary_{host}.json", summary)
     print(f"[{host}] HOST MATRIX COMPLETE: {summary}", flush=True)
     return 0
 

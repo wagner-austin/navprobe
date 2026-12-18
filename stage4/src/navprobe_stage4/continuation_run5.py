@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 
 from navprobe_stage4.cache_audit import verify_host_cache_chain
-from navprobe_stage4.contract_parts import RUN5_DEMURE_BINDINGS, contract_part
+from navprobe_stage4.contract import Stage4Contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
 from navprobe_stage4.preflight import (
@@ -15,8 +15,6 @@ from navprobe_stage4.preflight import (
 from navprobe_stage4.rollout_io import StrictLoadedTrace
 from navprobe_stage4.schema import (
     Stage4CellRecord,
-    Stage4CellSpec,
-    Stage4EdgeSpec,
     Stage4EdgeVerdict,
 )
 from navprobe_stage4.sealed_archive import (
@@ -28,15 +26,17 @@ from navprobe_stage4.sealed_archive import (
 
 def verify_immutable_run5_demure_archive(
     *,
-    contract_raw: dict[str, object],
-    all_cells: list[Stage4CellSpec],
-    all_edges: list[Stage4EdgeSpec],
+    contract: Stage4Contract,
     run5_dir: pathlib.Path,
     inputs_by_sha: dict[str, LoadedFrozenInputs],
     verify_all_seal_entries: bool = True,
 ) -> tuple[dict[str, Stage4CellRecord], dict[str, StrictLoadedTrace], str, list[Stage4EdgeVerdict]]:
     """Verify immutable Run 5 demure archive under original v5.2.2 authority, full seal, cache chain, and 9 recomputed required edges."""
-    b = contract_part(contract_raw, "immutable_run5_demure_bindings", RUN5_DEMURE_BINDINGS)
+    b = contract.immutable_run5_demure_bindings
+    if b is None:
+        raise ValueError("Contract missing immutable_run5_demure_bindings")
+    all_cells = contract.planned_cells
+    all_edges = contract.planned_edges
     old_csha = b.old_contract_sha256
     old_msha = b.old_harness_manifest_sha256
     exp_run5_id = b.expected_cache_run_id
@@ -61,7 +61,7 @@ def verify_immutable_run5_demure_archive(
         cell_count=len(dem_cells), stop_edge_count=len(b.expected_required_edge_ids),
     )
 
-    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract_raw, c.stack_id) for c in dem_cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in dem_cells}
     records: dict[str, Stage4CellRecord] = {}
     loaded_map: dict[str, StrictLoadedTrace] = {}
     for c in dem_cells:

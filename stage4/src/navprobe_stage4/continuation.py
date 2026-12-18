@@ -20,12 +20,7 @@ from navprobe_harness.staging import verify_staged_harness
 from navprobe_stage4.cell_launch import run_cell_with_guards
 from navprobe_stage4.continuation_eval import evaluate_v5_2_continuation_matrix
 from navprobe_stage4.continuation_run3 import verify_immutable_run3_archive
-from navprobe_stage4.contract_parts import (
-    CONTINUATION_SEGMENTS,
-    PLANNED_CELLS,
-    PLANNED_EDGES,
-    contract_part,
-)
+from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import (
     LoadedFrozenInputs,
@@ -39,7 +34,6 @@ from navprobe_stage4.guards import (
 from navprobe_stage4.preflight import (
     STAGE4_STAGED_PACKAGES,
     extract_expected_stack_pins,
-    sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
 from navprobe_stage4.receipts import (
@@ -70,9 +64,8 @@ def run_host_continuation_segment(
     prior_run3_dir: pathlib.Path | None = None,
 ) -> int:
     """Execute one frozen v5.2 continuation segment (diphtheria_phase1c, demure, or lavender) with online stop/drift gates."""
-    got_csha = sha256_file_bytes(contract_path)
-    if got_csha != expected_contract_sha256:
-        raise RuntimeError(f"Authoritative v5.2 contract SHA-256 mismatch: {got_csha} != {expected_contract_sha256}")
+    contract = load_stage4_contract(contract_path, expected_sha256=expected_contract_sha256)
+    got_csha = expected_contract_sha256
     verify_staged_harness(
         harness_root=harness_root,
         manifest_path=harness_manifest_path,
@@ -80,8 +73,10 @@ def run_host_continuation_segment(
         packages=STAGE4_STAGED_PACKAGES,
     )
 
-    raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    seg = contract_part(raw, "v5_2_continuation_segments", CONTINUATION_SEGMENTS).get(segment_id)
+    segments = contract.v5_2_continuation_segments
+    if segments is None:
+        raise ValueError("Contract missing v5_2_continuation_segments")
+    seg = segments.get(segment_id)
     if seg is None:
         raise ValueError(f"Unauthorized continuation segment: {segment_id!r}")
     host = seg.host
@@ -89,8 +84,8 @@ def run_host_continuation_segment(
     cap_min = seg.host_wall_cap_minutes
     orders_list = list(seg.execution_orders)
 
-    all_cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
-    all_edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
+    all_cells = list(contract.planned_cells)
+    all_edges = list(contract.planned_edges)
     validate_schedule_and_edges(all_cells, all_edges)
     cell_by_id = {c.cell_id: c for c in all_cells}
 
@@ -116,7 +111,7 @@ def run_host_continuation_segment(
             raise ValueError("diphtheria_phase1c requires --prior-run3-dir for online drift-gate verification")
         base_orders = {c.execution_order for c in all_cells if c.execution_phase == "phase1a_diphtheria_baseline"}
         r3_recs, r3_loaded, prior_run3_id = verify_immutable_run3_archive(
-            contract_raw=raw, all_cells=all_cells, run3_dir=prior_run3_dir,
+            contract=contract, run3_dir=prior_run3_dir,
             inputs_by_sha=inputs_by_sha, verify_all_seal_entries=True, subset_orders=base_orders,
         )
         completed_records.update(r3_recs)
@@ -148,7 +143,7 @@ def run_host_continuation_segment(
     ):
         raise RuntimeError(f"Host {host} failed preflight VRAM/telemetry check: {pre_tel}")
 
-    pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in seg_cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in seg_cells}
     host_t0 = time.monotonic()
     host_wall_cap_s = float(cap_min * 60)
     host_deadline = host_t0 + host_wall_cap_s

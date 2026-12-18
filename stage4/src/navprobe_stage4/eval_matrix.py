@@ -7,20 +7,20 @@ import json
 import pathlib
 
 from navprobe_stage4.cache_audit import verify_host_cache_chain
-from navprobe_stage4.contract_parts import PLANNED_CELLS, PLANNED_EDGES, contract_part
+from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import validate_schedule_and_edges
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
-    sha256_file_bytes,
     verify_live_cell_record_and_artifacts,
 )
-from navprobe_stage4.rollout_io import StrictLoadedTrace, load_trace_npz_strict
+from navprobe_stage4.rollout_io import StrictLoadedTrace
 from navprobe_stage4.schema import (
     Stage4CellRecord,
     Stage4EdgeVerdict,
 )
+from navprobe_stage4.sealed_archive import load_verified_archived_a30_trace
 
 
 def evaluate_full_matrix(
@@ -34,16 +34,12 @@ def evaluate_full_matrix(
     out_path: pathlib.Path,
 ) -> tuple[list[Stage4EdgeVerdict], dict[str, dict[str, int]], bool]:
     """Verify all live cell records/raw NPZs against authoritative pins and evaluate all edges; return (verdicts, summary, all_ok)."""
-    got_csha = sha256_file_bytes(contract_path)
-    if got_csha != expected_contract_sha256:
-        raise ValueError(f"Authoritative contract SHA-256 mismatch: {got_csha} != {expected_contract_sha256}")
-
-    raw = json.loads(contract_path.read_text(encoding="utf-8"))
-    cells = contract_part(raw, "planned_cells", PLANNED_CELLS)
-    edges = contract_part(raw, "planned_edges", PLANNED_EDGES)
+    contract = load_stage4_contract(contract_path, expected_sha256=expected_contract_sha256)
+    cells = list(contract.planned_cells)
+    edges = list(contract.planned_edges)
     validate_schedule_and_edges(cells, edges)
     cell_by_id = {c.cell_id: c for c in cells}
-    pins_by_stack = {c.stack_id: extract_expected_stack_pins(raw, c.stack_id) for c in cells}
+    pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in cells}
 
     # Pre-verify frozen input bundles so qpos0, qvel0, logical_env_ids, and applied_ctrl_seq are checked bit-for-bit
     inputs_by_sha = {}
@@ -103,23 +99,7 @@ def evaluate_full_matrix(
             b_label = e.cell_b
             t0_b: str | None = rb.t0_post_restore_eleven_field_sha256
         else:
-            assert e.cell_b_archived_trace_rel_from_archives is not None
-            assert e.cell_b_archived_trace_sha256 is not None
-            assert e.cell_b_archived_record_rel_from_archives is not None
-            assert e.cell_b_archived_record_sha256 is not None
-            trace_b = archives_root / e.cell_b_archived_trace_rel_from_archives
-            rec_b = archives_root / e.cell_b_archived_record_rel_from_archives
-            if sha256_file_bytes(trace_b) != e.cell_b_archived_trace_sha256:
-                raise ValueError(f"Archived trace SHA-256 mismatch for {e.edge_id}: {trace_b}")
-            if sha256_file_bytes(rec_b) != e.cell_b_archived_record_sha256:
-                raise ValueError(f"Archived record SHA-256 mismatch for {e.edge_id}: {rec_b}")
-            lb = load_trace_npz_strict(
-                trace_b, scene=ca.scene, expected_steps=ca.steps, expected_nworld=ca.nworld,
-                require_stage4_nefc_nacon=False,
-            )
-            b_label = e.cell_b_archived_producer or "archived_a30_60524975"
-            rec_b_obj = json.loads(rec_b.read_text(encoding="utf-8"))
-            t0_b = str(rec_b_obj.get("t0_post_restore_sha256", "")) or None
+            lb, b_label, t0_b = load_verified_archived_a30_trace(edge=e, cell_a=ca, archives_root=archives_root)
 
         ev = evaluate_edge_from_loaded(
             edge=e, cell_a=ca, loaded_a=la, loaded_b=lb, cell_b_label=b_label,
