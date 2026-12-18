@@ -304,6 +304,21 @@ def test_19_eval_matrix_real_disk_packets_and_nonzero_exit(tmp_path: pathlib.Pat
             record=good_rec, cell_dir=run_dir, expected_inputs=expected_inputs,
         )
 
+    # 4) Contract missing mandatory planned_edges key MUST fail closed through eval_matrix.main CLI!
+    from pydantic import ValidationError
+
+    no_edges_raw = {k: v for k, v in contract_raw.items() if k != "planned_edges"}
+    no_edges_p = tmp_path / "contract_missing_edges.json"
+    no_edges_p.write_text(json.dumps(no_edges_raw), encoding="utf-8")
+    no_edges_sha = hashlib.sha256(no_edges_p.read_bytes()).hexdigest()
+    with pytest.raises(ValidationError, match="planned_edges"):
+        eval_main([
+            "--contract", str(no_edges_p), "--expected-contract-sha256", no_edges_sha,
+            "--expected-harness-manifest-sha256", m_sha,
+            "--run-artifacts-dir", str(tmp_path / "runs"), "--assets-root", str(assets),
+            "--archives-root", str(tmp_path), "--out", str(tmp_path / "missing_edges_verdicts.json"),
+        ])
+
 
 def test_19b_orchestrator_writes_strict_host_run_summary(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch

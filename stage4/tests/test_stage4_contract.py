@@ -181,6 +181,11 @@ def test_14_stage4_contract_model_validates_full_matrix_and_rejects_extras(tmp_p
         load_stage4_contract(cpath, expected_sha256="0" * 64)
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         Stage4Contract.model_validate_json(json.dumps({**contract_dict, "unexpected_key": 1}))
+    missing_edges = {k: v for k, v in contract_dict.items() if k != "planned_edges"}
+    with pytest.raises(ValidationError, match="planned_edges"):
+        Stage4Contract.model_validate_json(json.dumps(missing_edges))
+    empty_edges = Stage4Contract.model_validate_json(json.dumps({**contract_dict, "planned_edges": []}))
+    assert empty_edges.planned_edges == ()
 
     summary = Stage4HostRunSummary(
         host="diphtheria", completed_cells=10, planned_cells=10, elapsed_wall_s=12.5,
