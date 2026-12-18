@@ -8,6 +8,10 @@ module = "navprobe_harness.staging"
 launched_by = "the operator, to stage the harness copy and manifest before a run (--stage-package navprobe_stage4 or navprobe_stage5)"
 
 [[consumers]]
+declaration = "../reachability.toml"
+source_root = "../src"
+
+[[consumers]]
 declaration = "../stage4/reachability.toml"
 source_root = "../stage4/src"
 
