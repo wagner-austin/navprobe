@@ -160,3 +160,86 @@ def test_refuse_forbidden_cuda_jit_env() -> None:
     for bad_var in ("CUDA_FORCE_PTX_JIT", "CUDA_DISABLE_PTX_JIT", "CUDA_CACHE_DISABLE", "WARP_CACHE_PATH"):
         with pytest.raises(ValueError, match=bad_var):
             refuse_forbidden_cuda_jit_env({bad_var: "1"})
+
+
+def test_verified_compile_evidence_requires_source_recipe_and_available_fallback(tmp_path: pathlib.Path) -> None:
+    cache_dir = tmp_path / "xdg"
+    mod_dir = cache_dir / "warp" / "1.20.0" / "wp_mod"
+    mod_dir.mkdir(parents=True)
+    ptx_p = mod_dir / "wp_mod.sm86.ptx"
+    cu_p = mod_dir / "wp_mod.cu"
+    ptx_p.write_bytes(_VALID_PTX_SM86)
+    cu_bytes = b"extern \"C\" __global__ void k() {}\n"
+    cu_p.write_bytes(cu_bytes)
+
+    good_meta: dict[str, object] = {
+        "source_path": str(cu_p),
+        "source_filename": "wp_mod.cu",
+        "arch_suffix": "",
+        "fallback_reason": "available",
+        "recipe": {
+            "debug": False,
+            "optimization_level": 3,
+            "verify_fp": False,
+            "fast_math": False,
+            "fuse_fp": True,
+            "lineinfo": False,
+        },
+    }
+    mods = {
+        "wp_mod": _FakeModule(
+            name="wp_mod",
+            execs={("ctx", 256): _FakeExec(_FakeDevice(True), str(ptx_p), 86, 256, b"\xab\xcd", good_meta)},
+        )
+    }
+    obs = observe_loaded_warp_cuda_modules(
+        mods,
+        expected_output="ptx",
+        expected_arch=86,
+        cache_root=cache_dir,
+        require_verified_compile_evidence=True,
+    )
+    assert obs[0].source_rel == "warp/1.20.0/wp_mod/wp_mod.cu"
+    assert obs[0].source_bytes == len(cu_bytes)
+
+    # Tampered source bytes fails closed
+    with pytest.raises(ValueError, match="source SHA-256 mismatch"):
+        validate_loaded_module_artifact(
+            obs[0],
+            expected_output="ptx",
+            expected_arch=86,
+            require_verified_compile_evidence=True,
+            expected_source_bytes=cu_bytes.replace(b"void k", b"void x"),
+        )
+
+    # Missing cuda_compile_artifact fails closed
+    no_meta = {
+        "wp_mod": _FakeModule(
+            name="wp_mod",
+            execs={("ctx", 256): _FakeExec(_FakeDevice(True), str(ptx_p), 86, 256, b"\xab\xcd", None)},
+        )
+    }
+    with pytest.raises(ValueError, match="missing required cuda_compile_artifact"):
+        observe_loaded_warp_cuda_modules(
+            no_meta, expected_output="ptx", expected_arch=86, cache_root=cache_dir, require_verified_compile_evidence=True
+        )
+
+    # Unverified fallback_reason fails closed
+    bad_fb = dict(good_meta, fallback_reason="unverified_binary")
+    mods_fb = {
+        "wp_mod": _FakeModule(
+            name="wp_mod",
+            execs={("ctx", 256): _FakeExec(_FakeDevice(True), str(ptx_p), 86, 256, b"\xab\xcd", bad_fb)},
+        )
+    }
+    with pytest.raises(ValueError, match="unverified fallback_reason"):
+        observe_loaded_warp_cuda_modules(
+            mods_fb, expected_output="ptx", expected_arch=86, cache_root=cache_dir, require_verified_compile_evidence=True
+        )
+
+    # Missing .cu source on disk fails closed
+    cu_p.unlink()
+    with pytest.raises(FileNotFoundError, match="generated source missing on disk"):
+        observe_loaded_warp_cuda_modules(
+            mods, expected_output="ptx", expected_arch=86, cache_root=cache_dir, require_verified_compile_evidence=True
+        )
