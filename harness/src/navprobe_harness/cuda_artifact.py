@@ -80,6 +80,9 @@ class LoadedModuleArtifact(_StrictArtifactModel):
     arch_suffix: str = ""
     source_path: str | None = None
     source_filename: str | None = None
+    source_rel: str | None = None
+    source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    source_bytes: int | None = Field(default=None, gt=0)
     fallback_reason: str = ""
     recipe: CudaCompileRecipe | None = None
     ptx_meta: PtxArtifactMetadata | None = None
@@ -172,8 +175,10 @@ def validate_loaded_module_artifact(
     expected_output: CudaOutputFormat,
     expected_arch: int,
     expected_bytes: bytes | None = None,
+    require_verified_compile_evidence: bool = False,
+    expected_source_bytes: bytes | None = None,
 ) -> None:
-    """Validate one loaded CUDA module artifact's suffix, compile arch, PTX/CUBIN header target, and optional bytes."""
+    """Validate one loaded CUDA module artifact's suffix, compile arch, PTX/CUBIN header target, source/recipe, and bytes."""
     if artifact.output_format != expected_output:
         raise ValueError(
             f"Module {artifact.module_name}: output_format {artifact.output_format!r} != expected {expected_output!r}"
@@ -186,6 +191,21 @@ def validate_loaded_module_artifact(
         raise ValueError(
             f"Module {artifact.module_name}: compile_arch {artifact.compile_arch} != expected {expected_arch}"
         )
+    if require_verified_compile_evidence:
+        if artifact.fallback_reason != "available":
+            raise ValueError(
+                f"Module {artifact.module_name}: unverified compile fallback_reason {artifact.fallback_reason!r} != 'available'"
+            )
+        if artifact.recipe is None:
+            raise ValueError(f"Module {artifact.module_name}: missing required CUDA compile recipe")
+        if (
+            not artifact.source_path
+            or not artifact.source_filename
+            or not artifact.source_rel
+            or artifact.source_sha256 is None
+            or artifact.source_bytes is None
+        ):
+            raise ValueError(f"Module {artifact.module_name}: missing required verified generated .cu source metadata")
     if expected_output == "ptx":
         if artifact.ptx_meta is None or artifact.cubin_meta is not None:
             raise ValueError(f"Module {artifact.module_name}: PTX artifact must carry ptx_meta only")
@@ -220,9 +240,29 @@ def validate_loaded_module_artifact(
         elif parse_cubin_elf_header(expected_bytes) != artifact.cubin_meta:
             raise ValueError(f"Module {artifact.module_name}: CUBIN ELF metadata mismatch vs bytes")
 
+    if expected_source_bytes is not None:
+        if artifact.source_bytes is None or artifact.source_sha256 is None:
+            raise ValueError(f"Module {artifact.module_name}: source bytes provided without recorded source digest/size")
+        if len(expected_source_bytes) != artifact.source_bytes:
+            raise ValueError(
+                f"Module {artifact.module_name}: source byte length {len(expected_source_bytes)} != recorded {artifact.source_bytes}"
+            )
+        actual_src_sha = hashlib.sha256(expected_source_bytes).hexdigest()
+        if actual_src_sha != artifact.source_sha256:
+            raise ValueError(
+                f"Module {artifact.module_name}: source SHA-256 mismatch {actual_src_sha} != {artifact.source_sha256}"
+            )
 
-def _extract_recipe(raw_artifact: object) -> tuple[str | None, str | None, str, str, CudaCompileRecipe | None]:
+
+def _extract_recipe(
+    raw_artifact: object,
+    *,
+    mod_name: str,
+    require_verified: bool,
+) -> tuple[str | None, str | None, str, str, CudaCompileRecipe | None]:
     if not isinstance(raw_artifact, Mapping):
+        if require_verified:
+            raise ValueError(f"Loaded CUDA ModuleExec for {mod_name!r} missing required cuda_compile_artifact metadata")
         return None, None, "", "", None
     source_path = raw_artifact.get("source_path")
     source_filename = raw_artifact.get("source_filename")
@@ -232,11 +272,21 @@ def _extract_recipe(raw_artifact: object) -> tuple[str | None, str | None, str, 
     recipe: CudaCompileRecipe | None = None
     if isinstance(raw_recipe, Mapping):
         recipe = CudaCompileRecipe.model_validate(dict(raw_recipe))
+    elif require_verified:
+        raise ValueError(f"Loaded CUDA ModuleExec for {mod_name!r} missing required compile recipe")
+    src_path_str = source_path if isinstance(source_path, str) and source_path else None
+    src_name_str = source_filename if isinstance(source_filename, str) and source_filename else None
+    fb_str = fallback_reason if isinstance(fallback_reason, str) else ""
+    if require_verified:
+        if fb_str != "available":
+            raise ValueError(f"Loaded CUDA ModuleExec for {mod_name!r} has unverified fallback_reason={fb_str!r}")
+        if src_path_str is None or src_name_str is None:
+            raise ValueError(f"Loaded CUDA ModuleExec for {mod_name!r} missing required source_path/source_filename")
     return (
-        source_path if isinstance(source_path, str) else None,
-        source_filename if isinstance(source_filename, str) else None,
+        src_path_str,
+        src_name_str,
         arch_suffix if isinstance(arch_suffix, str) else "",
-        fallback_reason if isinstance(fallback_reason, str) else "",
+        fb_str,
         recipe,
     )
 
@@ -247,6 +297,7 @@ def observe_loaded_warp_cuda_modules(
     expected_output: CudaOutputFormat,
     expected_arch: int,
     cache_root: pathlib.Path | None = None,
+    require_verified_compile_evidence: bool = False,
 ) -> tuple[LoadedModuleArtifact, ...]:
     """Inspect loaded CUDA ModuleExecs in Warp's user_modules registry and validate every binary on disk."""
     cache_res = cache_root.resolve() if cache_root is not None else None
@@ -295,13 +346,34 @@ def observe_loaded_warp_cuda_modules(
             ptx_meta = parse_ptx_header(raw_bytes) if out_fmt == "ptx" else None
             cubin_meta = parse_cubin_elf_header(raw_bytes) if out_fmt == "cubin" else None
             src_path, src_filename, arch_suffix, fallback_reason, recipe = _extract_recipe(
-                getattr(exec_obj, "cuda_compile_artifact", None)
+                getattr(exec_obj, "cuda_compile_artifact", None),
+                mod_name=mod_name,
+                require_verified=require_verified_compile_evidence,
             )
             bin_rel: str | None = None
             if cache_res is not None:
                 resolved = bin_p.resolve()
                 if resolved.is_relative_to(cache_res):
                     bin_rel = resolved.relative_to(cache_res).as_posix()
+
+            src_rel: str | None = None
+            src_sha: str | None = None
+            src_bytes_len: int | None = None
+            src_raw: bytes | None = None
+            if src_path is not None:
+                src_p = pathlib.Path(src_path)
+                if src_p.is_file():
+                    src_raw = src_p.read_bytes()
+                    src_sha = hashlib.sha256(src_raw).hexdigest()
+                    src_bytes_len = len(src_raw)
+                    if cache_res is not None:
+                        src_resolved = src_p.resolve()
+                        if src_resolved.is_relative_to(cache_res):
+                            src_rel = src_resolved.relative_to(cache_res).as_posix()
+                elif require_verified_compile_evidence:
+                    raise FileNotFoundError(
+                        f"Loaded CUDA ModuleExec generated source missing on disk for {mod_name!r}: {src_p}"
+                    )
 
             art = LoadedModuleArtifact(
                 module_name=mod_name,
@@ -316,13 +388,21 @@ def observe_loaded_warp_cuda_modules(
                 arch_suffix=arch_suffix,
                 source_path=src_path,
                 source_filename=src_filename,
+                source_rel=src_rel,
+                source_sha256=src_sha,
+                source_bytes=src_bytes_len,
                 fallback_reason=fallback_reason,
                 recipe=recipe,
                 ptx_meta=ptx_meta,
                 cubin_meta=cubin_meta,
             )
             validate_loaded_module_artifact(
-                art, expected_output=expected_output, expected_arch=expected_arch, expected_bytes=raw_bytes
+                art,
+                expected_output=expected_output,
+                expected_arch=expected_arch,
+                expected_bytes=raw_bytes,
+                require_verified_compile_evidence=require_verified_compile_evidence,
+                expected_source_bytes=src_raw,
             )
             artifacts.append(art)
 
