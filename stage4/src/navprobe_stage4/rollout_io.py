@@ -7,24 +7,34 @@ the trace file format has one owner.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
+import os
 import pathlib
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
+from navprobe_harness.cache_store import CacheSnapshotReceipt
 
 from navprobe_stage4.compare import Float32Array, Int32Array, validate_contact_csr
-from navprobe_stage4.receipts import Stage4FailureReceipt
+from navprobe_stage4.receipts import Stage4FailureReceipt, Stage4PreflightReceipt
 from navprobe_stage4.schema import (
     SCENE_DIMS,
     SCENE_FIELD_DIMS,
     TRACKED_SEVEN_FIELDS,
+    GpuTelemetrySnapshot,
+    PhysicalWitnessVerdict,
+    RuntimeProvenanceRecord,
     SceneId,
+    Stage4CellRecord,
     Stage4CellSpec,
+    VramGuardVerdict,
 )
 from navprobe_stage4.witness import (
     KinematicWitnessArrays,
+    compute_final_seven_field_sha256,
 )
 
 
@@ -338,6 +348,101 @@ def load_trace_npz_strict(
     )
 
 
+def write_completed_cell_record(
+    *,
+    cell: Stage4CellSpec,
+    out_dir: pathlib.Path,
+    proc_uuid: str,
+    start_iso: str,
+    t_wall0: float,
+    t_cap_s: float,
+    t_roll_s: float,
+    input_bundle_sha256: str,
+    scene_closure_sha256: str,
+    preflight_rec: Stage4PreflightReceipt,
+    preflight_rel: str,
+    preflight_sha: str,
+    cache_run_id: str,
+    xdg_p: pathlib.Path,
+    cuda_p: pathlib.Path,
+    xdg_pre_rec: CacheSnapshotReceipt,
+    cuda_pre_rec: CacheSnapshotReceipt,
+    xdg_post_rec: CacheSnapshotReceipt,
+    cuda_post_rec: CacheSnapshotReceipt,
+    bundle: RawRolloutBundle,
+    kin: KinematicWitnessArrays,
+    raw_path: pathlib.Path,
+    t0_path: pathlib.Path,
+    t0_pre_sha: str,
+    t0_post_sha: str,
+    t0_matched: bool,
+    step_cur: int,
+    rt_prov: RuntimeProvenanceRecord,
+    phys_verdict: PhysicalWitnessVerdict,
+    tel_pre: GpuTelemetrySnapshot,
+    tel_post: GpuTelemetrySnapshot,
+    vram_pre: VramGuardVerdict,
+    vram_post: VramGuardVerdict,
+    codegen_ev_rel: str | None = None,
+    codegen_ev_sha: str | None = None,
+) -> Stage4CellRecord:
+    """Save the complete trace NPZ, compute integrity digests/gates, and persist <cell_id>_record.json."""
+    trace_path = out_dir / f"{cell.cell_id}_trace.npz"
+    rec_path = out_dir / f"{cell.cell_id}_record.json"
+    save_complete_trace_npz(trace_path, bundle, kin)
+    raw_path.unlink(missing_ok=True)
+
+    trace_sha = hashlib.sha256(trace_path.read_bytes()).hexdigest()
+    t0_sha = hashlib.sha256(t0_path.read_bytes()).hexdigest()
+    final_seven_sha = compute_final_seven_field_sha256(bundle.trace_np)
+    mj_union = int(np.bitwise_or.reduce(bundle.mj_overflow_per_step)) if bundle.mj_overflow_per_step.size > 0 else 0
+    wp_union = int(np.bitwise_or.reduce(bundle.warp_error_per_step)) if bundle.warp_error_per_step.size > 0 else 0
+
+    fail_reasons: list[str] = []
+    if step_cur != cell.steps:
+        fail_reasons.append(f"step_cursor_{step_cur}!={cell.steps}")
+    if mj_union != 0:
+        fail_reasons.append(f"mj_overflow_union={mj_union}")
+    if wp_union != 0:
+        fail_reasons.append(f"warp_error_union={wp_union}")
+    if not phys_verdict.passed:
+        fail_reasons.append(f"physical_witness_failed:{phys_verdict.errors}")
+    if not vram_post.passed:
+        fail_reasons.append(f"vram_post_failed:{vram_post.reasons}")
+
+    end_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
+    record = Stage4CellRecord(
+        cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
+        stack_id=cell.stack_id, host=cell.host, scene_key=cell.scene_key, scene=cell.scene,
+        window=cell.window, nworld=cell.nworld, steps=cell.steps, variant=cell.variant, repeat=cell.repeat,
+        process_uuid=proc_uuid, pid=os.getpid(), start_utc_iso=start_iso, end_utc_iso=end_iso,
+        elapsed_wall_s=time.monotonic() - t_wall0, compile_and_capture_wall_s=t_cap_s, rollout_wall_s=t_roll_s,
+        input_bundle_sha256=input_bundle_sha256, scene_closure_sha256=scene_closure_sha256,
+        contract_sha256=preflight_rec.contract_sha256,
+        harness_source_manifest_sha256=preflight_rec.harness_source_manifest_sha256,
+        preflight_receipt_rel=preflight_rel, preflight_receipt_sha256=preflight_sha,
+        cache_run_id=cache_run_id, cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
+        xdg_cache_home=str(xdg_p), cuda_cache_path=str(cuda_p),
+        xdg_cache_init_entries=xdg_pre_rec.entries, cuda_cache_init_entries=cuda_pre_rec.entries,
+        xdg_cache_pre_sha256=xdg_pre_rec.tree_sha256, cuda_cache_pre_sha256=cuda_pre_rec.tree_sha256,
+        xdg_cache_pre_manifest_rel=xdg_pre_rec.manifest_rel, cuda_cache_pre_manifest_rel=cuda_pre_rec.manifest_rel,
+        xdg_cache_post_entries=xdg_post_rec.entries, cuda_cache_post_entries=cuda_post_rec.entries,
+        xdg_cache_post_sha256=xdg_post_rec.tree_sha256, cuda_cache_post_sha256=cuda_post_rec.tree_sha256,
+        xdg_cache_post_manifest_rel=xdg_post_rec.manifest_rel, cuda_cache_post_manifest_rel=cuda_post_rec.manifest_rel,
+        trace_npz_rel=trace_path.name, trace_npz_sha256=trace_sha,
+        t0_state_npz_rel=t0_path.name, t0_state_npz_sha256=t0_sha,
+        t0_pre_capture_eleven_field_sha256=t0_pre_sha, t0_post_restore_eleven_field_sha256=t0_post_sha,
+        t0_restore_matched=t0_matched, final_seven_field_sha256=final_seven_sha,
+        step_cursor=step_cur, mj_overflow_union=mj_union, warp_error_union=wp_union,
+        all_finite=phys_verdict.all_finite, runtime_provenance=rt_prov, physical_witness=phys_verdict,
+        telemetry_pre=tel_pre, telemetry_post=tel_post, vram_pre=vram_pre, vram_post=vram_post,
+        codegen_evidence_rel=codegen_ev_rel, codegen_evidence_sha256=codegen_ev_sha,
+        passed=(len(fail_reasons) == 0), failure_reason=";".join(fail_reasons),
+    )
+    rec_path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return record
+
+
 __all__ = [
     "RawRolloutBundle",
     "StrictLoadedTrace",
@@ -347,5 +452,6 @@ __all__ = [
     "save_complete_trace_npz",
     "save_raw_rollout_npz",
     "save_t0_state_npz",
+    "write_completed_cell_record",
     "write_failure_receipt",
 ]

@@ -15,6 +15,7 @@ from navprobe_harness.gpu_host import (
     parse_optional_int,
 )
 
+from navprobe_stage4.codegen_schema import CudaOutputPathSpec
 from navprobe_stage4.schema import (
     HOST_VRAM_LIMITS,
     GpuTelemetrySnapshot,
@@ -234,6 +235,60 @@ def validate_schedule_and_edges(
                 raise ValueError(f"Drift edge {e.edge_id} does not point to post-intervention r2_drift")
             if ca.execution_order >= min(p1b):
                 raise ValueError(f"Drift edge {e.edge_id} baseline cell_a is not in phase1a")
+
+
+def validate_codegen_schedule_and_edges(
+    cells: Sequence[Stage4CellSpec],
+    edges: Sequence[Stage4EdgeSpec],
+    codegen_spec: CudaOutputPathSpec,
+) -> None:
+    """Validate CUDA output-path schedule ordering: Arm A completes before Arm B, per-cell empty caches, separated strata."""
+    if not cells:
+        raise ValueError("Empty planned_cells")
+    orders = [c.execution_order for c in cells]
+    if orders != list(range(len(cells))):
+        raise ValueError("planned_cells must be strictly ordered 0..N-1 with zero gaps or duplicates")
+    by_id: dict[str, Stage4CellSpec] = {}
+    arm_a_orders: list[int] = []
+    arm_b_orders: list[int] = []
+    cohorts: set[str] = set()
+    for c in cells:
+        if c.cell_id in by_id:
+            raise ValueError(f"Duplicate cell_id: {c.cell_id}")
+        by_id[c.cell_id] = c
+        if c.cache_role != "cohort_first_empty" or c.cache_cohort_id in cohorts:
+            raise ValueError(f"Codegen cell {c.cell_id} must use a unique cohort_first_empty cache cohort")
+        cohorts.add(c.cache_cohort_id)
+        arm_id = codegen_spec.cell_arms.get(c.cell_id)
+        if arm_id == "arm_a_ptx":
+            arm_a_orders.append(c.execution_order)
+        elif arm_id == "arm_b_cubin":
+            arm_b_orders.append(c.execution_order)
+        else:
+            raise ValueError(f"Codegen cell {c.cell_id} missing from cell_arms")
+    if not arm_a_orders or not arm_b_orders:
+        raise ValueError("CUDA output-path schedule requires cells for both arm_a_ptx and arm_b_cubin")
+    if max(arm_a_orders) >= min(arm_b_orders):
+        raise ValueError(
+            f"arm_a_ptx cells ({arm_a_orders}) must complete strictly before arm_b_cubin cells ({arm_b_orders})"
+        )
+
+    seen_edges: set[str] = set()
+    repeat_arms: set[str] = set()
+    for e in edges:
+        if e.edge_id in seen_edges:
+            raise ValueError(f"Duplicate edge_id: {e.edge_id}")
+        seen_edges.add(e.edge_id)
+        if e.cell_a not in by_id:
+            raise ValueError(f"Edge {e.edge_id}: dangling cell_a {e.cell_a}")
+        if e.cell_b is not None and e.cell_b not in by_id:
+            raise ValueError(f"Edge {e.edge_id}: dangling cell_b {e.cell_b}")
+        if e.stratum == "within_stack_repeatability" and e.cell_b is not None:
+            repeat_arms.add(codegen_spec.cell_arms[e.cell_a])
+    if repeat_arms != {"arm_a_ptx", "arm_b_cubin"}:
+        raise ValueError(
+            f"CUDA output-path schedule requires within_stack_repeatability stop edges for both arms, got {sorted(repeat_arms)}"
+        )
 
 
 def limits_for_host(host: HostId) -> HostVramLimits:

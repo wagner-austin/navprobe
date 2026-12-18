@@ -11,8 +11,9 @@ import hashlib
 import pathlib
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
+from navprobe_stage4.codegen_schema import CudaOutputPathSpec
 from navprobe_stage4.contract_parts import (
     ContinuationSegment,
     ContractStack,
@@ -261,6 +262,7 @@ class Stage4Contract(StrictStage4Model):
     v5_2_continuation_segments: dict[str, ContinuationSegment] | None = None
     immutable_run4_phase1c_bindings: Run4Phase1cBindings | None = None
     immutable_run5_demure_bindings: Run5DemureBindings | None = None
+    cuda_output_path_experiment: CudaOutputPathSpec | None = None
 
     # Sealed provenance, audit chain, and static disclosures
     created_utc: str | None = None
@@ -322,6 +324,51 @@ class Stage4Contract(StrictStage4Model):
     codex_v5_2_2_scoped_go_sha256: Sha256Hex | None = None
     codex_run5_audit_and_v5_2_3_cpu_go_sha256: Sha256Hex | None = None
     v5_2_3_memory_reserved_telemetry_fix: MemoryReservedTelemetryFix | None = None
+
+    @model_validator(mode="after")
+    def _check_cuda_output_path_experiment(self) -> Stage4Contract:
+        exp = self.cuda_output_path_experiment
+        if exp is None:
+            return self
+        cell_ids = {c.cell_id for c in self.planned_cells}
+        if set(exp.cell_arms.keys()) != cell_ids:
+            missing = sorted(cell_ids - set(exp.cell_arms.keys()))
+            extra = sorted(set(exp.cell_arms.keys()) - cell_ids)
+            raise ValueError(f"cuda_output_path_experiment.cell_arms mismatch: missing={missing}, extra={extra}")
+        seen_cohorts: set[str] = set()
+        for c in self.planned_cells:
+            arm_id = exp.cell_arms[c.cell_id]
+            arm = exp.arms[arm_id]
+            if c.variant != "ALL_W":
+                raise ValueError(f"{c.cell_id}: CUDA output-path experiment requires native ALL_W (no overlay), got {c.variant!r}")
+            if c.cache_role != "cohort_first_empty":
+                raise ValueError(f"{c.cell_id}: CUDA output-path experiment requires per-cell empty cache (cohort_first_empty)")
+            if c.cache_cohort_id in seen_cohorts:
+                raise ValueError(f"{c.cell_id}: duplicate cache_cohort_id {c.cache_cohort_id!r} violates per-cell empty cache")
+            seen_cohorts.add(c.cache_cohort_id)
+            if c.cuda_output != arm.cuda_output or c.ptx_target_arch != arm.ptx_target_arch:
+                raise ValueError(
+                    f"{c.cell_id}: cell (cuda_output={c.cuda_output!r}, ptx_target_arch={c.ptx_target_arch!r}) "
+                    f"!= arm {arm_id!r} ({arm.cuda_output!r}, {arm.ptx_target_arch!r})"
+                )
+        for e in self.planned_edges:
+            if e.cell_b is None:
+                continue
+            if e.cell_a not in exp.cell_arms or e.cell_b not in exp.cell_arms:
+                continue
+            arm_a, arm_b = exp.cell_arms[e.cell_a], exp.cell_arms[e.cell_b]
+            if e.stratum == "within_stack_repeatability":
+                if arm_a != arm_b or e.expect_exact_match is not True or not e.triggers_stop_on_diff:
+                    raise ValueError(
+                        f"{e.edge_id}: within-arm repeat edge must pair cells in the same arm with expect_exact_match=True and triggers_stop_on_diff=True"
+                    )
+            elif e.stratum == "cross_path_cuda_output_observational" and (
+                arm_a == arm_b or e.expect_exact_match is not None or e.triggers_stop_on_diff
+            ):
+                raise ValueError(
+                    f"{e.edge_id}: cross_path_cuda_output_observational must pair different arms with expect_exact_match=None and triggers_stop_on_diff=False"
+                )
+        return self
 
 
 def load_stage4_contract(

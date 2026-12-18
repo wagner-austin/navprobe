@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import importlib.metadata
+import json
 import pathlib
 import platform
 import re
@@ -15,12 +16,15 @@ from navprobe_harness.cache_store import (
     EMPTY_CACHE_TREE_SHA256,
     verify_persisted_cache_manifest,
 )
+from navprobe_harness.mujoco_model import MjModelLike, model_option_fields
+from navprobe_harness.runtime_probe import loaded_cuda_library_maps
 from navprobe_harness.staging import (
     staged_packages,
     verify_staged_harness,
     verify_staged_packages_loaded,
 )
 
+from navprobe_stage4.codegen_schema import CudaOutputPathSpec
 from navprobe_stage4.compare import Float32Array
 from navprobe_stage4.contract import Stage4Contract
 from navprobe_stage4.frozen_inputs import LoadedFrozenInputs
@@ -31,6 +35,7 @@ from navprobe_stage4.schema import (
     PINNED_SCENE_CLOSURE_SHA256,
     TRACKED_SEVEN_FIELDS,
     ExpectedStackPins,
+    RuntimeProvenanceRecord,
     Stage4CellRecord,
     Stage4CellSpec,
 )
@@ -39,6 +44,7 @@ from navprobe_stage4.witness import (
     compute_final_seven_field_sha256,
     expected_eleven_field_shapes,
 )
+from navprobe_stage4.worker_codegen import verify_cell_codegen_evidence
 
 # What a Stage 4 run stages, hashes and loads from <harness_root>/src.
 STAGE4_STAGED_PACKAGES = staged_packages("navprobe_stage4")
@@ -223,6 +229,63 @@ def extract_expected_stack_pins(contract: Stage4Contract, stack_id: str) -> Expe
     )
 
 
+def extract_effective_model_options(
+    mjm: MjModelLike, det_mode_str: str, nconmax: int, njmax: int
+) -> tuple[dict[str, str | int | float | bool], str]:
+    """Snapshot effective MuJoCo model/solver options and compute their canonical SHA-256."""
+    info: dict[str, str | int | float | bool] = {
+        **model_option_fields(mjm),
+        "nsensordata": int(mjm.nsensordata),
+        "nconmax": int(nconmax),
+        "njmax": int(njmax),
+        "deterministic_mode": det_mode_str,
+    }
+    digest = hashlib.sha256(json.dumps(info, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return info, digest
+
+
+def build_runtime_provenance_record(
+    *,
+    live_uuid: str,
+    gpu_name: str,
+    gpu_arch: str,
+    live_drv: str,
+    tk_int: int,
+    nvrtc_ver: str,
+    warp_config_mode: str,
+    warp_config_enable_backward: bool,
+    warp_config_verify_cuda: bool,
+    overlay_sha_actual: str | None,
+    overlay_abi: int | None,
+    eff_opts_sha: str,
+    eff_opts: dict[str, str | int | float | bool],
+) -> RuntimeProvenanceRecord:
+    """Assemble the live process RuntimeProvenanceRecord from verified runtime queries."""
+    return RuntimeProvenanceRecord(
+        python_executable=sys.executable,
+        python_version=sys.version.splitlines()[0],
+        hostname=platform.node(),
+        gpu_uuid=live_uuid,
+        gpu_name=gpu_name,
+        gpu_arch=gpu_arch,
+        driver_version=live_drv,
+        warp_version=importlib.metadata.version("warp-lang"),
+        warp_cuda_toolkit_version=tk_int,
+        warp_nvrtc_version=nvrtc_ver,
+        warp_config_mode=warp_config_mode,
+        warp_config_enable_backward=warp_config_enable_backward,
+        warp_config_verify_cuda=warp_config_verify_cuda,
+        mujoco_version=importlib.metadata.version("mujoco"),
+        mujoco_warp_version=importlib.metadata.version("mujoco-warp"),
+        numpy_version=importlib.metadata.version("numpy"),
+        loaded_cuda_nvrtc_maps=loaded_cuda_library_maps(),
+        overlay_so_sha256=overlay_sha_actual,
+        overlay_abi_version=overlay_abi,
+        effective_model_options_sha256=eff_opts_sha,
+        effective_model_options=eff_opts,
+    )
+
+
 def verify_live_cell_record_and_artifacts(
     *,
     cell: Stage4CellSpec,
@@ -232,6 +295,7 @@ def verify_live_cell_record_and_artifacts(
     record: Stage4CellRecord,
     cell_dir: pathlib.Path,
     expected_inputs: LoadedFrozenInputs,
+    codegen_spec: CudaOutputPathSpec | None = None,
 ) -> StrictLoadedTrace:
     """Strictly verify authoritative contract/source/stack pins, raw file SHA-256s, inputs/frame-0/t0 bindings, masks, and health."""
     if record.cell_id != cell.cell_id or record.stack_id != cell.stack_id or record.host != cell.host:
@@ -273,13 +337,27 @@ def verify_live_cell_record_and_artifacts(
     ):
         raise ValueError(f"cohort_first_empty cell {cell.cell_id} did not start with empty XDG/CUDA caches")
     # Verify all 4 worker-persisted canonical cache leaf manifests AND referenced content-addressed blobs on disk!
+    xdg_post_entries: list[tuple[str, str]] = []
     for m_rel, exp_n, exp_sha in (
         (record.xdg_cache_pre_manifest_rel, record.xdg_cache_init_entries, record.xdg_cache_pre_sha256),
         (record.cuda_cache_pre_manifest_rel, record.cuda_cache_init_entries, record.cuda_cache_pre_sha256),
         (record.xdg_cache_post_manifest_rel, record.xdg_cache_post_entries, record.xdg_cache_post_sha256),
         (record.cuda_cache_post_manifest_rel, record.cuda_cache_post_entries, record.cuda_cache_post_sha256),
     ):
-        verify_persisted_cache_manifest(out_dir=cell_dir, manifest_rel=m_rel, expected_entries=exp_n, expected_sha256=exp_sha)
+        entries = verify_persisted_cache_manifest(
+            out_dir=cell_dir, manifest_rel=m_rel, expected_entries=exp_n, expected_sha256=exp_sha
+        )
+        if m_rel == record.xdg_cache_post_manifest_rel:
+            xdg_post_entries = entries
+
+    if codegen_spec is not None:
+        verify_cell_codegen_evidence(
+            cell=cell,
+            record=record,
+            cell_dir=cell_dir,
+            codegen_spec=codegen_spec,
+            persisted_xdg_entries=xdg_post_entries,
+        )
 
     # Verify sealed preflight receipt against authoritative contract/source/ExpectedStackPins!
     pre_p = cell_dir / record.preflight_receipt_rel

@@ -48,8 +48,9 @@ def evaluate_edge_from_loaded(
     )
     both_exact = tv.exact_match and cv.matched
     t0_match = (t0_sha_a == t0_sha_b) if (t0_sha_a is not None and t0_sha_b is not None) else None
-    passed = both_exact if (edge.expect_exact_match is True) else True
-    stop_trig = bool(edge.triggers_stop_on_diff and not both_exact)
+    exact_with_t0 = both_exact and (t0_match is not False)
+    passed = exact_with_t0 if (edge.expect_exact_match is True) else True
+    stop_trig = bool(edge.triggers_stop_on_diff and not exact_with_t0)
     note = "exact_match" if both_exact else f"diff_words={tv.unequal_float32_words},diff_contact_ws={cv.differing_world_steps}"
     return Stage4EdgeVerdict(
         edge_id=edge.edge_id,

@@ -9,12 +9,14 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import pathlib
 import time
 import uuid
 
 from navprobe_harness.cache_store import (
     persist_cache_snapshot,
+    refuse_forbidden_cuda_jit_env,
     snapshot_cache_dir_leaves,
 )
 from navprobe_harness.gpu_host import exclusive_gpu_lock, query_resident_compute_apps
@@ -27,6 +29,7 @@ from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
 from navprobe_stage4.guards import (
     capture_gpu_telemetry,
     limits_for_host,
+    validate_codegen_schedule_and_edges,
     validate_schedule_and_edges,
 )
 from navprobe_stage4.preflight import (
@@ -47,6 +50,7 @@ from navprobe_stage4.schema import (
     Stage4CellRecord,
     Stage4EdgeVerdict,
 )
+from navprobe_stage4.worker_codegen import resolve_cell_codegen_arm
 
 
 def run_host_matrix(
@@ -73,7 +77,12 @@ def run_host_matrix(
 
     all_cells = list(contract.planned_cells)
     all_edges = list(contract.planned_edges)
-    validate_schedule_and_edges(all_cells, all_edges)
+    codegen_spec = contract.cuda_output_path_experiment
+    if codegen_spec is not None:
+        validate_codegen_schedule_and_edges(all_cells, all_edges, codegen_spec)
+        refuse_forbidden_cuda_jit_env(os.environ)
+    else:
+        validate_schedule_and_edges(all_cells, all_edges)
 
     host_cells = [c for c in all_cells if c.host == host]
     if not host_cells:
@@ -126,6 +135,8 @@ def run_host_matrix(
 
     host_t0 = time.monotonic()
     host_wall_cap_s = float(limits.host_wall_cap_minutes * 60)
+    if codegen_spec is not None:
+        host_wall_cap_s = min(host_wall_cap_s, float(codegen_spec.max_aggregate_wall_s))
     host_deadline = host_t0 + host_wall_cap_s
     completed_records: dict[str, Stage4CellRecord] = {}
     loaded_traces: dict[str, StrictLoadedTrace] = {}
@@ -175,6 +186,9 @@ def run_host_matrix(
 
             eff_s = min(float(cell.watchdog_timeout_s), remaining_s)
             print(f"[{host}] ({cell.execution_order}) Running {cell.cell_id} (cohort={cell.cache_cohort_id}/{cell.cache_role}, eff_timeout={eff_s:.1f}s) ...", flush=True)
+            cell_warp_debug = (
+                resolve_cell_codegen_arm(cell, codegen_spec).warp_debug if codegen_spec is not None else False
+            )
             rc, timeout_rec, vram_rec = run_cell_with_guards(
                 cell=cell,
                 limits=limits,
@@ -189,6 +203,8 @@ def run_host_matrix(
                 out_dir=out_dir,
                 cache_run_id=cache_run_id,
                 host_deadline_monotonic=host_deadline,
+                refuse_cuda_jit_env=(codegen_spec is not None),
+                warp_debug=cell_warp_debug,
             )
             if timeout_rec is not None:
                 print(f"[{host}] STOP: {timeout_rec.timeout_reason} on {cell.cell_id} (max_retries=0)", flush=True)
@@ -215,6 +231,7 @@ def run_host_matrix(
                 record=rec,
                 cell_dir=out_dir,
                 expected_inputs=inputs_by_bundle_sha[cell.input_bundle_sha256],
+                codegen_spec=codegen_spec,
             )
             completed_records[cell.cell_id] = rec
             loaded_traces[cell.cell_id] = loaded

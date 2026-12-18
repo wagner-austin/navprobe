@@ -5,11 +5,8 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
-import importlib.metadata
-import json
 import os
 import pathlib
-import platform
 import subprocess
 import sys
 import time
@@ -17,14 +14,19 @@ import uuid
 
 import numpy as np
 from navprobe_harness.cache_store import persist_cache_snapshot, verify_isolated_caches
-from navprobe_harness.mujoco_model import MjModelLike, model_option_fields
+from navprobe_harness.cuda_artifact import CudaOutputFormat
 from navprobe_harness.overlay import OverlayPRSession
-from navprobe_harness.runtime_probe import format_version, loaded_cuda_library_maps
+from navprobe_harness.runtime_probe import (
+    LoadedLibraryHash,
+    format_version,
+    loaded_cuda_library_maps,
+)
 from navprobe_harness.scene_closure import verify_scene_closure
 from navprobe_harness.staging import verify_module_under_root
 from navprobe_harness.warp_hooks import WarpArrayLike
 from navprobe_harness.wheel_observer import PureWheelObserver
 
+from navprobe_stage4.codegen_schema import CudaOutputPathArm, CudaOutputPathSpec
 from navprobe_stage4.compare import Float32Array, Int32Array
 from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
@@ -39,6 +41,8 @@ from navprobe_stage4.mjdata_fields import (
     snapshot_seven_fields,
 )
 from navprobe_stage4.preflight import (
+    build_runtime_provenance_record,
+    extract_effective_model_options,
     extract_expected_stack_pins,
     verify_expected_stack_preflight,
     verify_live_runtime_assertions,
@@ -47,8 +51,8 @@ from navprobe_stage4.rollout_io import (
     RawRolloutBundle,
     build_partial_bundle,
     persist_and_finalize_rollout,
-    save_complete_trace_npz,
     save_t0_state_npz,
+    write_completed_cell_record,
     write_failure_receipt,
 )
 from navprobe_stage4.schema import (
@@ -66,21 +70,15 @@ from navprobe_stage4.witness import (
     SCENE_XML_REL,
     KinematicWitnessArrays,
     compute_cpu_kinematic_witnesses,
-    compute_final_seven_field_sha256,
     evaluate_physical_witness,
     verify_eleven_field_restore_exact,
 )
-
-
-def _extract_effective_model_options(
-    mjm: MjModelLike, det_mode_str: str, nconmax: int, njmax: int
-) -> tuple[dict[str, str | int | float | bool], str]:
-    info: dict[str, str | int | float | bool] = {
-        **model_option_fields(mjm),
-        "nsensordata": int(mjm.nsensordata), "nconmax": int(nconmax), "njmax": int(njmax),
-        "deterministic_mode": det_mode_str,
-    }
-    return info, hashlib.sha256(json.dumps(info, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+from navprobe_stage4.worker_codegen import (
+    apply_codegen_config_before_init,
+    capture_and_write_codegen_evidence,
+    resolve_cell_codegen_arm,
+    verify_live_codegen_device_selection,
+)
 
 
 def run_single_cell_live(
@@ -95,6 +93,7 @@ def run_single_cell_live(
     scratch_root: pathlib.Path,
     assets_root: pathlib.Path,
     out_dir: pathlib.Path,
+    codegen_spec: CudaOutputPathSpec | None = None,
 ) -> Stage4CellRecord:
     """Execute one fresh-process Stage 4 cell with strict pre-init and post-init provenance verification."""
     start_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
@@ -112,6 +111,15 @@ def run_single_cell_live(
     boundary_receipt_written = False
 
     try:
+        codegen_arm: CudaOutputPathArm | None = (
+            resolve_cell_codegen_arm(cell, codegen_spec) if codegen_spec is not None else None
+        )
+        forbidden_env_absent: tuple[str, ...] = ()
+        loaded_libs_pre: tuple[LoadedLibraryHash, ...] = ()
+        warp_debug_enabled = False
+        effective_cuda_output: CudaOutputFormat | None = None
+        effective_compile_arch: int | None = None
+
         # 1. Strict pre-init stack, staged harness, module-origin, tree-hash, contract, and cache checks
         preflight_rec = verify_expected_stack_preflight(
             cell_id=cell.cell_id,
@@ -182,8 +190,14 @@ def run_single_cell_live(
         wp.config.mode = "release"
         wp.config.enable_backward = False
         wp.config.verify_cuda = False
+        if codegen_arm is not None:
+            forbidden_env_absent, loaded_libs_pre, warp_debug_enabled = apply_codegen_config_before_init(
+                wp.config, codegen_arm, os.environ
+            )
         wp.init()
         dev = wp.get_device("cuda:0")
+        if codegen_arm is not None:
+            effective_cuda_output, effective_compile_arch = verify_live_codegen_device_selection(dev, codegen_arm)
         live_uuid = str(getattr(dev, "uuid", ""))
         gpu_arch = f"sm_{int(getattr(dev, 'arch', 0))}"
         gpu_name = str(getattr(dev, "name", ""))
@@ -211,7 +225,7 @@ def run_single_cell_live(
         mujoco.mj_forward(mjm, mjd)
 
         det_mode_str = "NONE" if cell.variant == "NONE_W" else "ALL"
-        eff_opts, eff_opts_sha = _extract_effective_model_options(mjm, det_mode_str, cell.nconmax, cell.njmax)
+        eff_opts, eff_opts_sha = extract_effective_model_options(mjm, det_mode_str, cell.nconmax, cell.njmax)
         m = mjw.put_model(mjm)
         m.opt.deterministic = mjw.DeterminismType.ALL if det_mode_str == "ALL" else mjw.DeterminismType.NONE
         d = mjw.put_data(mjm, mjd, nworld=cell.nworld, nconmax=cell.nconmax, njmax=cell.njmax)
@@ -390,20 +404,20 @@ def run_single_cell_live(
                     limits=limits, phase="post_cell", telemetry=t_post,
                     wp_pool_highwater_mib=pool_mib, wp_pool_highwater_source=pool_src,
                 )
-                prov = RuntimeProvenanceRecord(
-                    python_executable=sys.executable, python_version=sys.version.splitlines()[0],
-                    hostname=platform.node(), gpu_uuid=live_uuid, gpu_name=gpu_name, gpu_arch=gpu_arch,
-                    driver_version=live_drv, warp_version=importlib.metadata.version("warp-lang"),
-                    warp_cuda_toolkit_version=tk_int, warp_nvrtc_version=nvrtc_ver,
+                prov = build_runtime_provenance_record(
+                    live_uuid=live_uuid,
+                    gpu_name=gpu_name,
+                    gpu_arch=gpu_arch,
+                    live_drv=live_drv,
+                    tk_int=tk_int,
+                    nvrtc_ver=nvrtc_ver,
                     warp_config_mode=str(wp.config.mode),
                     warp_config_enable_backward=bool(wp.config.enable_backward),
                     warp_config_verify_cuda=bool(wp.config.verify_cuda),
-                    mujoco_version=importlib.metadata.version("mujoco"),
-                    mujoco_warp_version=importlib.metadata.version("mujoco-warp"),
-                    numpy_version=importlib.metadata.version("numpy"),
-                    loaded_cuda_nvrtc_maps=loaded_cuda_library_maps(),
-                    overlay_so_sha256=overlay_sha_actual, overlay_abi_version=overlay_abi,
-                    effective_model_options_sha256=eff_opts_sha, effective_model_options=eff_opts,
+                    overlay_sha_actual=overlay_sha_actual,
+                    overlay_abi=overlay_abi,
+                    eff_opts_sha=eff_opts_sha,
+                    eff_opts=eff_opts,
                 )
                 return t_post, v_post, prov
 
@@ -436,65 +450,68 @@ def run_single_cell_live(
         )
 
         phase = "save_record"
-        trace_path = out_dir / f"{cell.cell_id}_trace.npz"
-        rec_path = out_dir / f"{cell.cell_id}_record.json"
-        save_complete_trace_npz(trace_path, bundle, kin)
-        raw_path.unlink(missing_ok=True)
-        raw_rollout_rel = None
-
-        trace_sha = hashlib.sha256(trace_path.read_bytes()).hexdigest()
-        t0_sha = hashlib.sha256(t0_path.read_bytes()).hexdigest()
-        final_seven_sha = compute_final_seven_field_sha256(bundle.trace_np)
-        mj_union = int(np.bitwise_or.reduce(bundle.mj_overflow_per_step)) if bundle.mj_overflow_per_step.size > 0 else 0
-        wp_union = int(np.bitwise_or.reduce(bundle.warp_error_per_step)) if bundle.warp_error_per_step.size > 0 else 0
-
-        fail_reasons: list[str] = []
-        if step_cur != cell.steps:
-            fail_reasons.append(f"step_cursor_{step_cur}!={cell.steps}")
-        if mj_union != 0:
-            fail_reasons.append(f"mj_overflow_union={mj_union}")
-        if wp_union != 0:
-            fail_reasons.append(f"warp_error_union={wp_union}")
-        if not phys_verdict.passed:
-            fail_reasons.append(f"physical_witness_failed:{phys_verdict.errors}")
-        if not vram_post.passed:
-            fail_reasons.append(f"vram_post_failed:{vram_post.reasons}")
-
         xdg_post_rec = persist_cache_snapshot(
             cache_dir=xdg_p, out_dir=out_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_xdg_leaves.tsv"
         )
         cuda_post_rec = persist_cache_snapshot(
             cache_dir=cuda_p, out_dir=out_dir, manifest_rel=f"cache_manifests/{cell.cell_id}_worker_post_cuda_leaves.tsv"
         )
-        end_iso = datetime.datetime.now(tz=datetime.UTC).isoformat()
-        record = Stage4CellRecord(
-            cell_id=cell.cell_id, execution_order=cell.execution_order, execution_phase=cell.execution_phase,
-            stack_id=cell.stack_id, host=cell.host, scene_key=cell.scene_key, scene=cell.scene,
-            window=cell.window, nworld=cell.nworld, steps=cell.steps, variant=cell.variant, repeat=cell.repeat,
-            process_uuid=proc_uuid, pid=os.getpid(), start_utc_iso=start_iso, end_utc_iso=end_iso,
-            elapsed_wall_s=time.monotonic() - t_wall0, compile_and_capture_wall_s=t_cap_s, rollout_wall_s=t_roll_s,
-            input_bundle_sha256=inputs_bundle.bundle_sha256, scene_closure_sha256=scene_closure_sha,
-            contract_sha256=preflight_rec.contract_sha256,
-            harness_source_manifest_sha256=preflight_rec.harness_source_manifest_sha256,
-            preflight_receipt_rel=preflight_path.name, preflight_receipt_sha256=preflight_sha,
-            cache_run_id=cache_run_id, cache_cohort_id=cell.cache_cohort_id, cache_role=cell.cache_role,
-            xdg_cache_home=str(xdg_p), cuda_cache_path=str(cuda_p),
-            xdg_cache_init_entries=xdg_init, cuda_cache_init_entries=cuda_init,
-            xdg_cache_pre_sha256=xdg_pre_sha, cuda_cache_pre_sha256=cuda_pre_sha,
-            xdg_cache_pre_manifest_rel=xdg_pre_rec.manifest_rel, cuda_cache_pre_manifest_rel=cuda_pre_rec.manifest_rel,
-            xdg_cache_post_entries=xdg_post_rec.entries, cuda_cache_post_entries=cuda_post_rec.entries,
-            xdg_cache_post_sha256=xdg_post_rec.tree_sha256, cuda_cache_post_sha256=cuda_post_rec.tree_sha256,
-            xdg_cache_post_manifest_rel=xdg_post_rec.manifest_rel, cuda_cache_post_manifest_rel=cuda_post_rec.manifest_rel,
-            trace_npz_rel=trace_path.name, trace_npz_sha256=trace_sha,
-            t0_state_npz_rel=t0_path.name, t0_state_npz_sha256=t0_sha,
-            t0_pre_capture_eleven_field_sha256=t0_pre_sha, t0_post_restore_eleven_field_sha256=t0_post_sha,
-            t0_restore_matched=t0_matched, final_seven_field_sha256=final_seven_sha,
-            step_cursor=step_cur, mj_overflow_union=mj_union, warp_error_union=wp_union,
-            all_finite=phys_verdict.all_finite, runtime_provenance=rt_prov, physical_witness=phys_verdict,
-            telemetry_pre=tel_pre, telemetry_post=tel_post, vram_pre=vram_pre, vram_post=vram_post,
-            passed=(len(fail_reasons) == 0), failure_reason=";".join(fail_reasons),
+        codegen_ev_rel: str | None = None
+        codegen_ev_sha: str | None = None
+        if codegen_spec is not None and codegen_arm is not None:
+            if effective_cuda_output is None or effective_compile_arch is None:
+                raise RuntimeError(f"Missing live codegen selection state for {cell.cell_id}")
+            codegen_ev_rel, codegen_ev_sha = capture_and_write_codegen_evidence(
+                cell=cell,
+                arm=codegen_arm,
+                codegen_spec=codegen_spec,
+                user_modules=wp_ctx.user_modules,
+                cache_root=xdg_p,
+                out_dir=out_dir,
+                effective_cuda_output=effective_cuda_output,
+                effective_compile_arch=effective_compile_arch,
+                warp_debug_enabled=warp_debug_enabled,
+                forbidden_env_absent=forbidden_env_absent,
+                loaded_libraries_pre=loaded_libs_pre,
+            )
+        record = write_completed_cell_record(
+            cell=cell,
+            out_dir=out_dir,
+            proc_uuid=proc_uuid,
+            start_iso=start_iso,
+            t_wall0=t_wall0,
+            t_cap_s=t_cap_s,
+            t_roll_s=t_roll_s,
+            input_bundle_sha256=inputs_bundle.bundle_sha256,
+            scene_closure_sha256=scene_closure_sha,
+            preflight_rec=preflight_rec,
+            preflight_rel=preflight_path.name,
+            preflight_sha=preflight_sha,
+            cache_run_id=cache_run_id,
+            xdg_p=xdg_p,
+            cuda_p=cuda_p,
+            xdg_pre_rec=xdg_pre_rec,
+            cuda_pre_rec=cuda_pre_rec,
+            xdg_post_rec=xdg_post_rec,
+            cuda_post_rec=cuda_post_rec,
+            bundle=bundle,
+            kin=kin,
+            raw_path=raw_path,
+            t0_path=t0_path,
+            t0_pre_sha=t0_pre_sha,
+            t0_post_sha=t0_post_sha,
+            t0_matched=t0_matched,
+            step_cur=step_cur,
+            rt_prov=rt_prov,
+            phys_verdict=phys_verdict,
+            tel_pre=tel_pre,
+            tel_post=tel_post,
+            vram_pre=vram_pre,
+            vram_post=vram_post,
+            codegen_ev_rel=codegen_ev_rel,
+            codegen_ev_sha=codegen_ev_sha,
         )
-        rec_path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        raw_rollout_rel = None
         return record
     except Exception as exc:
         if not boundary_receipt_written:
@@ -530,6 +547,7 @@ def main(argv: list[str] | None = None) -> int:
         harness_root=args.harness_root, harness_manifest_path=args.harness_manifest,
         expected_harness_manifest_sha256=args.expected_harness_manifest_sha256,
         scratch_root=args.scratch_root, assets_root=args.assets_root, out_dir=args.out_dir,
+        codegen_spec=contract.cuda_output_path_experiment,
     )
     print(
         f"CELL_DONE {rec.cell_id} passed={rec.passed} elapsed={rec.elapsed_wall_s:.2f}s "

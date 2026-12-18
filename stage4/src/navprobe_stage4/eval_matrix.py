@@ -7,10 +7,17 @@ import json
 import pathlib
 
 from navprobe_stage4.cache_audit import verify_host_cache_chain
+from navprobe_stage4.codegen_schema import (
+    CodegenArtifactComparison,
+    Stage4CodegenEvidence,
+)
 from navprobe_stage4.contract import load_stage4_contract
 from navprobe_stage4.edge_eval import evaluate_edge_from_loaded
 from navprobe_stage4.frozen_inputs import verify_and_load_frozen_input_bundle
-from navprobe_stage4.guards import validate_schedule_and_edges
+from navprobe_stage4.guards import (
+    validate_codegen_schedule_and_edges,
+    validate_schedule_and_edges,
+)
 from navprobe_stage4.preflight import (
     extract_expected_stack_pins,
     verify_live_cell_record_and_artifacts,
@@ -21,6 +28,7 @@ from navprobe_stage4.schema import (
     Stage4EdgeVerdict,
 )
 from navprobe_stage4.sealed_archive import load_verified_archived_a30_trace
+from navprobe_stage4.worker_codegen import compare_codegen_artifacts
 
 
 def evaluate_full_matrix(
@@ -37,7 +45,11 @@ def evaluate_full_matrix(
     contract = load_stage4_contract(contract_path, expected_sha256=expected_contract_sha256)
     cells = list(contract.planned_cells)
     edges = list(contract.planned_edges)
-    validate_schedule_and_edges(cells, edges)
+    codegen_spec = contract.cuda_output_path_experiment
+    if codegen_spec is not None:
+        validate_codegen_schedule_and_edges(cells, edges, codegen_spec)
+    else:
+        validate_schedule_and_edges(cells, edges)
     cell_by_id = {c.cell_id: c for c in cells}
     pins_by_stack = {c.stack_id: extract_expected_stack_pins(contract, c.stack_id) for c in cells}
 
@@ -52,6 +64,7 @@ def evaluate_full_matrix(
 
     records: dict[str, Stage4CellRecord] = {}
     loaded_live: dict[str, StrictLoadedTrace] = {}
+    codegen_evidences: dict[str, Stage4CodegenEvidence] = {}
     for c in cells:
         host_dir = run_artifacts_dir / c.host
         rp = host_dir / f"{c.cell_id}_record.json"
@@ -66,9 +79,14 @@ def evaluate_full_matrix(
             record=rec,
             cell_dir=host_dir,
             expected_inputs=inputs_by_sha[c.input_bundle_sha256],
+            codegen_spec=codegen_spec,
         )
         records[c.cell_id] = rec
         loaded_live[c.cell_id] = loaded
+        if codegen_spec is not None and rec.codegen_evidence_rel is not None:
+            codegen_evidences[c.cell_id] = Stage4CodegenEvidence.model_validate_json(
+                (host_dir / rec.codegen_evidence_rel).read_text(encoding="utf-8")
+            )
 
     # Enforce MANDATORY host preflight receipt + host cache chain + blob integrity + distinct cache_run_id per host!
     hosts_present = sorted({c.host for c in cells})
@@ -122,7 +140,14 @@ def evaluate_full_matrix(
             sc["stop_triggered"] += 1
 
     all_ok = not any_failure
-    payload = {
+    codegen_comparisons: list[CodegenArtifactComparison] = []
+    if codegen_spec is not None:
+        for e in edges:
+            if e.cell_b is not None:
+                codegen_comparisons.append(
+                    compare_codegen_artifacts(e.edge_id, codegen_evidences[e.cell_a], codegen_evidences[e.cell_b])
+                )
+    payload: dict[str, object] = {
         "schema_version": "stage4_edge_verdicts_v1",
         "expected_contract_sha256": expected_contract_sha256,
         "expected_harness_manifest_sha256": expected_harness_manifest_sha256,
@@ -131,6 +156,8 @@ def evaluate_full_matrix(
         "stratum_summary": stratum_counts,
         "verdicts": [v.model_dump() for v in verdicts],
     }
+    if codegen_spec is not None:
+        payload["codegen_artifact_comparison"] = [c.model_dump() for c in codegen_comparisons]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return verdicts, stratum_counts, all_ok

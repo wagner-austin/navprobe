@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from navprobe_harness.cache_store import CacheRoleId
+from navprobe_harness.cuda_artifact import CudaOutputFormat
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SceneId = Literal["sharpa_wave", "unitree_g1_with_hands"]
@@ -39,6 +40,7 @@ EdgeStratumId = Literal[
     "observational_cross_driver_sku",
     "observational_same_driver_cross_arch_cu12",
     "observational_cross_driver_sku_vs_archived_hpc3",
+    "cross_path_cuda_output_observational",
 ]
 
 TRACKED_SEVEN_FIELDS: tuple[str, ...] = (
@@ -254,9 +256,15 @@ class Stage4CellSpec(StrictStage4Model):
     watchdog_timeout_s: int = Field(gt=0)
     cache_cohort_id: str = Field(min_length=1)
     cache_role: CacheRoleId
+    cuda_output: CudaOutputFormat | None = None
+    ptx_target_arch: int | None = None
 
     @model_validator(mode="after")
     def _check_cell_invariants(self) -> Stage4CellSpec:
+        if (self.cuda_output is None) != (self.ptx_target_arch is None):
+            raise ValueError(f"{self.cell_id}: cuda_output and ptx_target_arch must both be set or both omitted")
+        if self.ptx_target_arch is not None and self.ptx_target_arch <= 0:
+            raise ValueError(f"{self.cell_id}: ptx_target_arch must be > 0, got {self.ptx_target_arch}")
         if self.scene_key == "sharpa_n1_s0_600":
             if self.scene != "sharpa_wave" or self.nworld != 1 or self.steps != 600:
                 raise ValueError(f"{self.cell_id}: sharpa_n1_s0_600 mismatch")
@@ -441,6 +449,8 @@ class Stage4CellRecord(StrictStage4Model):
     telemetry_post: GpuTelemetrySnapshot
     vram_pre: VramGuardVerdict
     vram_post: VramGuardVerdict
+    codegen_evidence_rel: str | None = None
+    codegen_evidence_sha256: Sha256Hex | None = None
     passed: bool
     failure_reason: str = ""
 

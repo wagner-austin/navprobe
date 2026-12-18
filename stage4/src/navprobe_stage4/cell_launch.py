@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from navprobe_harness.cache_store import refuse_forbidden_cuda_jit_env
 from navprobe_harness.gpu_host import (
     DEFAULT_OPENGL_DRIVER_LIB_DIR,
     append_opengl_driver_lib_dir,
@@ -56,8 +57,12 @@ def build_worker_subprocess_env(
     gpu_uuid: str,
     harness_src_dir: pathlib.Path,
     opengl_driver_lib_dir: pathlib.Path = DEFAULT_OPENGL_DRIVER_LIB_DIR,
+    refuse_cuda_jit_env: bool = False,
+    warp_debug: bool = False,
 ) -> dict[str, str]:
-    """Build isolated worker subprocess env; append opengl_driver_lib_dir to LD_LIBRARY_PATH only when libcuda.so.1 exists there."""
+    """Build isolated worker subprocess env; optionally refuse inherited CUDA JIT overrides and enable WARP_DEBUG."""
+    if refuse_cuda_jit_env:
+        refuse_forbidden_cuda_jit_env(base_env)
     env = dict(base_env)
     env["XDG_CACHE_HOME"] = str(xdg_dir)
     env["CUDA_CACHE_PATH"] = str(cuda_dir)
@@ -67,6 +72,8 @@ def build_worker_subprocess_env(
     env["MKL_NUM_THREADS"] = "4"
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONPATH"] = str(harness_src_dir)
+    if warp_debug:
+        env["WARP_DEBUG"] = "1"
     return append_opengl_driver_lib_dir(env, opengl_driver_lib_dir=opengl_driver_lib_dir)
 
 
@@ -88,6 +95,8 @@ def run_cell_with_guards(
     poll_interval_s: float = 1.0,
     telemetry_fn: Callable[[str, float], GpuTelemetrySnapshot] | None = None,
     cmd_override: list[str] | None = None,
+    refuse_cuda_jit_env: bool = False,
+    warp_debug: bool = False,
 ) -> tuple[int, Stage4TimeoutReceipt | None, Stage4VramStopReceipt | None]:
     """Run fresh-process worker enforcing shared host wall-clock deadline, in-flight VRAM cap, and run+host+cohort cache isolation."""
     cache_base = scratch_root / "caches" / cache_run_id / cell.host / cell.cache_cohort_id
@@ -113,6 +122,8 @@ def run_cell_with_guards(
         cuda_dir=cuda_dir,
         gpu_uuid=limits.gpu_uuid,
         harness_src_dir=src_dir,
+        refuse_cuda_jit_env=refuse_cuda_jit_env,
+        warp_debug=warp_debug,
     )
 
     cmd = (
