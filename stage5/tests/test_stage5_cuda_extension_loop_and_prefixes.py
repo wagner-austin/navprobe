@@ -37,6 +37,7 @@ from navprobe_stage5.ppo import (
 )
 from navprobe_stage5.receipts import Stage5CacheChainRow, Stage5SegmentPreflight
 from navprobe_stage5.schema import FailureReceipt
+from navprobe_stage5.sim_backend import ResumableSimState
 from pydantic import TypeAdapter
 from stage5_receipt_fixtures import clean_telemetry
 
@@ -425,14 +426,28 @@ def test_closed_loop_feedback_binds_delivered_rollout2_and_rejects_substitutions
     stale_eval_lp = np.ascontiguousarray(stale_eval_lp_t.numpy(), dtype=np.float32)
     assert not np.array_equal(stale_eval_lp.view(np.uint32), deliv_lp.view(np.uint32))
 
-    # Counterexample 3: substituting stale controls ctrl[0, 0] into physics at update 2 diverges from live qpos_next
+    # Counterexample 3: restore FULL ckpt_u01 sim state (qpos/qvel/qacc_warmstart/time) into both backends;
+    # live controls MUST match delivered rollouts.npz qpos_next/qvel_next bit-for-bit, while stale ctrl[0, 0] MUST diverge.
+    u01_arrs = load_npz_arrays(str(u01_ckpt))
+    u01_sim_state = ResumableSimState(
+        qpos=u01_arrs["sim.qpos"].astype(np.float32, copy=True),
+        qvel=u01_arrs["sim.qvel"].astype(np.float32, copy=True),
+        qacc_warmstart=u01_arrs["sim.qacc_warmstart"].astype(np.float32, copy=True),
+        time=u01_arrs["sim.time"].astype(np.float32, copy=True),
+    )
+    deliv_qpos_next = roll["qpos_next"][1, 0].astype(np.float32, copy=False)
+    deliv_qvel_next = roll["qvel_next"][1, 0].astype(np.float32, copy=False)
     b_live = CpuMujocoBackend(xml_p, nworld=4)
-    b_live.reset_all(roll["qpos_pre"][1, 0].astype(np.float32), roll["qvel_pre"][1, 0].astype(np.float32))
+    b_live.restore_resumable_state(u01_sim_state)
     s_live = b_live.step(deliv_ctrl, contract.env.frame_skip)
+    assert np.array_equal(s_live.qpos.view(np.uint32), deliv_qpos_next.view(np.uint32))
+    assert np.array_equal(s_live.qvel.view(np.uint32), deliv_qvel_next.view(np.uint32))
+
     b_frozen = CpuMujocoBackend(xml_p, nworld=4)
-    b_frozen.reset_all(roll["qpos_pre"][1, 0].astype(np.float32), roll["qvel_pre"][1, 0].astype(np.float32))
+    b_frozen.restore_resumable_state(u01_sim_state)
     s_frozen = b_frozen.step(roll["ctrl"][0, 0].astype(np.float32), contract.env.frame_skip)
-    assert not np.array_equal(s_live.qpos.view(np.uint32), s_frozen.qpos.view(np.uint32))
+    assert not np.array_equal(s_frozen.qpos.view(np.uint32), deliv_qpos_next.view(np.uint32))
+    assert not np.array_equal(s_frozen.qvel.view(np.uint32), deliv_qvel_next.view(np.uint32))
 
 
 def test_extension_failure_prefix_and_malformed_optimizer_state_preserved(
