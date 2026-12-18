@@ -12,6 +12,7 @@ import time
 
 import navprobe_stage5.eval_loop as eval_loop_mod
 import navprobe_stage5.loops as loops_mod
+import navprobe_stage5.train_rollout_buffer as train_rollout_buffer_mod
 import numpy as np
 import pytest
 import torch
@@ -501,7 +502,9 @@ def test_v4_prefix_csr_eval_aggregate_and_bootstrap_phase_boundaries(
             ep_len_after_step=ep_len_after_step, max_episode_steps=max_episode_steps, cfg=cfg,
         )
 
-    monkeypatch.setattr(loops_mod, "compute_humanoid_reward_and_done", _fail_rew_step2)
+    monkeypatch.setattr(
+        train_rollout_buffer_mod, "compute_humanoid_reward_and_done", _fail_rew_step2
+    )
     with pytest.raises(RuntimeError, match="injected_after_step_reward_fail"):
         execute_train_loop(
             backend=CpuMujocoBackend(xml_p, nworld=4), run_id="tr_mid_exc", seed=1001,
